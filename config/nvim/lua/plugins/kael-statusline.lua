@@ -216,6 +216,8 @@ return {
   {
     "nvim-lualine/lualine.nvim",
     opts = function(_, opts)
+      require("kael.tmux-statusline").setup()
+
       local left = opts.sections.lualine_c
       -- LazyVim supplies the second space after the root icon.
       left[1] = LazyVim.lualine.root_dir({ icon = glyph("󱉭") .. " " })

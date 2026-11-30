@@ -145,15 +145,16 @@ kael-tmux attach-session -t dev
 
 | 窗格状态 | 边框颜色 | 触发条件与效果 |
 | --- | --- | --- |
-| 命令执行失败 | 珊瑚红 `#ff746c` | 在 Kael 会话中，Zsh 的 Starship 提示符收到非零退出码。活动窗格的基础边框保持静态红色，开始执行下一条命令时清除 |
+| 命令执行失败 | 珊瑚红 `#ff746c` | 在 Kael 会话中，Zsh 的 Starship 提示符收到非零退出码。边框在聚焦和失焦时均整圈渐亮渐暗，开始执行下一条命令时清除 |
 | 已标记 | 橙色 `#ff9f43` | 在窗格右键菜单选择 `Mark`。聚焦和失焦时均整圈渐亮渐暗 |
 | 交互式远程会话 | 浅粉 `#ffe1ea` | 自动识别 SSH、ADB Shell、Mosh 或 Dropbear。聚焦时整圈渐亮渐暗，失焦时顺时针流光 |
 | 模型训练 | 紫色 `#b69cff` | 识别前台 `torchrun`、`deepspeed`、受支持的 Accelerate 启动命令以及 Python 训练脚本或模块，例如 `python -m project.train`。聚焦时整圈渐亮渐暗，失焦时顺时针流光 |
 | 复制模式 | 浅金 `#ebd99c` | 在活动窗格按 `Ctrl+B`、`[` 进入复制模式 |
 | 同步输入 | 青绿 `#42d9c8` | 当前窗口开启 `synchronize-panes`，输入会发送到多个窗格 |
+| 前台 Neovim | 跟随 Lualine 的模式区配色 | 窗格边框和标题在聚焦与失焦时均使用当前模式色。活动窗格的模式色也会应用到底部 tmux 状态栏 |
 | 普通本地窗格 | 草绿 `#b1e969`，失焦时为灰色 `colour238` | 活动窗格默认整圈渐亮渐暗 |
 
-识别到传输进度时，边框沿顺时针方向填充。可用 `kael-tmux task run -- cargo test` 为编译或测试显示任务状态。运行中为天蓝 `#7ccbff`，成功时薄荷绿 `#85e6bd` 短暂亮起，失败时珊瑚红 `#ff746c` 闪烁后常亮，可用 `kael-tmux task clear` 清除。`kael-tmux task warn` 会在失焦窗格顶部显示琥珀色 `#f3b849` 提示，重新聚焦时清除。
+识别到传输进度时，边框沿顺时针方向填充。可用 `kael-tmux task run -- cargo test` 为编译或测试显示任务状态。运行中为天蓝 `#7ccbff`，成功时薄荷绿 `#85e6bd` 短暂亮起，失败时珊瑚红 `#ff746c` 短闪两次后持续渐亮渐暗，切走焦点后仍保留。用 `kael-tmux task clear` 清除任务状态。`kael-tmux task warn` 会在失焦窗格顶部显示琥珀色 `#f3b849` 提示，重新聚焦时清除。
 
 底部状态栏沿用活动窗格基础边框的强调色，显示会话、窗口、前缀状态和当前路径，并读取本机的 Git、CPU、内存、磁盘、主机名和时间信息。窄窗口会压缩字段，识别到前台 Codex 或 Claude 时会显示相应标识。
 
@@ -232,7 +233,7 @@ nvim .
 | `Space g g` / `Space g G` | 通过 Gitoui 查看 Git 根目录／当前工作目录，需安装 `gitoui` |
 | `Space` 后稍等 | 查看 Which-key 提示 |
 
-Kael 使用 Catppuccin Mocha 的定制配色，定制 Lualine、Snacks、Blink、Which-key 和 Bufferline 的图标与间距。对已有的自定义 LazyVim，部署会提供状态栏、图标清单和 Gitoui 快捷键。较旧的 Neovim 加载本项目入口时使用 `~/.vimrc`。原有受管的 `init.vim` 通过 `kael-init.vim` 转入 Lua 配置。[Neovim 配置与锁文件](config/nvim/) · [Vim 入口](config/vim/) · [LazyVim 按键](https://www.lazyvim.org/keymaps)
+Kael 使用 Catppuccin Mocha 的定制配色，定制 Lualine、Snacks、Blink、Which-key 和 Bufferline 的图标与间距。Lualine 的插入模式使用 `#6cde6c`，命令行模式使用 `#5cd9aa`。在 tmux 中切换编辑模式时，Neovim 会同步 Lualine 模式区的背景色，挂起或退出时清除该颜色。对已有的自定义 LazyVim，部署会提供状态栏扩展、tmux 配色同步、图标清单和 Gitoui 快捷键。较旧的 Neovim 加载本项目入口时使用 `~/.vimrc`。原有受管的 `init.vim` 通过 `kael-init.vim` 转入 Lua 配置。[Neovim 配置与锁文件](config/nvim/) · [Vim 入口](config/vim/) · [LazyVim 按键](https://www.lazyvim.org/keymaps)
 
 | 配置文件 | 用途 |
 | --- | --- |
@@ -240,6 +241,7 @@ Kael 使用 Catppuccin Mocha 的定制配色，定制 Lualine、Snacks、Blink�
 | `lua/config/options.lua` | 启用自动格式化，隐藏空闲命令行，将已有的 Mason 可执行目录加入 `PATH` |
 | `lua/plugins/appearance.lua`、`editor.lua` | 调整主题、光标动画、语言服务器和格式化器 |
 | `lua/plugins/kael-statusline.lua`、`lua/kael/statusline-icons.json` | 自定义状态栏和选择器等界面的图标、间距与文件类型字形 |
+| `lua/kael/tmux-statusline.lua` | 将 Lualine 的当前模式色同步到所在的 tmux 窗格 |
 | `lua/plugins/gitoui.lua`、`lazy-lock.json` | 配置 Gitoui 启动方式与快捷键，记录插件版本 |
 
 ### LazyVim 插件速查

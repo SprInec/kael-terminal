@@ -46,10 +46,20 @@ return {
       integrations = {
         lualine = {
           mocha = function(colors)
+            local insert = "#6cde6c"
+            local command = "#5cd9aa"
             return {
               normal = {
                 a = { fg = "#17210f" },
                 c = { bg = colors.base },
+              },
+              insert = {
+                a = { bg = insert },
+                b = { fg = insert },
+              },
+              command = {
+                a = { bg = command },
+                b = { fg = command },
               },
             }
           end,

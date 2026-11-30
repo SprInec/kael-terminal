@@ -145,15 +145,16 @@ Tiled and floating panes have independent borders. Right-click a pane to split, 
 
 | Pane state | Border color | Trigger and effect |
 | --- | --- | --- |
-| Failed command | Coral `#ff746c` | The Starship prompt in Zsh receives a nonzero exit status in a Kael session. The active pane's base border stays solid coral until the next command starts |
+| Failed command | Coral `#ff746c` | The Starship prompt in Zsh receives a nonzero exit status in a Kael session. The entire border pulses in and out of focus until the next command starts |
 | Marked | Orange `#ff9f43` | Select `Mark` from the pane's right-click menu. The entire border pulses in and out of focus |
 | Interactive remote session | Pale pink `#ffe1ea` | Automatically detects SSH, ADB Shell, Mosh, or Dropbear. The entire border pulses while focused, and the glow moves clockwise when unfocused |
 | Model training | Purple `#b69cff` | Detects foreground `torchrun`, `deepspeed`, supported Accelerate launches, and Python training scripts or modules such as `python -m project.train`. The entire border pulses while focused, and the glow moves clockwise when unfocused |
 | Copy mode | Pale gold `#ebd99c` | Press `Ctrl+B`, then `[` to enter copy mode in the active pane |
 | Synchronized input | Teal `#42d9c8` | The window has `synchronize-panes` enabled, so input goes to multiple panes |
+| Foreground Neovim | Follows the Lualine mode section | The pane border and title use the current mode color in and out of focus. The active pane also passes its mode color to the bottom tmux status line |
 | Regular local pane | Grass green `#b1e969`, gray `colour238` when unfocused | The active pane's entire border pulses by default |
 
-When tmux detects transfer progress, the border fills clockwise. Run `kael-tmux task run -- cargo test` to show build or test status. Running tasks use sky blue `#7ccbff`, success briefly pulses mint green `#85e6bd`, and failure flashes coral `#ff746c` before staying lit. Run `kael-tmux task clear` to clear it. `kael-tmux task warn` adds an amber `#f3b849` highlight along the top of an unfocused pane, which clears when the pane regains focus.
+When tmux detects transfer progress, the border fills clockwise. Run `kael-tmux task run -- cargo test` to show build or test status. Running tasks use sky blue `#7ccbff`, success briefly pulses mint green `#85e6bd`, and failure flashes coral `#ff746c` twice before pulsing even after the pane loses focus. Run `kael-tmux task clear` to clear the task status. `kael-tmux task warn` adds an amber `#f3b849` highlight along the top of an unfocused pane, which clears when the pane regains focus.
 
 The bottom status line takes its accent from the active pane's base border. It shows the session, windows, prefix state, and current path, and reads local Git status, CPU, memory, disk, hostname, and time. The layout contracts in narrow terminals and shows a Codex or Claude icon when it recognizes the foreground process.
 
@@ -232,7 +233,7 @@ In Neovim, run `:Lazy` to see plugin status, `:checkhealth` to inspect dependenc
 | `Space g g` / `Space g G` | Open Gitoui from the Git root or the current working directory. Requires `gitoui` |
 | `Space`, then pause | Show Which-key hints |
 
-Kael customizes the Catppuccin Mocha palette and the glyphs and spacing in Lualine, Snacks, Blink, Which-key, and Bufferline. Existing custom LazyVim setups receive the status line extension, glyph manifest, and Gitoui shortcuts. When an older Neovim starts through Kael's entry point, it uses `~/.vimrc`. A previously managed `init.vim` loads the Lua configuration through `kael-init.vim`. [Neovim configuration and lockfile](config/nvim/) · [Vim entry points](config/vim/) · [LazyVim key maps](https://www.lazyvim.org/keymaps)
+Kael customizes the Catppuccin Mocha palette and the glyphs and spacing in Lualine, Snacks, Blink, Which-key, and Bufferline. Lualine uses `#6cde6c` for Insert mode and `#5cd9aa` for Command-line mode. In tmux, Neovim shares the background color of the Lualine mode section as you change modes and clears it when you suspend or exit the editor. Existing custom LazyVim setups receive the status line extension, tmux color sync, glyph manifest, and Gitoui shortcuts. When an older Neovim starts through Kael's entry point, it uses `~/.vimrc`. A previously managed `init.vim` loads the Lua configuration through `kael-init.vim`. [Neovim configuration and lockfile](config/nvim/) · [Vim entry points](config/vim/) · [LazyVim key maps](https://www.lazyvim.org/keymaps)
 
 | Configuration file | Purpose |
 | --- | --- |
@@ -240,6 +241,7 @@ Kael customizes the Catppuccin Mocha palette and the glyphs and spacing in Luali
 | `lua/config/options.lua` | Enables automatic formatting, hides the idle command line, and adds an existing Mason binary directory to `PATH` |
 | `lua/plugins/appearance.lua` and `editor.lua` | Configure the theme, cursor animation, language servers, and formatters |
 | `lua/plugins/kael-statusline.lua` and `lua/kael/statusline-icons.json` | Customize icon sizes and spacing and provide filetype glyphs for the status line and pickers |
+| `lua/kael/tmux-statusline.lua` | Shares the current Lualine mode color with the containing tmux pane |
 | `lua/plugins/gitoui.lua` and `lazy-lock.json` | Define the Gitoui launcher and shortcuts, and record plugin versions |
 
 ### LazyVim plugin reference
