@@ -1216,7 +1216,7 @@
  		     int, struct grid_cell *);
 --- a/window-border.c
 +++ b/window-border.c
-@@ -18,10 +18,528 @@
+@@ -18,10 +18,540 @@
  
  #include <sys/types.h>
  
@@ -1481,6 +1481,14 @@
 +	return (marked_pane.wp == wp && server_check_marked());
 +}
 +
++static int
++window_pane_border_prompt_failed(struct window_pane *wp)
++{
++	return (wp == wp->window->active &&
++	    options_get_only(wp->options, "@pane-prompt-failed") != NULL &&
++	    strcmp(options_get_string(wp->options, "@pane-prompt-failed"), "1") == 0);
++}
++
 +/* Notice timestamps are monotonic milliseconds from the reporting host. */
 +static int
 +window_pane_border_notice_age(const char *value, uint64_t now, uint64_t *age)
@@ -1582,6 +1590,7 @@
 +
 +	if (wp == NULL || !window_pane_is_visible(wp) ||
 +	    (wp->flags & (PANE_EXITED|PANE_DESTROYED)) ||
++	    window_pane_border_prompt_failed(wp) ||
 +	    window_pane_border_marked(wp))
 +		return (0);
 +	now = get_timer();
@@ -1660,6 +1669,9 @@
 +	glow->elapsed = 0;
 +	glow->notice = marked ? PANE_BORDER_NOTICE_NONE :
 +	    window_pane_border_notice(wp, now, &glow->elapsed, &percent);
++	if (glow->notice != PANE_BORDER_NOTICE_FAIL &&
++	    window_pane_border_prompt_failed(wp))
++		return (0);
 +	glow->show_base = enable && (marked || remote || training ||
 +	    strcmp(value, "always") == 0 || strcmp(value, "pulse-focused") == 0 ||
 +	    (active && (pulse_focused || strcmp(value, "on") == 0 ||
@@ -1745,7 +1757,7 @@
  
  /* Set window fill cell. */
  static void
-@@ -187,6 +705,10 @@
+@@ -187,6 +717,10 @@
  {
  	struct window		*w = wp->window;
  	struct grid_cell	 gc;
@@ -1756,7 +1768,7 @@
  	const char		*fmt;
  	struct format_tree	*ft;
  	struct style_line_entry	*sle = &wp->border_status_line;
-@@ -217,10 +739,18 @@
+@@ -217,10 +751,18 @@
  	border_type = options_get_number(w->options, "pane-border-type");
  	if (border_type == PANE_BORDER_TYPE_SEPARATE_ACTIVE && wp != w->active)
  		pane_lines = PANE_LINES_SPACES;
@@ -1775,7 +1787,7 @@
  	}
  	gc.attr &= ~GRID_ATTR_CHARSET;
  
-@@ -229,6 +759,33 @@
+@@ -229,6 +771,33 @@
  	format_draw(&ctx, &gc, width, expanded, &sle->ranges, 0);
  
  	screen_write_stop(&ctx);

@@ -1,0 +1,200 @@
+--- a/codex-rs/tui/src/sidebar_image.rs
++++ b/codex-rs/tui/src/sidebar_image.rs
+@@ -7,6 +7,7 @@
+ use color_eyre::eyre::Result;
+ use image::DynamicImage;
+ use image::ImageFormat;
++use image::imageops::FilterType;
+ use ratatui::buffer::Buffer;
+ use ratatui::layout::Rect;
+ use ratatui::style::Stylize;
+@@ -122,13 +123,14 @@
+             Line::from("Image preview unavailable in this terminal").render(body, buf);
+             return None;
+         };
+-        let (width, height) = self.source_size;
+-        let (max_width, max_height) = match protocol {
+-            ImageProtocol::Sixel => (160, 80),
+-            ImageProtocol::Kitty | ImageProtocol::KittyLocalFile => (width, height),
++        // Sixel draws the raster at its physical pixel size. Kitty can scale
++        // the retained raster to the requested number of terminal cells.
++        let (width, height) = match protocol {
++            ImageProtocol::Sixel => (self.raster.width(), self.raster.height()),
++            ImageProtocol::Kitty | ImageProtocol::KittyLocalFile => self.source_size,
+         };
+-        let scale = (f64::from((u32::from(body.width) * cw).min(max_width)) / f64::from(width))
+-            .min(f64::from((u32::from(body.height) * ch).min(max_height)) / f64::from(height))
++        let scale = (f64::from(u32::from(body.width) * cw) / f64::from(width))
++            .min(f64::from(u32::from(body.height) * ch) / f64::from(height))
+             .min(1.0);
+         let pixel_width = (f64::from(width) * scale).round().max(1.0) as u32;
+         let pixel_height = (f64::from(height) * scale).round().max(1.0) as u32;
+@@ -140,14 +142,21 @@
+                 && image.cell_height == ch
+                 && image.columns == columns
+                 && image.rows == rows
++                && (protocol != ImageProtocol::Sixel
++                    || image.pixels.dimensions() == (pixel_width, pixel_height))
+         }) {
+-            let pixels = self
+-                .raster
+-                .thumbnail(
++            let pixels = match protocol {
++                ImageProtocol::Sixel => self.raster.resize_exact(
++                    pixel_width,
++                    pixel_height,
++                    FilterType::Triangle,
++                ),
++                ImageProtocol::Kitty | ImageProtocol::KittyLocalFile => self.raster.thumbnail(
+                     pixel_width.min(self.raster.width()),
+                     pixel_height.min(self.raster.height()),
+-                )
+-                .to_rgba8();
++                ),
++            }
++            .into_rgba8();
+             self.fitted = Some(Arc::new(TranscriptImage {
+                 protocol,
+                 columns,
+--- a/codex-rs/tui/src/transcript_image.rs
++++ b/codex-rs/tui/src/transcript_image.rs
+@@ -173,18 +173,15 @@
+         first_row: usize,
+         placement: KittyPlacement,
+     ) -> Result<Option<tempfile::NamedTempFile>> {
+-        let (top, bottom) = match self.protocol {
+-            ImageProtocol::Sixel => (
+-                first_row as u32 * self.cell_height,
+-                (first_row as u32 + u32::from(area.height)) * self.cell_height,
+-            ),
+-            // Kitty scales the entire raster to r=rows; clip at those scaled boundaries.
+-            ImageProtocol::Kitty | ImageProtocol::KittyLocalFile => (
+-                first_row as u32 * self.pixels.height() / u32::from(self.rows),
+-                (first_row as u32 + u32::from(area.height)) * self.pixels.height()
+-                    / u32::from(self.rows),
+-            ),
+-        };
++        if self.protocol == ImageProtocol::Sixel {
++            self.draw_sixel(writer, area, first_row, placement)?;
++            return Ok(None);
++        }
++
++        // Kitty scales the entire raster to r=rows; clip at those scaled boundaries.
++        let top = first_row as u32 * self.pixels.height() / u32::from(self.rows);
++        let bottom = (first_row as u32 + u32::from(area.height)) * self.pixels.height()
++            / u32::from(self.rows);
+         let top = top.min(self.pixels.height());
+         let height = bottom.min(self.pixels.height()) - top;
+         if height == 0 {
+@@ -192,35 +189,64 @@
+         }
+         let cropped =
+             image::imageops::crop_imm(&self.pixels, 0, top, self.pixels.width(), height).to_image();
+-        let mut file = None;
+         // Encoding and temp-file failures must not abort the TUI. Only writes to the actual
+         // terminal below are fatal; the existing text entry remains usable without its preview.
+         let payload = (|| -> Result<_> {
+-            Ok(match self.protocol {
+-                ImageProtocol::Kitty | ImageProtocol::KittyLocalFile => {
+-                    let mut png = tempfile::Builder::new().suffix(".png").tempfile()?;
+-                    DynamicImage::ImageRgba8(cropped).write_to(&mut png, ImageFormat::Png)?;
+-                    png.flush()?;
+-                    let transmit = if self.protocol == ImageProtocol::KittyLocalFile {
+-                        crate::pets::kitty_transmit_png_file_with_id
+-                    } else {
+-                        crate::pets::kitty_transmit_png_with_id
+-                    };
+-                    let command = transmit(png.path(), self.columns, area.height, placement)?;
+-                    file = (self.protocol == ImageProtocol::KittyLocalFile).then_some(png);
+-                    command.into_bytes()
+-                }
+-                ImageProtocol::Sixel => {
+-                    crate::pets::encode_rgba(cropped.as_raw(), cropped.width(), cropped.height())?
+-                }
+-            })
++            let mut png = tempfile::Builder::new().suffix(".png").tempfile()?;
++            DynamicImage::ImageRgba8(cropped).write_to(&mut png, ImageFormat::Png)?;
++            png.flush()?;
++            let local_file = self.protocol == ImageProtocol::KittyLocalFile;
++            let transmit = if local_file {
++                crate::pets::kitty_transmit_png_file_with_id
++            } else {
++                crate::pets::kitty_transmit_png_with_id
++            };
++            let command = transmit(png.path(), self.columns, area.height, placement)?;
++            Ok((command, local_file.then_some(png)))
+         })();
+-        let Ok(payload) = payload else {
++        let Ok((payload, file)) = payload else {
+             return Ok(None);
+         };
+         queue!(writer, SavePosition)?;
+-        placement.draw(writer, area, &payload)?;
++        placement.draw(writer, area, payload.as_bytes())?;
+         queue!(writer, RestorePosition)?;
+         Ok(file)
+     }
+-}
++
++    fn draw_sixel(
++        &self,
++        writer: &mut impl Write,
++        area: Rect,
++        first_row: usize,
++        placement: KittyPlacement,
++    ) -> Result<()> {
++        // A detailed sidebar image can exceed tmux's 1 MiB escape sequence limit.
++        // Emit cell-aligned strips so each Sixel sequence stays small.
++        const PIXELS_PER_STRIP: u32 = 96 * 1024;
++        let width = self.pixels.width();
++        let strip_height = (PIXELS_PER_STRIP / width / self.cell_height).max(1) * self.cell_height;
++        let row_bytes = width as usize * 4;
++        let top = (first_row as u32 * self.cell_height).min(self.pixels.height());
++        let bottom = ((first_row as u32 + u32::from(area.height)) * self.cell_height)
++            .min(self.pixels.height());
++        if top >= bottom {
++            return Ok(());
++        }
++        queue!(writer, SavePosition)?;
++        for start in (top..bottom).step_by(strip_height as usize) {
++            let end = (start + strip_height).min(bottom);
++            let rgba = &self.pixels.as_raw()[start as usize * row_bytes..end as usize * row_bytes];
++            if let Ok(payload) = crate::pets::encode_rgba(rgba, width, end - start) {
++                let strip = Rect::new(
++                    area.x,
++                    area.y + ((start - top) / self.cell_height) as u16,
++                    area.width,
++                    (end - start).div_ceil(self.cell_height) as u16,
++                );
++                placement.draw(writer, strip, &payload)?;
++            }
++        }
++        queue!(writer, RestorePosition)?;
++        Ok(())
++    }
++}
+--- a/codex-rs/tui/src/tui/size_monitor.rs
++++ b/codex-rs/tui/src/tui/size_monitor.rs
+@@ -1,4 +1,4 @@
+-//! Recovers lost tmux resize notifications without querying geometry on the UI thread.
++//! Recovers lost terminal resize notifications without querying geometry on the UI thread.
+ //!
+ //! One worker belongs to the event broker, including across nested screens. Queries never
+ //! hold the shared lock. Pauses and newer geometry invalidate both in-flight and queued
+@@ -37,7 +37,15 @@
+         size: Size,
+         draw_tx: broadcast::Sender<()>,
+     ) -> Option<Self> {
+-        if !cfg!(unix) || !matches!(terminal_info.multiplexer, Some(Multiplexer::Tmux { .. })) {
++        // The Kael wrapper hides tmux from Codex so it can use native Sixel.
++        // Its Tabby PTY can also update pixel geometry after the resize signal.
++        let wrapped_sixel = matches!(
++            std::env::var("TERM").as_deref(),
++            Ok("xterm-sixel" | "tmux-sixel")
++        );
++        if !cfg!(unix)
++            || (!wrapped_sixel && !matches!(terminal_info.multiplexer, Some(Multiplexer::Tmux { .. })))
++        {
+             return None;
+         }
+         Self::spawn(size, draw_tx, || {

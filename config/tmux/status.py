@@ -225,7 +225,9 @@ def foreground_cli(pane_pid):
 
 
 TRAINING_LAUNCHERS = {'torchrun', 'deepspeed'}
-TRAINING_SCRIPTS = re.compile(r'(?:train(?:[_-].+)?|.+[_-]train|fine[_-]?tune(?:[_-].+)?)\.py')
+TRAINING_LAUNCHER_MODULES = {'torch.distributed.run', 'torch.distributed.launch', 'deepspeed.launcher.runner'}
+TRAINING_ENTRYPOINT = r'(?:train(?:[_-].+)?|.+[_-]train|fine[_-]?tune(?:[_-].+)?)'
+TRAINING_SCRIPTS = re.compile(TRAINING_ENTRYPOINT + r'\.py')
 
 
 def training_at_pid(pid):
@@ -237,7 +239,9 @@ def training_at_pid(pid):
         if re.fullmatch(r'python(?:[0-9.]+)?', program):
             for arg in args:
                 if arg == '-m':
-                    return next(args, '') in ('torch.distributed.run', 'torch.distributed.launch', 'deepspeed.launcher.runner')
+                    module = next(args, '')
+                    name = module.rsplit('.', 1)[-1]
+                    return module in TRAINING_LAUNCHER_MODULES or re.fullmatch(TRAINING_ENTRYPOINT, name) is not None
                 if arg in ('-c', '-'):
                     return False
                 if arg in ('-W', '-X'):

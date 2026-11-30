@@ -146,7 +146,10 @@ def run_with_preview(arguments, mode):
         else:
             configure_tabby_window_pixels()
 
-        command = ["codex", "-c", "tui.fullscreen_transcript=true", *arguments]
+        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        preview = data / "kael-terminal/codex-preview/codex"
+        executable = preview if preview.is_file() and os.access(preview, os.X_OK) else "codex"
+        command = [executable, "-c", "tui.fullscreen_transcript=true", *arguments]
         result = subprocess.run(command, env=env)
         return result.returncode if result.returncode >= 0 else 128 - result.returncode
 

@@ -6,8 +6,8 @@
 class SyncFrameBatcher {
     constructor(emit, options = {}) {
         this.emit = emit;
-        this.setTimer = options.setTimeout || setTimeout;
-        this.clearTimer = options.clearTimeout || clearTimeout;
+        this.setTimer = options.setTimeout || ((callback, delay) => setTimeout(callback, delay));
+        this.clearTimer = options.clearTimeout || (timer => clearTimeout(timer));
         this.timeout = options.timeout || 1000;
         this.limit = options.limit || 1024 * 1024;
         this.state = 'ground';
@@ -22,7 +22,7 @@ class SyncFrameBatcher {
     append(text) {
         if (this.active) {
             this.frame += text;
-            if (this.frame.length > this.limit) this.finish(true);
+            if (this.frame.length > this.limit) this.finish();
         } else {
             this.plain += text;
         }
@@ -35,25 +35,21 @@ class SyncFrameBatcher {
         this.emit(text);
     }
 
-    start(sequence) {
-        if (this.active) {
-            this.append(sequence); // DECSET is idempotent, not nested.
-            return;
-        }
+    start() {
+        if (this.active) return; // DECSET is idempotent.
         this.flushPlain();
         this.active = true;
-        this.frame = sequence;
-        this.timer = this.setTimer(() => this.finish(true), this.timeout);
+        this.timer = this.setTimer(() => this.finish(), this.timeout);
     }
 
-    finish(forced = false) {
+    finish() {
         if (!this.active) return;
         if (this.timer !== null) this.clearTimer(this.timer);
         this.timer = null;
         this.active = false;
-        const text = this.frame + (forced ? '\x1b[?2026l' : '');
+        const text = this.frame;
         this.frame = '';
-        this.emit(text);
+        if (text) this.emit(text);
     }
 
     feed(text) {
@@ -98,12 +94,11 @@ class SyncFrameBatcher {
                     const sequence = this.sequence;
                     this.sequence = '';
                     this.state = 'ground';
-                    if (/^(?:\x1b\[|\x9b)\?2026h$/.test(sequence)) {
-                        this.start(sequence);
-                    } else {
-                        this.append(sequence);
-                        if (/^(?:\x1b\[|\x9b)\?2026l$/.test(sequence)) this.finish();
-                    }
+                    // This batcher owns mode 2026. A forced flush can occur in
+                    // the middle of a Sixel DCS, so forward its payload verbatim.
+                    if (/^(?:\x1b\[|\x9b)\?2026h$/.test(sequence)) this.start();
+                    else if (/^(?:\x1b\[|\x9b)\?2026l$/.test(sequence)) this.finish();
+                    else this.append(sequence);
                 } else if (char === '\x18' || char === '\x1a' || this.sequence.length > 256) {
                     this.append(this.sequence);
                     this.sequence = '';

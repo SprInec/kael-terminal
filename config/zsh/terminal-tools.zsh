@@ -70,6 +70,27 @@ fi
 if (( $+commands[starship] )); then
   export STARSHIP_CONFIG="${STARSHIP_CONFIG:-$_kael_config/starship.toml}"
   eval "$(starship init zsh)"
+  if [[ -n ${TMUX_PANE-} && ( ${TMUX-} == */kael-borders,* || ${TMUX-} == */kael-borders-sixel,* ) ]]; then
+    _kael_tmux_set_prompt_failure() {
+      local failed=$1
+      [[ ${_kael_tmux_prompt_failed-} != "$failed" ]] || return 0
+      if command kael-tmux set-option -pq -t "$TMUX_PANE" @pane-prompt-failed "$failed" 2>/dev/null; then
+        typeset -g _kael_tmux_prompt_failed="$failed"
+      fi
+    }
+
+    _kael_tmux_starship_precmd() {
+      _kael_tmux_set_prompt_failure $(( ${STARSHIP_CMD_STATUS:-0} != 0 ))
+    }
+
+    _kael_tmux_starship_preexec() {
+      _kael_tmux_set_prompt_failure 0
+    }
+
+    # Run after Starship saves the status used to render its prompt character.
+    add-zsh-hook precmd _kael_tmux_starship_precmd
+    add-zsh-hook preexec _kael_tmux_starship_preexec
+  fi
 else
   PROMPT='%F{green}%n@%m%f:%F{blue}%~%f %# '
 fi

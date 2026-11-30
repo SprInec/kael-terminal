@@ -141,9 +141,23 @@ kael-tmux attach-session -t dev
 
 ### 边框、状态栏与 Sixel
 
-- 活动窗格带高亮和环绕发光。识别到交互式 SSH、ADB Shell、Mosh 或 Dropbear 会话时，高亮切换为粉色。识别到传输进度时，窗格边框会显示进度。右键窗格可分屏、交换、标记或调整浮动窗格的大小与位置。
-- 底部状态栏显示会话、窗口、前缀状态和当前路径，从本机读取 Git 与 CPU、内存、磁盘、主机名和时间信息，窄窗口会压缩字段。前台匹配时会显示 Codex 或 Claude 的标识。
-- 普通模式使用 `kael-borders`，Sixel 图像模式使用 `kael-borders-sixel`。Tabby 下自动选择 Sixel。可在 tmux 外用 `KAEL_TMUX_MODE=plain kael-tmux new-session -A -s dev` 强制普通模式，或在支持 Sixel 的客户端用 `KAEL_TMUX_MODE=sixel kael-tmux new-session -A -s dev` 选择图像模式。查看对应会话时须使用相同模式。
+平铺和浮动窗格均使用独立边框。右键窗格可分屏、交换、标记或调整浮动窗格的大小与位置。活动窗格同时满足多个状态时，基础边框颜色按下表从上到下取第一个匹配项。
+
+| 窗格状态 | 边框颜色 | 触发条件与效果 |
+| --- | --- | --- |
+| 命令执行失败 | 珊瑚红 `#ff746c` | 在 Kael 会话中，Zsh 的 Starship 提示符收到非零退出码。活动窗格的基础边框保持静态红色，开始执行下一条命令时清除 |
+| 已标记 | 橙色 `#ff9f43` | 在窗格右键菜单选择 `Mark`。聚焦和失焦时均整圈渐亮渐暗 |
+| 交互式远程会话 | 浅粉 `#ffe1ea` | 自动识别 SSH、ADB Shell、Mosh 或 Dropbear。聚焦时整圈渐亮渐暗，失焦时顺时针流光 |
+| 模型训练 | 紫色 `#b69cff` | 识别前台 `torchrun`、`deepspeed`、受支持的 Accelerate 启动命令以及 Python 训练脚本或模块，例如 `python -m project.train`。聚焦时整圈渐亮渐暗，失焦时顺时针流光 |
+| 复制模式 | 浅金 `#ebd99c` | 在活动窗格按 `Ctrl+B`、`[` 进入复制模式 |
+| 同步输入 | 青绿 `#42d9c8` | 当前窗口开启 `synchronize-panes`，输入会发送到多个窗格 |
+| 普通本地窗格 | 草绿 `#b1e969`，失焦时为灰色 `colour238` | 活动窗格默认整圈渐亮渐暗 |
+
+识别到传输进度时，边框沿顺时针方向填充。可用 `kael-tmux task run -- cargo test` 为编译或测试显示任务状态。运行中为天蓝 `#7ccbff`，成功时薄荷绿 `#85e6bd` 短暂亮起，失败时珊瑚红 `#ff746c` 闪烁后常亮，可用 `kael-tmux task clear` 清除。`kael-tmux task warn` 会在失焦窗格顶部显示琥珀色 `#f3b849` 提示，重新聚焦时清除。
+
+底部状态栏沿用活动窗格基础边框的强调色，显示会话、窗口、前缀状态和当前路径，并读取本机的 Git、CPU、内存、磁盘、主机名和时间信息。窄窗口会压缩字段，识别到前台 Codex 或 Claude 时会显示相应标识。
+
+普通模式使用 `kael-borders`，Sixel 图像模式使用 `kael-borders-sixel`。Tabby 下自动选择 Sixel。可在 tmux 外用 `KAEL_TMUX_MODE=plain kael-tmux new-session -A -s dev` 强制普通模式，或在支持 Sixel 的客户端用 `KAEL_TMUX_MODE=sixel kael-tmux new-session -A -s dev` 选择图像模式。查看对应会话时须使用相同模式。
 
 在会话内运行下列命令检查图像能力和当前窗格。客户端支持 Sixel 时，第一条输出中的两项应包含 `1` 和 `sixel`。
 
@@ -327,6 +341,14 @@ codex
 | Codex 配置 | 部署到 `${CODEX_HOME:-$HOME/.codex}/config.toml`。随仓库提供 Ada 主题、`gpt-6.2-sol` 和 `xhigh` 推理设置，模型可用性取决于登录账户 |
 | Ada 状态栏提供器 | Python MCP 提供器显示当前模型、推理强度、可用的周额度和上下文余量，以及 Git 改动。打开仓库中的交互会话即可查看 |
 | Tabby 图片预览 | Zsh 包装器在 Tabby 本地标签页或兼容的 Sixel tmux 窗格中启用全屏预览。用 `command codex` 可直接调用 CLI，用 `codex --no-alt-screen` 可保留终端滚动历史 |
+
+安装自适应侧栏预览需要 Rust 1.99.1 和 `libcap-dev`、`libssl-dev` 开发包。构建完成后，Tabby 的 `codex` 包装器会自动使用它。侧栏图片会随可用宽高等比缩放，长边上限为 768 像素。
+
+```bash
+rustup toolchain install 1.99.1 --profile minimal
+./vendor/codex/build.sh
+./install.sh
+```
 
 [Codex 配置、状态栏和预览包装器](config/codex/)
 

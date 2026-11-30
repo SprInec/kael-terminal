@@ -141,9 +141,23 @@ The first command creates or attaches to `dev`. Detach with `Ctrl+B`, then `d`. 
 
 ### Pane borders, status line, and Sixel
 
-- The active pane has a colored border and a moving focus glow. The highlight turns pink when an interactive SSH, ADB Shell, Mosh, or Dropbear session is detected. The border displays transfer progress when recognized. Right-click a pane to split, swap, mark, or move and resize floating panes.
-- The bottom status line shows the session, windows, prefix state, and current path. It reads local Git status, CPU, memory, disk, hostname, and time, with a shorter layout for narrow terminals. It displays a Codex or Claude icon when it recognizes the foreground process.
-- Plain mode uses `kael-borders`. Sixel mode uses `kael-borders-sixel` and is selected automatically inside Tabby. From outside tmux, run `KAEL_TMUX_MODE=plain kael-tmux new-session -A -s dev` to select plain mode, or `KAEL_TMUX_MODE=sixel kael-tmux new-session -A -s dev` from a Sixel-capable client. Use the same mode to find the session again.
+Tiled and floating panes have independent borders. Right-click a pane to split, swap, mark, or move and resize floating panes. When more than one state applies to the active pane, the first matching row determines its base border color.
+
+| Pane state | Border color | Trigger and effect |
+| --- | --- | --- |
+| Failed command | Coral `#ff746c` | The Starship prompt in Zsh receives a nonzero exit status in a Kael session. The active pane's base border stays solid coral until the next command starts |
+| Marked | Orange `#ff9f43` | Select `Mark` from the pane's right-click menu. The entire border pulses in and out of focus |
+| Interactive remote session | Pale pink `#ffe1ea` | Automatically detects SSH, ADB Shell, Mosh, or Dropbear. The entire border pulses while focused, and the glow moves clockwise when unfocused |
+| Model training | Purple `#b69cff` | Detects foreground `torchrun`, `deepspeed`, supported Accelerate launches, and Python training scripts or modules such as `python -m project.train`. The entire border pulses while focused, and the glow moves clockwise when unfocused |
+| Copy mode | Pale gold `#ebd99c` | Press `Ctrl+B`, then `[` to enter copy mode in the active pane |
+| Synchronized input | Teal `#42d9c8` | The window has `synchronize-panes` enabled, so input goes to multiple panes |
+| Regular local pane | Grass green `#b1e969`, gray `colour238` when unfocused | The active pane's entire border pulses by default |
+
+When tmux detects transfer progress, the border fills clockwise. Run `kael-tmux task run -- cargo test` to show build or test status. Running tasks use sky blue `#7ccbff`, success briefly pulses mint green `#85e6bd`, and failure flashes coral `#ff746c` before staying lit. Run `kael-tmux task clear` to clear it. `kael-tmux task warn` adds an amber `#f3b849` highlight along the top of an unfocused pane, which clears when the pane regains focus.
+
+The bottom status line takes its accent from the active pane's base border. It shows the session, windows, prefix state, and current path, and reads local Git status, CPU, memory, disk, hostname, and time. The layout contracts in narrow terminals and shows a Codex or Claude icon when it recognizes the foreground process.
+
+Plain mode uses `kael-borders`. Sixel mode uses `kael-borders-sixel` and is selected automatically inside Tabby. From outside tmux, run `KAEL_TMUX_MODE=plain kael-tmux new-session -A -s dev` to select plain mode, or `KAEL_TMUX_MODE=sixel kael-tmux new-session -A -s dev` from a Sixel-capable client. Use the same mode to find the session again.
 
 Inside a session, run these commands to check image support and inspect the current panes. For a Sixel-capable client, the first command should report `1` and include `sixel` in the feature list.
 
@@ -327,6 +341,14 @@ Try “List this repository's installation entry points and explain how desktop 
 | Codex configuration | Deploys to `${CODEX_HOME:-$HOME/.codex}/config.toml`. It selects the Ada theme, `gpt-6.2-sol`, and `xhigh` reasoning. Model availability depends on the signed-in account |
 | Ada status line provider | A Python MCP provider displays model and reasoning details, available weekly quota and context, and Git changes. Open an interactive session in a repository to see it |
 | Tabby image preview | The Zsh wrapper enables full-screen previews in local Tabby tabs and compatible Sixel tmux panes. Run `command codex` to invoke the CLI directly, or use `codex --no-alt-screen` to keep terminal scrollback |
+
+The responsive sidebar build requires Rust 1.99.1 and the `libcap-dev` and `libssl-dev` development packages. After installation, the Tabby `codex` wrapper picks up the build automatically. Sidebar images scale proportionally to the available width and height, up to 768 pixels on the longest edge.
+
+```bash
+rustup toolchain install 1.99.1 --profile minimal
+./vendor/codex/build.sh
+./install.sh
+```
 
 [Codex configuration, status line, and preview wrapper](config/codex/)
 
