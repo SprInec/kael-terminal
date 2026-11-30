@@ -24,7 +24,7 @@
 | 安装入口 | Git、Bash 和 Python 3.10 或更新版本。用日常账户运行，脚本会在安装系统软件包时调用 `sudo` |
 | 网络 | 完整安装需要访问 APT 软件源、GitHub、Node.js 下载站、npm 和 PyPI |
 | 桌面环境 | 默认安装 Tabby 和字体。部署前退出正在运行的 Tabby |
-| 可选组件 | 自行安装 Neovim 和 Tree-sitter CLI。Gitoui 和 Tudo 提供独立的 Rust 构建脚本。已有 `~/anaconda3` 时可使用 Conda |
+| 可选组件 | 自行安装 Neovim 和 Tree-sitter CLI。Gitoui、Tudo 和 SSHub 提供独立的 Rust 构建脚本。已有 `~/anaconda3` 时可使用 Conda |
 
 ### 首次安装
 
@@ -45,6 +45,7 @@ exec zsh -l
 | --- | --- | --- |
 | 完整桌面安装 | `./bootstrap.sh` | 安装系统依赖、固定版本工具、Tabby 和插件，构建 tmux 并部署配置与字体 |
 | 无桌面安装 | `./bootstrap.sh --headless` | 安装命令行工具并部署配置，跳过 Tabby、桌面字体和 Yazi 字形插件 |
+| 安装 SSHub | `./bootstrap.sh --with-sshub` | 增加 SSHub 源码构建，可与 `--headless` 一起使用。提前准备 Rust 和 Cargo |
 | 系统依赖已备齐 | `./bootstrap.sh --skip-apt` | 跳过 APT，继续下载、构建和部署。桌面模式要求 `tabby` 已可用 |
 | 仅部署配置 | `./install.sh` 或 `./install.sh --headless` | 写入配置。桌面模式部署本地 Tabby 插件，第三方 npm 插件由完整安装提供 |
 | 检查安装 | `./install.sh doctor` 或 `./install.sh doctor --headless` | 列出主要可执行文件的位置，并按模式检查定制 tmux 和 Tabby 插件 |
@@ -61,7 +62,7 @@ exec zsh -l
 | npm 与 Python 虚拟环境 | Codex CLI 0.171.0、Dooit 3.3.4、Dooit Extras 0.2.1、Textual 8.2.8、Rich 15.0.0、SQLAlchemy 2.0.55 |
 | 本地构建 | tmux 使用随仓库分发的独立边框源码快照和 Kael 补丁 |
 | 桌面组件 | Tabby 1.0.238、4 个锁定版本的 npm 插件、2 个本地插件、2 套字体 |
-| 可选构建 | Gitoui 0.5.0、Tudo 1.1.0 |
+| 可选构建 | Gitoui 0.5.0、Tudo 1.1.0、SSHub 0.22.3 |
 
 安装器校验下载包的 SHA-256。可在 [下载清单](libexec/releases.tsv)、[Python 依赖](libexec/dooit-requirements.txt)和 [Tabby 插件锁文件](config/tabby/plugins/package-lock.json)中查询版本。
 
@@ -98,6 +99,12 @@ Zsh 在交互会话中加载 Kael 工具目录、补全和历史设置。Starshi
 | 管理上游插件 | `ya pkg list` 查看包清单，`ya pkg --help` 查看管理命令 |
 
 Kael 主题沿用 tmux 的绿系配色。`init.lua` 调整目录样式并加载 `kael-yazi-icons` 字形别名，桌面部署将该插件与字体配套写入。无桌面模式继续使用 Yazi 原有字形。[打开方式、主题与本地插件](config/yazi/) · [Yazi 按键指南](https://yazi-rs.github.io/docs/quick-start/)
+
+### SSHub 远程文件传输
+
+SSHub 读取 `~/.ssh/config` 中的主机，可用本地／远程双栏浏览及传输文件。先准备 Rust 和 Cargo（已用 1.97.1 验证），然后运行 `./bootstrap.sh --with-sshub`。只补装 SSHub 时，备齐 `libdbus-1-dev`、`pkg-config`、`build-essential`、`perl` 和 `openssh-client`，再运行 `./vendor/sshub/build.sh`。构建会校验上游源码的 SHA-256，使用锁定依赖并安装到 Kael 的工具目录。桌面和无桌面部署都会写入默认配置和主题。
+
+运行 `sshub` 后，按 `F6` 搜索主机，或按 `2` 打开 SFTP。选中主机后按 `Enter` 连接，用 `Tab` 切换面板，用 `←` 或 `→` 将文件加入队列，再按 `c` 开始传输。Kael 配置启用绿色主题，关闭启动动画、主动 Ping 和启动更新检查。 [构建脚本](vendor/sshub/build.sh) · [配置与主题](config/sshub/) · [SSHub 按键指南](https://github.com/Petyok/SSHub/blob/v0.22.3/README.md#keybindings)
 
 ### 命令行速查
 
@@ -424,6 +431,7 @@ TUDO_THEME=kael-tmux tudo
 | Yazi / Glow / btop | [yazi](config/yazi/) · [glow](config/glow/) · [btop](config/btop/) | `~/.config/` 下各自的应用目录 |
 | Codex | [config/codex/](config/codex/) | `~/.codex/config.toml`、`~/.codex/statusline/ada-usage-statusline/statusline.py`、`~/.local/share/kael-terminal/codex-tabby-preview.py` |
 | Dooit / Gitoui | [dooit](config/dooit/) · [gitoui](config/gitoui/) | `~/.config/dooit/`、`~/.config/gitoui/` |
+| SSHub | [config/sshub/](config/sshub/) | `~/.local/share/sshub/profiles/default/`，设置 `SSHUB_CONFIG_DIR` 可指定配置目录 |
 | 字体 | [fonts/](fonts/) | `~/.local/share/fonts/kael-terminal/`，由桌面部署写入 |
 | 安装与备份 | [bootstrap.sh](bootstrap.sh) · [install.sh](install.sh) · [deploy.py](libexec/deploy.py) | `~/.local/share/kael-terminal/{bin,opt}`、`~/.cache/kael-terminal/downloads/`、`~/.local/state/kael-terminal/backups/` |
 

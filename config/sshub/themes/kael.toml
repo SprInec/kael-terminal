@@ -1,0 +1,21 @@
+schema_version = 1
+name = "Kael"
+
+[semantic]
+background = "#171717"
+canvas = "#171717"
+surface = "#20241d"
+surface_raised = "#2b3325"
+border = "#48533e"
+border_focus = "#b1e969"
+border_popup = "#889a75"
+text = "#dedacf"
+text_bright = "#f0eee4"
+text_muted = "#a5bb8b"
+accent = "#b1e969"
+selection_bg = "#344626"
+selection_fg = "#f0eee4"
+success = "#b1e969"
+warning = "#d7c183"
+error = "#e6a091"
+info = "#a5c7ff"

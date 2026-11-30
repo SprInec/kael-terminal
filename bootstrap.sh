@@ -4,13 +4,15 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 desktop=1
 dry_run=0
 use_apt=1
+with_sshub=0
 for argument in "$@"; do
     case "$argument" in
         --headless) desktop=0 ;;
         --dry-run) dry_run=1 ;;
         --skip-apt) use_apt=0 ;;
+        --with-sshub) with_sshub=1 ;;
         -h|--help)
-            echo '用法：./bootstrap.sh [--headless] [--dry-run] [--skip-apt]'
+            echo '用法：./bootstrap.sh [--headless] [--dry-run] [--skip-apt] [--with-sshub]'
             exit 0
             ;;
         *) echo "未知参数：$argument" >&2; exit 2 ;;
@@ -38,6 +40,9 @@ packages=(ca-certificates curl git zsh zsh-autosuggestions zsh-syntax-highlighti
 if (( desktop )); then
     packages+=(fontconfig fonts-liberation xclip wl-clipboard chafa)
 fi
+if (( with_sshub )); then
+    packages+=(libdbus-1-dev openssh-client perl)
+fi
 tabby_version=1.0.238
 codex_version=0.171.0
 release_manifest="$root/libexec/releases.tsv"
@@ -52,9 +57,16 @@ if (( dry_run )); then
     awk -v machine="$machine" -v desktop="$desktop" \
         '$2 == machine && ($1 != "tabby" || desktop) { print $1, $4 }' "$release_manifest"
     printf '构建定制 tmux，安装 Codex %s 和 Dooit。\n' "$codex_version"
+    if (( with_sshub )); then
+        printf '使用 Cargo 构建 SSHub。\n'
+    fi
     exec "$root/install.sh" --dry-run "${deploy_args[@]}"
 fi
 
+if (( with_sshub )) && ! command -v cargo >/dev/null; then
+    echo '请先安装 Rust 和 Cargo，再使用 --with-sshub。' >&2
+    exit 1
+fi
 if (( use_apt )); then
     "${sudo_cmd[@]}" apt-get update
     "${sudo_cmd[@]}" apt-get install -y "${packages[@]}"
@@ -177,6 +189,9 @@ fi
 link_command "$venv/bin/dooit" dooit
 
 "$root/vendor/tmux/build.sh" "$data/bin/tmux"
+if (( with_sshub )); then
+    "$root/vendor/sshub/build.sh" "$data/bin/sshub"
+fi
 if (( desktop )); then
     plugins="$root/config/tabby/plugins"
     hash=$(cd "$plugins" && find package.json package-lock.json local -type f -print0 |

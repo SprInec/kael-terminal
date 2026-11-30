@@ -24,7 +24,7 @@ A terminal workspace for Ubuntu and Debian. Navigate projects with Zsh and Stars
 | Installer | Git, Bash, and Python 3.10 or later. Run as your regular user. The script calls `sudo` for system package installation |
 | Network | Full installation needs access to APT repositories, GitHub, Node.js downloads, npm, and PyPI |
 | Desktop environment | The default installer sets up Tabby and fonts. Quit Tabby before deployment |
-| Optional components | Install Neovim and the Tree-sitter CLI separately. Gitoui and Tudo have standalone Rust build scripts. Conda integration uses an existing `~/anaconda3` installation |
+| Optional components | Install Neovim and the Tree-sitter CLI separately. Gitoui, Tudo, and SSHub have standalone Rust build scripts. Conda integration uses an existing `~/anaconda3` installation |
 
 ### First installation
 
@@ -45,6 +45,7 @@ On an SSH host or a system without a desktop, preview with `./bootstrap.sh --hea
 | --- | --- | --- |
 | Full desktop installation | `./bootstrap.sh` | Installs system dependencies, pinned tools, Tabby, and plugins, builds tmux, and deploys configuration and fonts |
 | Headless installation | `./bootstrap.sh --headless` | Installs command-line tools and deploys configuration, skipping Tabby, desktop fonts, and the Yazi glyph plugin |
+| Install SSHub | `./bootstrap.sh --with-sshub` | Builds SSHub from source and works with `--headless`. Install Rust and Cargo first |
 | System dependencies already installed | `./bootstrap.sh --skip-apt` | Skips APT and continues with downloads, builds, and deployment. Desktop mode requires `tabby` on your PATH |
 | Configuration only | `./install.sh` or `./install.sh --headless` | Deploys configuration. Desktop mode deploys the local Tabby plugins. The full installer supplies third-party npm plugins |
 | Check installation | `./install.sh doctor` or `./install.sh doctor --headless` | Reports the locations of the main executables and checks the custom tmux build and applicable Tabby plugins |
@@ -61,7 +62,7 @@ These versions come from the repository's installation manifests. System reposit
 | npm and Python virtual environment | Codex CLI 0.171.0, Dooit 3.3.4, Dooit Extras 0.2.1, Textual 8.2.8, Rich 15.0.0, SQLAlchemy 2.0.55 |
 | Local build | tmux built from the bundled independent-borders source snapshot and Kael patch |
 | Desktop components | Tabby 1.0.238, four pinned npm plugins, two local plugins, and two bundled font families |
-| Optional builds | Gitoui 0.5.0 and Tudo 1.1.0 |
+| Optional builds | Gitoui 0.5.0, Tudo 1.1.0, and SSHub 0.22.3 |
 
 The installer checks the SHA-256 of download archives. See the [download manifest](libexec/releases.tsv), [Python requirements](libexec/dooit-requirements.txt), and [Tabby plugin lockfile](config/tabby/plugins/package-lock.json).
 
@@ -98,6 +99,12 @@ In Zsh, run `y config`. Press `→` to enter the selected directory and `←` to
 | Manage upstream plugins | `ya pkg list` lists packages and `ya pkg --help` shows management commands |
 
 The Kael theme uses tmux's green palette. `init.lua` styles directories and loads glyph aliases from `kael-yazi-icons`. Desktop deployment installs the plugin with the matching fonts. Headless mode uses Yazi's original glyphs. [Openers, theme, and local plugin](config/yazi/) · [Yazi key guide](https://yazi-rs.github.io/docs/quick-start/)
+
+### SSHub remote file transfer
+
+SSHub reads hosts from `~/.ssh/config` and provides local and remote panes for browsing and transferring files. Install Rust and Cargo (tested with 1.97.1), then run `./bootstrap.sh --with-sshub`. To build SSHub on its own, install `libdbus-1-dev`, `pkg-config`, `build-essential`, `perl`, and `openssh-client`, then run `./vendor/sshub/build.sh`. The build checks the upstream archive's SHA-256, uses locked dependencies, and installs to Kael's command directory. Desktop and headless deployments both install the default profile configuration and theme.
+
+Run `sshub` and press `F6` to find a host or `2` to open SFTP. Select a host and press `Enter` to connect. Press `Tab` to switch panes, `←` or `→` to queue a file, and `c` to start the transfer. Kael selects the green theme and disables animations, automatic pings, and update checks on launch. [Build script](vendor/sshub/build.sh) · [Configuration and theme](config/sshub/) · [SSHub key guide](https://github.com/Petyok/SSHub/blob/v0.22.3/README.md#keybindings)
 
 ### Command reference
 
@@ -424,6 +431,7 @@ The table uses default paths. Deployment recognizes `XDG_CONFIG_HOME`, `XDG_DATA
 | Yazi / Glow / btop | [yazi](config/yazi/) · [glow](config/glow/) · [btop](config/btop/) | Each application's directory under `~/.config/` |
 | Codex | [config/codex/](config/codex/) | `~/.codex/config.toml`, `~/.codex/statusline/ada-usage-statusline/statusline.py`, `~/.local/share/kael-terminal/codex-tabby-preview.py` |
 | Dooit / Gitoui | [dooit](config/dooit/) · [gitoui](config/gitoui/) | `~/.config/dooit/`, `~/.config/gitoui/` |
+| SSHub | [config/sshub/](config/sshub/) | `~/.local/share/sshub/profiles/default/`. Set `SSHUB_CONFIG_DIR` to choose the configuration directory |
 | Fonts | [fonts/](fonts/) | `~/.local/share/fonts/kael-terminal/`, populated by desktop deployment |
 | Installation and backups | [bootstrap.sh](bootstrap.sh) · [install.sh](install.sh) · [deploy.py](libexec/deploy.py) | `~/.local/share/kael-terminal/{bin,opt}`, `~/.cache/kael-terminal/downloads/`, `~/.local/state/kael-terminal/backups/` |
 

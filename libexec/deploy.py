@@ -33,6 +33,11 @@ XDG_STATE = location("XDG_STATE_HOME", HOME / ".local/state")
 CODEX = location("CODEX_HOME", HOME / ".codex")
 TABBY = location("TABBY_CONFIG_DIRECTORY", XDG_CONFIG / "tabby")
 ATUIN = location("ATUIN_CONFIG_DIR", location("ATUIN_HOME", HOME / ".atuin"))
+SSHUB = location("SSHUB_CONFIG_DIR", location(
+    "SSH_LAUNCHER_CONFIG_DIR",
+    HOME / (".config/sshub" if os.environ.get("SSHUB_DATA_DIR") or
+            os.environ.get("SSH_LAUNCHER_DATA_DIR") else ".local/share/sshub/profiles/default"),
+))
 ZSHRC = location("ZDOTDIR", HOME) / ".zshrc"
 DATA = XDG_DATA / "kael-terminal"
 STATE = XDG_STATE / "kael-terminal"
@@ -159,6 +164,8 @@ def config_files(headless, tabby_modules):
         File(ZSHRC, managed_zshrc(), 0o600),
         File(DATA / "bin/kael-tmux", (ROOT / "bin/kael-tmux").read_bytes(), 0o755),
     ]
+    for relative in ("config.toml", "themes/kael.toml"):
+        files.append(File(SSHUB / relative, (CONFIG / "sshub" / relative).read_bytes(), 0o600))
     mapping = {
         "zsh/terminal-tools.zsh": XDG_CONFIG / "kael-terminal/terminal-tools.zsh",
         "tmux/tmux.conf": HOME / ".tmux.conf",

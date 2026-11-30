@@ -1,0 +1,12 @@
+[appearance]
+active_theme = "kael"
+disable_animation = true
+
+[ping]
+enabled = false
+
+[updates]
+check = false
+
+[keybinds]
+quick_connect = ["F6"]
