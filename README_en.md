@@ -98,7 +98,9 @@ In Zsh, run `y config`. Press `→` to enter the selected directory and `←` to
 | Create or rename | `a` creates a file. End the name with `/` to make a directory. Use `r` to rename |
 | Manage upstream plugins | `ya pkg list` lists packages and `ya pkg --help` shows management commands |
 
-The Kael theme uses tmux's green palette. `init.lua` styles directories and loads glyph aliases from `kael-yazi-icons`. Desktop deployment installs the plugin with the matching fonts. Headless mode uses Yazi's original glyphs. [Openers, theme, and local plugin](config/yazi/) · [Yazi key guide](https://yazi-rs.github.io/docs/quick-start/)
+The Kael theme applies tmux's green palette to the file list, key hints, inputs, completion, and other dialogs. Desktop deployment pairs the light and dark icon flavors with fonts that size file and popup icons to the same reference. Headless mode uses Yazi's original glyphs. [Openers, theme, and local plugin](config/yazi/) · [Yazi key guide](https://yazi-rs.github.io/docs/quick-start/)
+
+Install the optional plugins with `ya pkg add yazi-rs/plugins:git yazi-rs/plugins:piper yazi-rs/plugins:toggle-pane MasouShizuka/projects ndtoan96/ouch`, then run `./install.sh` to apply their settings. Glow previews Markdown and bat previews CSV. Use `C` to create an archive with ouch, `T` to maximize or restore the preview, and `t p` to show or hide it. Use `t s` to save a project, `t l` to choose a project, or `t L` to restore the last one. [Yazi plugin settings](config/yazi/plugin-settings/)
 
 ### SSHub remote file transfer
 
@@ -430,7 +432,7 @@ To change glyphs, use Python 3.11 or later and install the dependency in a virtu
 | --- | --- | --- |
 | [build-terminal-icons.py](libexec/build-terminal-icons.py) | `python3 libexec/build-terminal-icons.py /tmp/kael-font-preview` | Writes regular and bold fonts with monochrome warning and lightning glyphs to the specified directory |
 | [size-starship-monochrome-icons.py](libexec/size-starship-monochrome-icons.py) | `python3 libexec/size-starship-monochrome-icons.py` | Sizes monochrome glyphs against a reference and updates the repository fonts |
-| [build-yazi-icons.py](libexec/build-yazi-icons.py) | `python3 libexec/build-yazi-icons.py /path/to/yazi/yazi-config/preset` | Generates glyphs and Lua aliases from Yazi's presets. Updates the repository fonts and plugin |
+| [build-yazi-icons.py](libexec/build-yazi-icons.py) | `python3 libexec/build-yazi-icons.py /path/to/yazi/yazi-config/preset` | Builds the fonts, light and dark icon flavors, and Lua aliases from Yazi's presets |
 | [build-nvim-statusline-icons.py](libexec/build-nvim-statusline-icons.py) | Run `python3 libexec/build-nvim-statusline-icons.py` after installing Neovim and the LazyVim plugins. Use `--help` to see how to specify plugin paths | Reads mini.icons and Which-key, then updates the repository fonts and Neovim glyph manifest |
 
 The [Starship icon manifest](config/starship/icon-sources.json) records the sources, code points, and checksums.

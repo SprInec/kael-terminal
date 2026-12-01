@@ -98,7 +98,9 @@ Zsh 在交互会话中加载 Kael 工具目录、补全和历史设置。Starshi
 | 创建或改名 | `a` 创建文件，名称以 `/` 结尾时创建目录。`r` 重命名 |
 | 管理上游插件 | `ya pkg list` 查看包清单，`ya pkg --help` 查看管理命令 |
 
-Kael 主题沿用 tmux 的绿系配色。`init.lua` 调整目录样式并加载 `kael-yazi-icons` 字形别名，桌面部署将该插件与字体配套写入。无桌面模式继续使用 Yazi 原有字形。[打开方式、主题与本地插件](config/yazi/) · [Yazi 按键指南](https://yazi-rs.github.io/docs/quick-start/)
+Kael 主题将 tmux 的绿系配色应用到文件列表、快捷键提示、输入、补全和其他弹窗。桌面部署配套安装明暗两套图标配置与字体，列表和弹窗使用同一尺寸基准。无桌面模式使用 Yazi 原有字形。[打开方式、主题与本地插件](config/yazi/) · [Yazi 按键指南](https://yazi-rs.github.io/docs/quick-start/)
+
+可选插件由 `ya pkg` 管理。运行 `ya pkg add yazi-rs/plugins:git yazi-rs/plugins:piper yazi-rs/plugins:toggle-pane MasouShizuka/projects ndtoan96/ouch` 后，运行 `./install.sh` 写入已安装插件的配置。Markdown 和 CSV 分别用 Glow 和 bat 预览，`C` 使用 ouch 打包，`T` 最大化或恢复预览栏，`t p` 显示或隐藏预览栏。`t s` 保存项目，`t l` 选择项目，`t L` 恢复最近的项目。[Yazi 插件配置](config/yazi/plugin-settings/)
 
 ### SSHub 远程文件传输
 
@@ -430,7 +432,7 @@ TUDO_THEME=kael-tmux tudo
 | --- | --- | --- |
 | [build-terminal-icons.py](libexec/build-terminal-icons.py) | `python3 libexec/build-terminal-icons.py /tmp/kael-font-preview` | 向指定目录生成带单色警告和闪电的常规与粗体字库 |
 | [size-starship-monochrome-icons.py](libexec/size-starship-monochrome-icons.py) | `python3 libexec/size-starship-monochrome-icons.py` | 按 Starship 配置将单色图标调整到参考大小，更新仓库字体 |
-| [build-yazi-icons.py](libexec/build-yazi-icons.py) | `python3 libexec/build-yazi-icons.py /path/to/yazi/yazi-config/preset` | 从 Yazi 源码的 preset 生成字形与 Lua 别名，更新仓库字体和插件 |
+| [build-yazi-icons.py](libexec/build-yazi-icons.py) | `python3 libexec/build-yazi-icons.py /path/to/yazi/yazi-config/preset` | 从 Yazi 的 preset 生成配套字体、明暗图标配置和 Lua 别名 |
 | [build-nvim-statusline-icons.py](libexec/build-nvim-statusline-icons.py) | 安装 Neovim 和 LazyVim 插件后，运行 `python3 libexec/build-nvim-statusline-icons.py`。用 `--help` 查看如何指定插件路径 | 读取 mini.icons 和 Which-key，更新仓库字体与 Neovim 图标清单 |
 
 图标来源、码位和校验值见 [Starship 图标清单](config/starship/icon-sources.json)。

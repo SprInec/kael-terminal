@@ -46,6 +46,7 @@ BEGIN = b"# >>> kael-terminal >>>"
 END = b"# <<< kael-terminal <<<"
 LEGACY_ZSHRC = "dbb541a13f8cffb9b1ee3f7298bcc7f008b3651b174c33b631e181aa94053073"
 PLUGINS = CONFIG / "tabby/plugins"
+YAZI_KEYMAP_HEADER = b"# Kael bindings for installed Yazi plugins.\n"
 
 
 @dataclass
@@ -150,6 +151,21 @@ def nvim_config_files():
     return mapping
 
 
+def yazi_plugin_settings(directory):
+    tools = {"git": ("git",), "piper": ("glow", "bat"), "ouch": ("ouch",)}
+    settings = {"yazi.toml": b"", "keymap.toml": b""}
+    for plugin in sorted((CONFIG / "yazi/plugin-settings").iterdir()):
+        if not (directory / "plugins" / f"{plugin.name}.yazi/main.lua").is_file():
+            continue
+        if not all(shutil.which(command) for command in tools.get(plugin.name, ())):
+            continue
+        for name in settings:
+            fragment = plugin / name
+            if fragment.is_file():
+                settings[name] += b"\n" + fragment.read_bytes()
+    return settings
+
+
 def config_files(headless, tabby_modules):
     zsh = os.path.abspath(shutil.which("zsh") or "/usr/bin/zsh")
     tokens = {
@@ -167,6 +183,11 @@ def config_files(headless, tabby_modules):
     ]
     for relative in ("config.toml", "themes/kael.toml"):
         files.append(File(SSHUB / relative, (CONFIG / "sshub" / relative).read_bytes(), 0o600))
+    yazi = XDG_CONFIG / "yazi"
+    yazi_plugins = yazi_plugin_settings(yazi)
+    keymap = yazi / "keymap.toml"
+    if yazi_plugins["keymap.toml"] or (keymap.is_file() and keymap.read_bytes().startswith(YAZI_KEYMAP_HEADER)):
+        files.append(File(keymap, YAZI_KEYMAP_HEADER + yazi_plugins["keymap.toml"]))
     mapping = {
         "zsh/terminal-tools.zsh": XDG_CONFIG / "kael-terminal/terminal-tools.zsh",
         "tmux/tmux.conf": HOME / ".tmux.conf",
@@ -194,6 +215,9 @@ def config_files(headless, tabby_modules):
         mapping["tabby/config.yaml"] = TABBY / "config.yaml"
         yazi_icons = "yazi/plugins/kael-yazi-icons.yazi/main.lua"
         mapping[yazi_icons] = XDG_CONFIG / yazi_icons
+        for variant in ("dark", "light"):
+            flavor = f"yazi/flavors/kael-icons-{variant}.yazi/flavor.toml"
+            files.append(File(XDG_CONFIG / flavor, (CONFIG / flavor).read_bytes()))
         for source in sorted(PLUGINS.rglob("*")):
             relative = source.relative_to(PLUGINS)
             if source.is_file() and "node_modules" not in relative.parts:
@@ -215,6 +239,10 @@ def config_files(headless, tabby_modules):
         files.append(File(FONT_DIR / "SauceCodePro-LICENSE.txt", license_source.read_bytes()))
     for relative, target in mapping.items():
         content = (CONFIG / relative).read_bytes()
+        if relative == "yazi/yazi.toml":
+            content += yazi_plugins["yazi.toml"]
+        if relative == "yazi/theme.toml" and not headless:
+            content += b'\n[flavor]\ndark = "kael-icons-dark"\nlight = "kael-icons-light"\n'
         for token, replacement in tokens.items():
             content = content.replace(token.encode(), replacement.encode())
         mode = 0o600 if target in (CODEX / "config.toml", TABBY / "config.yaml") else 0o644

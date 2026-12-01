@@ -41,3 +41,72 @@ perm_sep = { fg = "#929e85" }
 progress_label = { fg = "#dce5d3", bold = true }
 progress_normal = { fg = "#b1e969", bg = "#293322" }
 progress_error = { fg = "#17210f", bg = "#e6a091" }
+
+[which]
+border = { fg = "#48533e" }
+mask = { fg = "#dce5d3", bg = "#171b16" }
+cand = { fg = "#b1e969", bold = true }
+rest = { fg = "#a5bb8b" }
+desc = { fg = "#dce5d3" }
+separator_style = { fg = "#929e85" }
+
+[confirm]
+border = { fg = "#48533e" }
+title = { fg = "#d7c183", bg = "#171b16", bold = true }
+body = { fg = "#dce5d3", bg = "#171b16" }
+list = { fg = "#dce5d3", bg = "#171b16" }
+btn_yes = { fg = "#17210f", bg = "#d7c183", bold = true }
+btn_no = { fg = "#dce5d3", bg = "#293322" }
+
+[spot]
+border = { fg = "#48533e" }
+title = { fg = "#b1e969", bg = "#171b16", bold = true }
+tbl_col = { fg = "#dce5d3", bg = "#293322" }
+tbl_cell = { fg = "#b1e969", bg = "#3b452c", bold = true }
+
+[notify]
+title_info = { fg = "#b1e969", bg = "#171b16" }
+title_warn = { fg = "#d7c183", bg = "#171b16" }
+title_error = { fg = "#e6a091", bg = "#171b16" }
+
+[pick]
+border = { fg = "#48533e" }
+active = { fg = "#b1e969", bg = "#3b452c", bold = true }
+inactive = { fg = "#dce5d3", bg = "#171b16" }
+
+[input]
+border = { fg = "#48533e", bg = "#171b16" }
+title = { fg = "#b1e969", bold = true }
+value = { fg = "#dce5d3", bg = "#171b16" }
+selected = { fg = "#17210f", bg = "#b1e969" }
+
+[cmp]
+border = { fg = "#48533e", bg = "#171b16" }
+active = { fg = "#b1e969", bg = "#3b452c", bold = true }
+inactive = { fg = "#dce5d3", bg = "#171b16" }
+
+[tasks]
+border = { fg = "#48533e" }
+title = { fg = "#b1e969", bg = "#171b16", bold = true }
+hovered = { fg = "#b1e969", bg = "#3b452c", bold = true }
+
+[help]
+border = { fg = "#48533e" }
+chord = { fg = "green" }
+action = {}
+hovered = { fg = "#dce5d3", bg = "#3b452c", bold = true }
+
+[git]
+untracked = { fg = "#a5bb8b" }
+unstaged = { fg = "#d7c183" }
+staged = { fg = "#b1e969" }
+added = { fg = "#b1e969" }
+deleted = { fg = "#e6a091" }
+updated = { fg = "#d7c183" }
+ignored_sign = ""
+untracked_sign = "? "
+unstaged_sign = "M "
+staged_sign = "S "
+added_sign = "+ "
+deleted_sign = "D "
+updated_sign = "! "

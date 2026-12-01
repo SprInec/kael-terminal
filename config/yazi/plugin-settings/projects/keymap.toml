@@ -1,0 +1,14 @@
+[[mgr.prepend_keymap]]
+on = ["t", "s"]
+run = "plugin projects save"
+desc = "Save tabs as a project"
+
+[[mgr.prepend_keymap]]
+on = ["t", "l"]
+run = "plugin projects load"
+desc = "Load project tabs"
+
+[[mgr.prepend_keymap]]
+on = ["t", "L"]
+run = "plugin projects load_last"
+desc = "Load the last project"

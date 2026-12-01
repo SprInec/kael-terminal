@@ -1,0 +1,7 @@
+[[plugin.prepend_previewers]]
+url = "local://*.{md,markdown,mdown}"
+run = '''piper -- CLICOLOR_FORCE=1 glow -w "$w" -s "$([ "$t" = light ] && echo light || echo dark)" -- "$1"'''
+
+[[plugin.prepend_previewers]]
+url = "local://*.csv"
+run = '''piper -- bat -p --color=always --theme="$([ "$t" = light ] && echo gruvbox-light || echo gruvbox-dark)" -- "$1"'''

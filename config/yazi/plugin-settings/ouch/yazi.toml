@@ -1,0 +1,4 @@
+[[plugin.prepend_previewers]]
+url = "local://*"
+mime = "application/{*zip,tar,bzip2,7z*,rar,xz,zstd,java-archive}"
+run = "ouch --archive-icon=''"
