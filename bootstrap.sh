@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 desktop=1
 dry_run=0
@@ -34,9 +34,9 @@ if (( EUID != 0 )); then
     sudo_cmd=(sudo)
 fi
 packages=(ca-certificates curl git zsh zsh-autosuggestions zsh-syntax-highlighting vim
-          python3 python3-venv build-essential autoconf automake bison pkg-config patch
+          python3 build-essential autoconf automake bison pkg-config patch
           libevent-dev libncurses-dev zlib1g-dev libpng-dev ncurses-bin ncurses-term
-          file fd-find ripgrep jq tree unzip xz-utils)
+          file fd-find ripgrep jq tree unzip xz-utils util-linux)
 if (( desktop )); then
     packages+=(fontconfig fonts-liberation xclip wl-clipboard chafa)
 fi
@@ -56,7 +56,7 @@ if (( dry_run )); then
     fi
     awk -v machine="$machine" -v desktop="$desktop" \
         '$2 == machine && ($1 != "tabby" || desktop) { print $1, $4 }' "$release_manifest"
-    printf '构建定制 tmux，安装 Codex %s 和 Dooit。\n' "$codex_version"
+    printf '构建定制 tmux，安装 Codex %s。\n' "$codex_version"
     if (( with_sshub )); then
         printf '使用 Cargo 构建 SSHub。\n'
     fi
@@ -67,11 +67,31 @@ if (( with_sshub )) && ! command -v cargo >/dev/null; then
     echo '请先安装 Rust 和 Cargo，再使用 --with-sshub。' >&2
     exit 1
 fi
+
+stage='安装系统依赖'
+trap 'status=$?; if (( BASH_SUBSHELL == 0 )); then printf "安装失败（%s，退出码 %s）。\n" "$stage" "$status" >&2; fi; exit "$status"' ERR
 if (( use_apt )); then
+    if (( EUID != 0 )) && ! command -v sudo >/dev/null; then
+        echo '安装系统依赖需要 sudo。也可在备齐系统依赖后使用 --skip-apt。' >&2
+        exit 1
+    fi
     "${sudo_cmd[@]}" apt-get update
     "${sudo_cmd[@]}" apt-get install -y "${packages[@]}"
 fi
 
+stage='检查部署环境'
+if ! command -v zsh >/dev/null; then
+    echo '未找到 zsh，请先安装并确保它在 PATH 中。' >&2
+    exit 1
+fi
+if (( desktop && !use_apt )) && ! command -v tabby >/dev/null; then
+    echo '使用 --skip-apt 时请预装 Tabby，或同时指定 --headless。' >&2
+    exit 1
+fi
+
+"$root/install.sh" --help >/dev/null
+
+stage='准备安装目录'
 data="${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/kael-terminal/downloads"
 mkdir -p "$data/bin" "$data/opt" "$cache"
@@ -114,18 +134,12 @@ install_binary() {
 
 while read -r tool architecture checksum url; do
     [[ $architecture == "$machine" ]] || continue
+    stage="安装 $tool"
     if [[ $tool == tabby ]]; then
-        (( desktop )) || continue
+        (( desktop && use_apt )) || continue
         if [[ $(dpkg-query -W -f='${Version}' tabby-terminal 2>/dev/null || :) == "$tabby_version" ]] &&
            command -v tabby >/dev/null; then
             continue
-        fi
-        if (( !use_apt )); then
-            if command -v tabby >/dev/null; then
-                continue
-            fi
-            echo '使用 --skip-apt 时请预装 Tabby，或同时指定 --headless。' >&2
-            exit 1
         fi
     fi
     asset="$cache/${url##*/}"
@@ -170,29 +184,24 @@ while read -r tool architecture checksum url; do
     esac
 done < "$release_manifest"
 
+stage='配置 fd 命令'
 if command -v fdfind >/dev/null; then
     link_command "$(command -v fdfind)" fd
 fi
 export PATH="$data/bin:$PATH"
+stage='安装 Codex CLI'
 if [[ $("$data/bin/codex" --version 2>/dev/null || :) != "codex-cli $codex_version" ]]; then
     npm install --global --prefix "$data" --no-audit --no-fund "@openai/codex@$codex_version"
 fi
 
-requirements="$root/libexec/dooit-requirements.txt"
-requirements_hash=$(sha256sum "$requirements")
-venv="$data/opt/dooit-${requirements_hash%% *}"
-if [[ ! -f $venv/.ready ]]; then
-    /usr/bin/python3 -m venv "$venv"
-    "$venv/bin/python" -m pip install --disable-pip-version-check -r "$requirements"
-    touch "$venv/.ready"
-fi
-link_command "$venv/bin/dooit" dooit
-
+stage='构建定制 tmux'
 "$root/vendor/tmux/build.sh" "$data/bin/tmux"
 if (( with_sshub )); then
+    stage='构建 SSHub'
     "$root/vendor/sshub/build.sh" "$data/bin/sshub"
 fi
 if (( desktop )); then
+    stage='安装 Tabby 插件'
     plugins="$root/config/tabby/plugins"
     hash=$(cd "$plugins" && find package.json package-lock.json local -type f -print0 |
         sort -z | xargs -0 sha256sum | sha256sum)
@@ -205,5 +214,10 @@ if (( desktop )); then
     fi
     deploy_args+=(--tabby-modules "$registry/node_modules")
 fi
+stage='部署配置'
 "$root/install.sh" "${deploy_args[@]}"
-printf '\n安装完成。新开 Tabby 或运行 exec zsh -l 加载配置。\n'
+if (( desktop )); then
+    printf '\n安装完成。新开 Tabby 或运行 exec zsh -l 加载配置。\n'
+else
+    printf '\n安装完成。运行 exec zsh -l 加载配置。\n'
+fi

@@ -393,7 +393,7 @@ profiles:
   id: local:custom:kael-zsh
   icon: fas fa-terminal
   options:
-    command: /usr/bin/zsh
+    command: "@@TABBY_ZSH@@"
     args:
     - -l
     env: {}

@@ -151,11 +151,12 @@ def nvim_config_files():
 
 
 def config_files(headless, tabby_modules):
-    zsh = shutil.which("zsh") or "/usr/bin/zsh"
+    zsh = os.path.abspath(shutil.which("zsh") or "/usr/bin/zsh")
     tokens = {
         "@@TMUX_STATUS@@": tmux_quote(XDG_CONFIG / "tmux/status.conf"),
         "@@TMUX_BASE@@": tmux_quote(HOME / ".tmux.conf"),
         "@@ZSH@@": tmux_quote(zsh),
+        '"@@TABBY_ZSH@@"': json.dumps(zsh, ensure_ascii=False),
         "@@ADA_PYTHON@@": json.dumps(shutil.which("/usr/bin/python3") or "python3"),
         "@@ADA_SCRIPT@@": json.dumps(str(CODEX / "statusline/ada-usage-statusline/statusline.py"),
                                     ensure_ascii=False),
@@ -189,8 +190,6 @@ def config_files(headless, tabby_modules):
         "vim/vimrc": HOME / ".vimrc",
     }
     mapping.update(nvim_config_files())
-    for name in ("config.py", "task_notes.py", "text_selection.py"):
-        mapping[f"dooit/{name}"] = XDG_CONFIG / "dooit" / name
     if not headless:
         mapping["tabby/config.yaml"] = TABBY / "config.yaml"
         yazi_icons = "yazi/plugins/kael-yazi-icons.yazi/main.lua"
@@ -302,13 +301,16 @@ def restore(backup, manifest, force, dry_run):
 
 
 def refresh_fonts(manifest):
-    if shutil.which("fc-cache") and any(Path(entry["target"]).parent == FONT_DIR for entry in manifest):
-        subprocess.run(["fc-cache", "-f", str(FONT_DIR)], check=False)
+    if not any(Path(entry["target"]).parent == FONT_DIR for entry in manifest):
+        return
+    fc_cache = shutil.which("/usr/bin/fc-cache") or shutil.which("fc-cache")
+    if fc_cache:
+        subprocess.run([fc_cache, "-f", str(FONT_DIR)], check=False)
 
 
 def doctor(headless):
     paths = os.pathsep.join((str(DATA / "bin"), str(HOME / ".local/bin"), os.environ.get("PATH", "")))
-    commands = "zsh tmux codex starship yazi ya zoxide vim fzf eza tree dust btop dooit atuin bat glow kael-tmux"
+    commands = "zsh tmux codex starship yazi ya zoxide vim fzf eza tree dust btop atuin bat glow kael-tmux"
     if not headless:
         commands += " tabby"
     missing = []

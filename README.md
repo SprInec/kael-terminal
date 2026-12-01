@@ -22,7 +22,7 @@
 | --- | --- |
 | 系统与架构 | 使用 APT 的 Ubuntu 或 Debian，`x86_64` 或 `aarch64` |
 | 安装入口 | Git、Bash 和 Python 3.10 或更新版本。用日常账户运行，脚本会在安装系统软件包时调用 `sudo` |
-| 网络 | 完整安装需要访问 APT 软件源、GitHub、Node.js 下载站、npm 和 PyPI |
+| 网络 | 完整安装需要访问 APT 软件源、GitHub、Node.js 下载站和 npm |
 | 桌面环境 | 默认安装 Tabby 和字体。部署前退出正在运行的 Tabby |
 | 可选组件 | 自行安装 Neovim 和 Tree-sitter CLI。Gitoui、Tudo 和 SSHub 提供独立的 Rust 构建脚本。已有 `~/anaconda3` 时可使用 Conda |
 
@@ -46,7 +46,7 @@ exec zsh -l
 | 完整桌面安装 | `./bootstrap.sh` | 安装系统依赖、固定版本工具、Tabby 和插件，构建 tmux 并部署配置与字体 |
 | 无桌面安装 | `./bootstrap.sh --headless` | 安装命令行工具并部署配置，跳过 Tabby、桌面字体和 Yazi 字形插件 |
 | 安装 SSHub | `./bootstrap.sh --with-sshub` | 增加 SSHub 源码构建，可与 `--headless` 一起使用。提前准备 Rust 和 Cargo |
-| 系统依赖已备齐 | `./bootstrap.sh --skip-apt` | 跳过 APT，继续下载、构建和部署。桌面模式要求 `tabby` 已可用 |
+| 系统依赖已备齐 | `./bootstrap.sh --skip-apt` | 跳过 APT，继续下载、构建和部署。提前准备 Python 3.10+ 和 `zsh`，桌面模式还需要 `tabby` |
 | 仅部署配置 | `./install.sh` 或 `./install.sh --headless` | 写入配置。桌面模式部署本地 Tabby 插件，第三方 npm 插件由完整安装提供 |
 | 检查安装 | `./install.sh doctor` 或 `./install.sh doctor --headless` | 列出主要可执行文件的位置，并按模式检查定制 tmux 和 Tabby 插件 |
 
@@ -59,12 +59,12 @@ exec zsh -l
 | 来源 | 组件 |
 | --- | --- |
 | 固定下载包 | Starship 1.26.0、Yazi 和 `ya` 26.9.1、zoxide 0.10.0、fzf 0.75.0、eza 0.23.5、dust 1.2.6、btop 1.4.8、Atuin 18.24.3、bat 0.26.1、Glow 3.0.0、Node.js 22.23.5（含 npm） |
-| npm 与 Python 虚拟环境 | Codex CLI 0.171.0、Dooit 3.3.4、Dooit Extras 0.2.1、Textual 8.2.8、Rich 15.0.0、SQLAlchemy 2.0.55 |
+| npm | Codex CLI 0.171.0 |
 | 本地构建 | tmux 使用随仓库分发的独立边框源码快照和 Kael 补丁 |
 | 桌面组件 | Tabby 1.0.238、4 个锁定版本的 npm 插件、2 个本地插件、2 套字体 |
 | 可选构建 | Gitoui 0.5.0、Tudo 1.1.0、SSHub 0.22.3 |
 
-安装器校验下载包的 SHA-256。可在 [下载清单](libexec/releases.tsv)、[Python 依赖](libexec/dooit-requirements.txt)和 [Tabby 插件锁文件](config/tabby/plugins/package-lock.json)中查询版本。
+安装器校验下载包的 SHA-256。可在 [下载清单](libexec/releases.tsv)和 [Tabby 插件锁文件](config/tabby/plugins/package-lock.json)中查询版本。
 
 ## Shell 与目录导航
 
@@ -363,21 +363,6 @@ rustup toolchain install 1.99.1 --profile minimal
 
 ## 任务与笔记
 
-### Dooit
-
-运行 `dooit` 打开工作区和任务列表。Dooit 支持任务、子任务、到期日和重复周期。Kael 配置增加底部模式、时钟和工作区状态，随 tmux 焦点变化调整颜色。任务备注保存在本机任务数据库中。
-
-| 按键 | 操作 |
-| --- | --- |
-| `a` / `c` | 在任务列表创建同级任务／切换完成状态 |
-| `n` | 为当前任务编辑多行备注，`Esc` 保存并返回 |
-| `Enter` 或 `Ctrl+M` | 在任务列表切换备注面板 |
-| `Ctrl+N` | 显示或隐藏工作区列表，由 Dooit Extras 提供 |
-| 鼠标拖选 / `Ctrl+C` | 拖选释放时复制，`Ctrl+C` 有选区时复制、无选区时退出 |
-| `?` / `Ctrl+Q` | 查看当前按键／退出 |
-
-`config.py` 定义配色、状态栏和子任务标记，`task_notes.py` 实现备注面板，`text_selection.py` 处理复制。Bootstrap 在专用虚拟环境安装 Dooit 与 Dooit Extras，锁定用于 TUI 的 Textual、用于文本渲染的 Rich 及用于存储的 SQLAlchemy。[Dooit 配置与扩展](config/dooit/) · [依赖版本](libexec/dooit-requirements.txt) · [Dooit 使用指南](https://dooit-org.github.io/dooit/getting_started/basics.html)
-
 ### Tudo
 
 Tudo 提供多列表待办和独立的 Markdown 笔记本。使用 Rust 和 Cargo **1.95+** 构建 Kael 版本。首次运行时选择本机数据目录。
@@ -407,7 +392,7 @@ TUDO_THEME=kael-tmux tudo
 | btop | `btop`，按 `Esc` 打开菜单，按 `q` 退出 | 查看 CPU、内存、网络、磁盘与进程。配置启用鼠标、进程树和同步刷新，默认每 2 秒更新 |
 | dust | `dust -d 2 .` | 按空间占用查看当前目录，逐层定位占用较大的路径 |
 | Node.js / npm | `node --version`、`npm --version` | JavaScript 运行时和包管理器。Bootstrap 用 npm 安装 Codex，以 `npm ci` 还原 Tabby 插件依赖 |
-| Python / venv | `python3 --version`、`python3 -m venv /tmp/kael-example-venv` | 运行配置部署、状态栏和图标脚本，为 Dooit 等工具隔离依赖 |
+| Python | `python3 --version` | 运行配置部署、状态栏和图标脚本 |
 | Conda | `conda env list`、`conda activate base`、`conda deactivate` | 管理已有 Anaconda 环境。Zsh 在 `~/anaconda3/bin/conda` 存在时加载初始化 |
 | Fontconfig | `fc-match 'Kael Starship Prompt Icons'`、`fc-cache -f` | 检查终端所用字体并刷新缓存 |
 | Xclip / wl-clipboard | `xclip -selection clipboard -o`、`wl-paste` | 分别在 X11 与 Wayland 读取剪贴板。由桌面安装提供 |
@@ -430,7 +415,7 @@ TUDO_THEME=kael-tmux tudo
 | Vim / Neovim | [vim](config/vim/) · [nvim](config/nvim/) | `~/.vimrc`、`~/.config/nvim/` |
 | Yazi / Glow / btop | [yazi](config/yazi/) · [glow](config/glow/) · [btop](config/btop/) | `~/.config/` 下各自的应用目录 |
 | Codex | [config/codex/](config/codex/) | `~/.codex/config.toml`、`~/.codex/statusline/ada-usage-statusline/statusline.py`、`~/.local/share/kael-terminal/codex-tabby-preview.py` |
-| Dooit / Gitoui | [dooit](config/dooit/) · [gitoui](config/gitoui/) | `~/.config/dooit/`、`~/.config/gitoui/` |
+| Gitoui | [config/gitoui/](config/gitoui/) | `~/.config/gitoui/` |
 | SSHub | [config/sshub/](config/sshub/) | `~/.local/share/sshub/profiles/default/`，设置 `SSHUB_CONFIG_DIR` 可指定配置目录 |
 | 字体 | [fonts/](fonts/) | `~/.local/share/fonts/kael-terminal/`，由桌面部署写入 |
 | 安装与备份 | [bootstrap.sh](bootstrap.sh) · [install.sh](install.sh) · [deploy.py](libexec/deploy.py) | `~/.local/share/kael-terminal/{bin,opt}`、`~/.cache/kael-terminal/downloads/`、`~/.local/state/kael-terminal/backups/` |

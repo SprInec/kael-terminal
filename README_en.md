@@ -22,7 +22,7 @@ A terminal workspace for Ubuntu and Debian. Navigate projects with Zsh and Stars
 | --- | --- |
 | OS and architecture | Ubuntu or Debian with APT, on `x86_64` or `aarch64` |
 | Installer | Git, Bash, and Python 3.10 or later. Run as your regular user. The script calls `sudo` for system package installation |
-| Network | Full installation needs access to APT repositories, GitHub, Node.js downloads, npm, and PyPI |
+| Network | Full installation needs access to APT repositories, GitHub, Node.js downloads, and npm |
 | Desktop environment | The default installer sets up Tabby and fonts. Quit Tabby before deployment |
 | Optional components | Install Neovim and the Tree-sitter CLI separately. Gitoui, Tudo, and SSHub have standalone Rust build scripts. Conda integration uses an existing `~/anaconda3` installation |
 
@@ -46,7 +46,7 @@ On an SSH host or a system without a desktop, preview with `./bootstrap.sh --hea
 | Full desktop installation | `./bootstrap.sh` | Installs system dependencies, pinned tools, Tabby, and plugins, builds tmux, and deploys configuration and fonts |
 | Headless installation | `./bootstrap.sh --headless` | Installs command-line tools and deploys configuration, skipping Tabby, desktop fonts, and the Yazi glyph plugin |
 | Install SSHub | `./bootstrap.sh --with-sshub` | Builds SSHub from source and works with `--headless`. Install Rust and Cargo first |
-| System dependencies already installed | `./bootstrap.sh --skip-apt` | Skips APT and continues with downloads, builds, and deployment. Desktop mode requires `tabby` on your PATH |
+| System dependencies already installed | `./bootstrap.sh --skip-apt` | Skips APT and continues with downloads, builds, and deployment. Requires Python 3.10+ and `zsh`. Desktop mode also requires `tabby` on your PATH |
 | Configuration only | `./install.sh` or `./install.sh --headless` | Deploys configuration. Desktop mode deploys the local Tabby plugins. The full installer supplies third-party npm plugins |
 | Check installation | `./install.sh doctor` or `./install.sh doctor --headless` | Reports the locations of the main executables and checks the custom tmux build and applicable Tabby plugins |
 
@@ -59,12 +59,12 @@ These versions come from the repository's installation manifests. System reposit
 | Source | Components |
 | --- | --- |
 | Pinned downloads | Starship 1.26.0, Yazi and `ya` 26.9.1, zoxide 0.10.0, fzf 0.75.0, eza 0.23.5, dust 1.2.6, btop 1.4.8, Atuin 18.24.3, bat 0.26.1, Glow 3.0.0, Node.js 22.23.5 with npm |
-| npm and Python virtual environment | Codex CLI 0.171.0, Dooit 3.3.4, Dooit Extras 0.2.1, Textual 8.2.8, Rich 15.0.0, SQLAlchemy 2.0.55 |
+| npm | Codex CLI 0.171.0 |
 | Local build | tmux built from the bundled independent-borders source snapshot and Kael patch |
 | Desktop components | Tabby 1.0.238, four pinned npm plugins, two local plugins, and two bundled font families |
 | Optional builds | Gitoui 0.5.0, Tudo 1.1.0, and SSHub 0.22.3 |
 
-The installer checks the SHA-256 of download archives. See the [download manifest](libexec/releases.tsv), [Python requirements](libexec/dooit-requirements.txt), and [Tabby plugin lockfile](config/tabby/plugins/package-lock.json).
+The installer checks the SHA-256 of download archives. See the [download manifest](libexec/releases.tsv) and [Tabby plugin lockfile](config/tabby/plugins/package-lock.json).
 
 ## Shell and navigation
 
@@ -363,21 +363,6 @@ rustup toolchain install 1.99.1 --profile minimal
 
 ## Tasks and notes
 
-### Dooit
-
-Run `dooit` to open its workspaces and tasks. Dooit supports tasks, subtasks, due dates, and recurrence. Kael adds mode, clock, and workspace indicators with colors that react to tmux focus. Task remarks are stored in the local task database.
-
-| Key | Action |
-| --- | --- |
-| `a` / `c` | Add a sibling task or toggle completion in the task list |
-| `n` | Edit the current task's multiline remark. Press `Esc` to save and return |
-| `Enter` or `Ctrl+M` | Toggle the remark panel from the task list |
-| `Ctrl+N` | Toggle the workspace list through Dooit Extras |
-| Mouse drag / `Ctrl+C` | Drag and release to copy a selection. `Ctrl+C` copies a selection or quits when there is no selection |
-| `?` / `Ctrl+Q` | View the active key bindings or quit |
-
-`config.py` defines colors, the status bar, and subtask markers. `task_notes.py` supplies the remarks panel, and `text_selection.py` handles copying. Bootstrap installs Dooit and Dooit Extras in a dedicated virtual environment with pinned versions of Textual for the UI, Rich for text rendering, and SQLAlchemy for storage. [Dooit configuration and extensions](config/dooit/) · [Dependency versions](libexec/dooit-requirements.txt) · [Dooit usage guide](https://dooit-org.github.io/dooit/getting_started/basics.html)
-
 ### Tudo
 
 Tudo provides multiple task lists and a separate Markdown notebook. Use Rust and Cargo **1.95+** to build Kael's version. Choose a local data directory on first launch.
@@ -407,7 +392,7 @@ The build checks the Tudo 1.1.0 source archive and installs to `~/.local/bin/tud
 | btop | Run `btop`, press `Esc` for the menu, and `q` to quit | Monitor CPU, memory, network, disks, and processes. Kael enables the mouse, process tree, synchronized updates, and a two-second refresh interval |
 | dust | `dust -d 2 .` | Rank disk usage in the current directory and locate large paths |
 | Node.js / npm | `node --version`, `npm --version` | JavaScript runtime and package manager. Bootstrap installs Codex with npm and restores Tabby plugin dependencies with `npm ci` |
-| Python / venv | `python3 --version`, `python3 -m venv /tmp/kael-example-venv` | Runs deployment, status line, and glyph scripts. Virtual environments isolate dependencies for tools like Dooit |
+| Python | `python3 --version` | Runs deployment, status line, and glyph scripts |
 | Conda | `conda env list`, `conda activate base`, `conda deactivate` | Manage an existing Anaconda setup. Zsh initializes it if `~/anaconda3/bin/conda` is available |
 | Fontconfig | `fc-match 'Kael Starship Prompt Icons'`, `fc-cache -f` | Check what font will be used and refresh the font cache |
 | Xclip / wl-clipboard | `xclip -selection clipboard -o`, `wl-paste` | Read the clipboard on X11 or Wayland. Supplied by desktop installation |
@@ -430,7 +415,7 @@ The table uses default paths. Deployment recognizes `XDG_CONFIG_HOME`, `XDG_DATA
 | Vim / Neovim | [vim](config/vim/) · [nvim](config/nvim/) | `~/.vimrc`, `~/.config/nvim/` |
 | Yazi / Glow / btop | [yazi](config/yazi/) · [glow](config/glow/) · [btop](config/btop/) | Each application's directory under `~/.config/` |
 | Codex | [config/codex/](config/codex/) | `~/.codex/config.toml`, `~/.codex/statusline/ada-usage-statusline/statusline.py`, `~/.local/share/kael-terminal/codex-tabby-preview.py` |
-| Dooit / Gitoui | [dooit](config/dooit/) · [gitoui](config/gitoui/) | `~/.config/dooit/`, `~/.config/gitoui/` |
+| Gitoui | [config/gitoui/](config/gitoui/) | `~/.config/gitoui/` |
 | SSHub | [config/sshub/](config/sshub/) | `~/.local/share/sshub/profiles/default/`. Set `SSHUB_CONFIG_DIR` to choose the configuration directory |
 | Fonts | [fonts/](fonts/) | `~/.local/share/fonts/kael-terminal/`, populated by desktop deployment |
 | Installation and backups | [bootstrap.sh](bootstrap.sh) · [install.sh](install.sh) · [deploy.py](libexec/deploy.py) | `~/.local/share/kael-terminal/{bin,opt}`, `~/.cache/kael-terminal/downloads/`, `~/.local/state/kael-terminal/backups/` |
