@@ -1,21 +1,73 @@
 schema_version = 1
 name = "Kael"
+description = "Graphite surfaces with lime accents and a soft green focus ring."
 
 [semantic]
-background = "#171717"
-canvas = "#171717"
-surface = "#20241d"
-surface_raised = "#2b3325"
-border = "#48533e"
-border_focus = "#b1e969"
-border_popup = "#889a75"
-text = "#dedacf"
-text_bright = "#f0eee4"
-text_muted = "#a5bb8b"
+background = "#111613"
+canvas = "semantic.background"
+surface = "#191f1b"
+surface_raised = "#243028"
+border = "#3a4a40"
+border_focus = "#8cbf70"
+border_popup = "#607b67"
+text = "#dbe6dd"
+text_bright = "#f1f7ef"
+text_muted = "#abbcb0"
+text_dim = "#8fa497"
+text_highlight = "semantic.accent"
+text_inverse = "#17210f"
 accent = "#b1e969"
-selection_bg = "#344626"
-selection_fg = "#f0eee4"
-success = "#b1e969"
-warning = "#d7c183"
-error = "#e6a091"
-info = "#a5c7ff"
+selection_bg = "#304831"
+selection_fg = "semantic.text_bright"
+success = "#9bdd9a"
+warning = "#edcc8f"
+error = "#f1a49d"
+info = "#a6d5e3"
+connecting = "semantic.info"
+exited = "semantic.error"
+unknown = "semantic.text_muted"
+
+[gradients.focus]
+direction = "vertical"
+stops = [
+    { at = 0.0, color = "semantic.border_focus" },
+    { at = 1.0, color = "#506b51" },
+]
+
+[components.header]
+background = "semantic.surface"
+separator = "semantic.border"
+brand = { foreground = "semantic.text_inverse", background = "semantic.accent", modifiers = ["bold"] }
+
+[components.tabs]
+active = { foreground = "semantic.text_inverse", background = "semantic.accent", modifiers = ["bold"] }
+inactive = { foreground = "semantic.text_muted", background = "semantic.surface" }
+separator = "semantic.border"
+
+[components.footer]
+background = "semantic.surface"
+separator = "semantic.border"
+key = { foreground = "semantic.accent", modifiers = ["bold"] }
+
+[components.popup]
+background = "semantic.surface_raised"
+title = { foreground = "semantic.text_bright", modifiers = ["bold"] }
+
+[components.dashboard.host_list]
+title = { foreground = "semantic.text_bright", modifiers = ["bold"] }
+count = { foreground = "semantic.text_muted", background = "semantic.surface_raised" }
+border_focused = { gradient = "gradients.focus" }
+
+[components.dashboard.details]
+border_focused = { gradient = "gradients.focus" }
+
+[components.sftp]
+local = { foreground = "semantic.success" }
+remote = { foreground = "semantic.info" }
+progress = { foreground = "semantic.text_bright", modifiers = ["bold"] }
+queue_upload = { foreground = "semantic.info" }
+
+[components.sftp.panel]
+title = { foreground = "semantic.text_bright", modifiers = ["bold"] }
+count = { foreground = "semantic.text_muted", background = "semantic.surface_raised" }
+border_focused = { gradient = "gradients.focus" }

@@ -1,0 +1,3088 @@
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -3,6 +3,11 @@
+ All notable changes to SSHub are documented in this file.
+ 
+ ## [Unreleased]
++
++### Changed
++
++- Refresh the dashboard navigation and pane frames, and keep SFTP labels and
++  transfer status readable in narrow terminals.
+ 
+ ## [0.22.3] - 2026-11-18
+ 
+--- a/src/app/mouse.rs
++++ b/src/app/mouse.rs
+@@ -235,8 +235,7 @@
+ 
+         // Tab bar clicks
+         if y == areas.tab_bar.y {
+-            let has_profile = self.profile.as_ref().is_some_and(|p| !p.compat);
+-            if let Some(tab) = crate::tui::widgets::tab_bar::tab_at(x, areas.tab_bar, has_profile) {
++            if let Some(tab) = crate::tui::widgets::tab_bar::tab_at(x, areas.tab_bar) {
+                 self.reset_tab_input_state();
+                 match tab {
+                     0 => self.active_tab = 0,
+--- a/src/theme/builtins.rs
++++ b/src/theme/builtins.rs
+@@ -731,6 +731,9 @@
+         (MOD, "HeaderSeparator"),
+         (MOD, "FooterSeparator"),
+         (MOD, "TabsSeparator"),
++        // The SFTP queue header shares the footer's background and hint style.
++        (SFTP, "FooterBackground"),
++        (SFTP, "FooterLabel"),
+         // The audit tab fades its result rows over the app ground when the
+         // filter changes; the ground itself is Task 12's shared chrome.
+         (AUDIT, "AppBackground"),
+--- a/src/tui/dashboard_layout.rs
++++ b/src/tui/dashboard_layout.rs
+@@ -3,7 +3,7 @@
+ //! Target: 132 cols × 38 rows. Scales gracefully below.
+ //!
+ //! ```text
+-//! Rows 1-3:   Header (wordmark + stats + clock)
++//! Rows 1-3:   Header (wordmark, host health, clock and sessions)
+ //! Row  4:     Horizontal rule (dim)
+ //! Row  5:     Tab bar
+ //! Row  6:     Horizontal rule (dim)
+@@ -134,9 +134,8 @@
+     let h = area.height;
+ 
+     // Vertical bands
+-    // Three rows of wordmark and stats, one row of name, stats and clock when
+-    // the terminal is too narrow to spare two body rows for the logo.
+-    let header_h = if w < 120 { 1u16 } else { 3u16 };
++    // Keep the header shallow on short windows.
++    let header_h = if h < 26 { 1u16 } else { 3u16 };
+     let rule1 = 1u16;
+     let tab_h = 1u16;
+     let rule2 = 1u16;
+--- a/src/tui/mod.rs
++++ b/src/tui/mod.rs
+@@ -742,7 +742,7 @@
+     let theme = app.theme();
+     let [total, online, slow, down] = app.header_stats_advance(compute_header_stats(app));
+     let clock = format_utc_clock();
+-    widgets::header::render_header(
++    let session_strip = widgets::header::render_header(
+         frame,
+         areas.header,
+         widgets::header::HeaderStats {
+@@ -755,7 +755,7 @@
+         theme,
+     );
+ 
+-    // Open embedded sessions — visible strip on the top header row so
++    // Open embedded sessions — visible in the header so
+     // background SSH tabs aren't hidden behind a footer hint.
+     let session_chips = build_session_chips(app);
+     // Cycling session tabs from the dashboard used to change the highlighted
+@@ -769,7 +769,13 @@
+             p,
+         })
+     });
+-    widgets::header::render_session_strip(frame, areas.header, &session_chips, strip_travel, theme);
++    widgets::header::render_session_strip(
++        frame,
++        session_strip,
++        &session_chips,
++        strip_travel,
++        theme,
++    );
+ 
+     // Horizontal rule 1
+     let rule1 = row_in(area, areas.header.y + areas.header.height);
+@@ -2932,7 +2938,7 @@
+                     .map(|x| buffer[(x, area.y)].symbol())
+                     .collect();
+                 assert!(row.contains(&format!("profile: {}", record.name)), "{row}");
+-                assert!(row.contains("identities") && row.contains("audit"), "{row}");
++                assert!(row.contains("Identities") && row.contains("Audit"), "{row}");
+                 if record.name == "beta" {
+                     assert!(!row.contains("alpha"));
+                 }
+@@ -2964,7 +2970,7 @@
+                 let buffer = render_to_buffer(&app, width, 24);
+                 let area =
+                     dashboard_layout::dashboard_layout_zoomed(buffer.area, app.ui_zoom).tab_bar;
+-                let start = if width < 132 { 60 } else { 77 };
++                let start = if width < 132 { 60 } else { 65 };
+                 let adjusted;
+                 let expected_name = if width == 80 {
+                     &narrow
+@@ -3009,7 +3015,7 @@
+                 let row: String = (area.x..start)
+                     .map(|x| buffer[(x, area.y)].symbol())
+                     .collect();
+-                assert!(row.contains("audit"), "audit tab must remain intact: {row}");
++                assert!(row.contains("Audit"), "audit tab must remain intact: {row}");
+             }
+         }
+     }
+@@ -3024,8 +3030,8 @@
+                 .tab_bar
+                 .y;
+             let row: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+-            assert!(row.contains("[6] map"), "{width}: {row:?}");
+-            assert!(row.contains("5  audit"), "{width}: {row:?}");
++            assert!(row.contains("6 Map"), "{width}: {row:?}");
++            assert!(row.contains("5 Audit"), "{width}: {row:?}");
+         }
+     }
+ 
+@@ -3050,7 +3056,7 @@
+                     .unwrap();
+                 let buffer = terminal.backend().buffer();
+                 let row: String = (0..width).map(|x| buffer[(x, 0)].symbol()).collect();
+-                assert!(row.contains("identities") && row.contains("audit"), "{row}");
++                assert!(row.contains("Identities") && row.contains("Audit"), "{row}");
+                 assert!(row.contains("profile: alpha"), "{row}");
+                 if name.len() > 12 {
+                     assert!(row.contains('…'), "{row}");
+@@ -3094,7 +3100,7 @@
+         let buffer = terminal.backend().buffer();
+         let row: String = (0..120).map(|x| buffer[(x, 0)].symbol()).collect();
+         assert!(
+-            row.contains("profile: alpha") && row.contains("audit"),
++            row.contains("profile: alpha") && row.contains("Audit"),
+             "{row}"
+         );
+         assert!(row.contains("updating to v99.0.0…"), "{row}");
+@@ -3370,16 +3376,25 @@
+                 );
+                 assert_eq!(
+                     buffer[(log.x, last)].symbol(),
+-                    "└",
++                    "╰",
+                     "{w}x{h}: log bottom corner"
+                 );
+                 assert_eq!(
+                     buffer[(areas.col_left.x, last)].symbol(),
+-                    "└",
++                    "╰",
+                     "{w}x{h}: hosts bottom corner on the same row"
+                 );
+             }
+         }
++    }
++
++    #[test]
++    fn the_add_host_hint_fits_inside_a_narrow_hosts_panel() {
++        let buffer = render_to_buffer(&test_app_with_hosts(), 48, 16);
++        let pane = dashboard_layout::dashboard_layout(buffer.area).col_left;
++        let row = pane.bottom() - 2;
++        assert!(buffer_contains(&buffer, "+ add host"));
++        assert_eq!(buffer[(pane.right() - 1, row)].symbol(), "│");
+     }
+ 
+     #[test]
+@@ -3397,7 +3412,7 @@
+             );
+             let last = areas.body.bottom() - 1;
+             for x in [areas.col_mid.x, areas.col_right.x] {
+-                assert_eq!(buffer[(x, last)].symbol(), "└", "{w}x{h}: column at x={x}");
++                assert_eq!(buffer[(x, last)].symbol(), "╰", "{w}x{h}: column at x={x}");
+             }
+         }
+     }
+@@ -3405,7 +3420,7 @@
+     #[test]
+     fn tab_clicks_land_on_the_tab_drawn_there() {
+         let app = test_app_with_hosts();
+-        let labels = ["hosts", "sftp", "tunnels", "identities", "audit", "map"];
++        let labels = ["Hosts", "SFTP", "Tunnels", "Identities", "Audit", "Map"];
+         for width in [80u16, 100, 131, 132, 160] {
+             for profile in [None, Some("alpha")] {
+                 let area = Rect::new(0, 0, width, 1);
+@@ -3431,7 +3446,7 @@
+                     let (first, last) = (start as u16, (start + label.len() - 1) as u16);
+                     for x in [first, last] {
+                         assert_eq!(
+-                            widgets::tab_bar::tab_at(x, area, profile.is_some()),
++                            widgets::tab_bar::tab_at(x, area),
+                             Some(i),
+                             "{width} cols, profile {profile:?}, '{label}' at x={x}: {row}"
+                         );
+@@ -3492,13 +3507,13 @@
+             render_frame_at(&app, w, h, now)
+         };
+         // Midway either way: the pane's top-left corner never leaves col_left.x,
+-        // and its own top-right corner (the first `┐` on the row, the pane being
++        // and its own top-right corner (the first `╮` on the row, the pane being
+         // leftmost) sits strictly between the two resting widths.
+         for (from, to, stale_zoom) in [(0, 1, false), (1, 0, false), (0, 1, true), (1, 0, true)] {
+             let buffer = at(from, to, 0.5, stale_zoom);
+-            assert_eq!(buffer[(areas.col_left.x, areas.body.y)].symbol(), "┌");
++            assert_eq!(buffer[(areas.col_left.x, areas.body.y)].symbol(), "╭");
+             let right_edge = (areas.col_left.x..picker.right())
+-                .find(|&x| buffer[(x, areas.body.y)].symbol() == "┐")
++                .find(|&x| buffer[(x, areas.body.y)].symbol() == "╮")
+                 .expect("hosts pane top-right corner");
+             assert!(
+                 right_edge + 1 > areas.col_left.right() && right_edge + 1 < picker.right(),
+@@ -3507,12 +3522,7 @@
+         }
+     }
+ 
+-    // ── Frozen default-theme golden ──────────────────────────
+-    //
+-    // The runtime theme system must not change how `default` looks. These
+-    // helpers freeze the current `theme.rs`-backed rendering cell by cell, so
+-    // any later migration that shifts a colour, a modifier or a glyph fails
+-    // loudly instead of quietly redecorating the app.
++    // ── Default-theme dashboard snapshot ──────────────────────
+ 
+     /// Fixed clock text — the real one is wall-clock dependent.
+     const GOLDEN_CLOCK: &str = "Mon 00:00:00";
+@@ -3713,7 +3723,7 @@
+                 let theme = app.theme();
+ 
+                 let [total, online, slow, down] = compute_header_stats(app);
+-                widgets::header::render_header(
++                let session_strip = widgets::header::render_header(
+                     frame,
+                     areas.header,
+                     widgets::header::HeaderStats {
+@@ -3726,7 +3736,7 @@
+                     theme,
+                 );
+                 let chips = build_session_chips(app);
+-                widgets::header::render_session_strip(frame, areas.header, &chips, None, theme);
++                widgets::header::render_session_strip(frame, session_strip, &chips, None, theme);
+ 
+                 let rule1 = row_in(area, areas.header.y + areas.header.height);
+                 widgets::footer::render_hrule(
+@@ -4212,7 +4222,7 @@
+     }
+ 
+     #[test]
+-    fn default_dashboard_matches_frozen_legacy_buffer() {
++    fn default_dashboard_matches_buffer_snapshot() {
+         let buffer = render_default_theme_golden_surface(&test_app_with_hosts(), 132, 38);
+         assert_buffer_signature_matches(
+             &buffer_signature(&buffer),
+@@ -6166,10 +6176,15 @@
+ 
+     #[test]
+     fn render_dashboard_shows_header_stats() {
+-        let app = test_app_with_hosts();
++        let mut app = test_app_with_many_hosts(3);
++        app.config.appearance.disable_animation = true;
+         let buffer = render_to_buffer(&app, 120, 38);
+-        assert!(buffer_contains(&buffer, "hosts:"));
+-        assert!(buffer_contains(&buffer, "online"));
++        assert!(buffer_contains(&buffer, "3 hosts"));
++        assert!(!buffer_contains(&buffer, "0 online"));
++
++        app.ping_data.insert("host-00".into(), vec![50]);
++        let buffer = render_to_buffer(&app, 120, 38);
++        assert!(buffer_contains(&buffer, "1 online"));
+     }
+ 
+     #[test]
+@@ -6415,12 +6430,12 @@
+         // Stays on the dashboard (Normal), so the strip is what makes the
+         // background session visible.
+         let buffer = render_to_buffer(&app, 120, 38);
+-        assert!(buffer_contains(&buffer, "open"));
++        assert!(buffer_contains(&buffer, "Sessions"));
+         // Host name appears both in the list and in the strip; the strip marker
+-        // (●) must be present on the top row.
+-        let top: String = (0..120).map(|x| buffer[(x, 0)].symbol()).collect();
+-        assert!(top.contains('\u{25cf}'), "session dot missing on top row");
+-        assert!(top.contains("web-prod"), "session name missing on top row");
++        // (●) must be visible alongside the session name.
++        let strip: String = (0..120).map(|x| buffer[(x, 2)].symbol()).collect();
++        assert!(strip.contains('\u{25cf}'), "session dot missing");
++        assert!(strip.contains("web-prod"), "session name missing");
+     }
+ 
+     #[test]
+--- a/src/tui/screens/sftp.rs
++++ b/src/tui/screens/sftp.rs
+@@ -20,10 +20,10 @@
+ 
+ use crate::app::{App, SftpAnim};
+ use crate::sftp::model::{Direction, Focus, Pane, Phase, SftpState};
+-use crate::theme::catalog::StyleRole;
++use crate::theme::catalog::{PaintRole, StyleRole};
+ use crate::theme::model::ResolvedTheme;
+ use crate::tui::blit;
+-use crate::tui::text::ellipsize;
++use crate::tui::text::{ellipsize, ellipsize_columns};
+ use crate::tui::tween;
+ use crate::tui::widgets::panel_box::{render_panel_box, SFTP_PANEL};
+ use crate::tui::SFTP_ANIM;
+@@ -178,10 +178,16 @@
+         Some(h) => format!("{spin} Connecting to {h}\u{2026}"),
+         None => format!("{spin} Connecting\u{2026}"),
+     };
+-    let w = (msg.chars().count() as u16).min(area.width);
++    let w = ratatui::text::Span::raw(&msg).width().min(area.width as usize) as u16;
+     let x = area.x + (area.width.saturating_sub(w)) / 2;
+     let y = area.y + area.height / 2;
+-    buf.set_string(x, y, &msg, theme.style(StyleRole::SftpNotice));
++    buf.set_stringn(
++        x,
++        y,
++        ellipsize_columns(&msg, area.width as usize),
++        (area.right() - x) as usize,
++        theme.style(StyleRole::SftpNotice),
++    );
+ }
+ 
+ // ── Picker sub-state ─────────────────────────────────────────
+@@ -205,15 +211,31 @@
+     } else {
+         StyleRole::TextDim
+     });
+-    frame
+-        .buffer_mut()
+-        .set_string(list_area.x + 2, hint_y, &hint, style);
++    let budget = list_area.width.saturating_sub(4) as usize;
++    frame.buffer_mut().set_stringn(
++        list_area.x + 2,
++        hint_y,
++        ellipsize_columns(&hint, budget),
++        budget,
++        style,
++    );
+ }
+ 
+ // ── Browser sub-state ────────────────────────────────────────
+ 
+ /// One browser pane as drawn: its box and the entry on each drawn row.
+ type DrawnPane = (Focus, Rect, Vec<(u16, usize)>);
++
++fn browser_panes(area: Rect) -> [Rect; 2] {
++    let margin = crate::tui::dashboard_layout::content_margin(area.width);
++    let gap = u16::from(area.width >= 25);
++    let available = area.width.saturating_sub(2 * margin + gap);
++    let half = available / 2;
++    [
++        Rect::new(area.x + margin, area.y, half, area.height),
++        Rect::new(area.x + margin + half + gap, area.y, available - half, area.height),
++    ]
++}
+ 
+ fn render_browser(
+     buf: &mut Buffer,
+@@ -224,19 +246,17 @@
+     nav: [i32; 2],
+     theme: &ResolvedTheme,
+ ) -> [DrawnPane; 2] {
+-    let progress_h: u16 = if state.phase == Phase::Running { 1 } else { 0 };
++    let progress_h = u16::from(state.phase == Phase::Running && area.height > 3);
+     let queue_h: u16 = if state.queue.is_empty() {
+         1
+     } else {
+         (state.queue.len().min(4) as u16) + 1
+     };
+-    let foot_h = progress_h + queue_h;
+-    let panes_h = area.height.saturating_sub(foot_h).max(2);
++    let queue_h = queue_h.min(area.height.saturating_sub(progress_h + 2));
++    let panes_h = area.height - queue_h - progress_h;
+ 
+     // Left = local (your machine), right = remote (the server).
+-    let half = area.width / 2;
+-    let local_rect = Rect::new(area.x, area.y, half, panes_h);
+-    let remote_rect = Rect::new(area.x + half, area.y, area.width - half, panes_h);
++    let [local_rect, remote_rect] = browser_panes(Rect { height: panes_h, ..area });
+ 
+     // The left pane is the local filesystem by default, but can be pointed at
+     // a second server -- in which case it carries that host's name.
+@@ -272,12 +292,15 @@
+     slide_listing(buf, local_rect, nav[0]);
+     slide_listing(buf, remote_rect, nav[1]);
+ 
+-    let queue_y = area.y + panes_h;
++    let queue_area = Rect::new(
++        local_rect.x,
++        area.y + panes_h,
++        remote_rect.right() - local_rect.x,
++        queue_h,
++    );
+     render_queue(
+         buf,
+-        area.x,
+-        queue_y,
+-        area.width,
++        queue_area,
+         &state.queue,
+         state.notice.as_deref(),
+         staged,
+@@ -336,7 +359,7 @@
+         } else {
+             pane.cwd.display().to_string()
+         };
+-        format!("{} · {}{}", shown, vis_n, hidden_note)
++        format!("{vis_n}{hidden_note} · {shown}")
+     } else {
+         format!(
+             "filter: {} ({}/{}){}",
+@@ -373,7 +396,7 @@
+             }
+         }
+         let prompt = format!(" search: {}\u{2581}   Esc clear · Enter keep", pane.filter);
+-        buf.set_string(inner_x, top, ellipsize(&prompt, inner_w), bar);
++        buf.set_stringn(inner_x, top, ellipsize_columns(&prompt, inner_w), inner_w, bar);
+         top += 1;
+         rows = rows.saturating_sub(1);
+         if rows == 0 {
+@@ -393,7 +416,13 @@
+             (false, true) => format!("(no matches — {hidden} hidden, . to show)"),
+             (false, false) => "(no matches)".to_string(),
+         };
+-        buf.set_string(inner_x, top, &msg, theme.style(StyleRole::TextDim));
++        buf.set_stringn(
++            inner_x,
++            top,
++            ellipsize_columns(&msg, inner_w),
++            inner_w,
++            theme.style(StyleRole::TextDim),
++        );
+         return Vec::new();
+     }
+ 
+@@ -434,34 +463,29 @@
+             }
+         }
+ 
+-        // The arrow stays the *focused* pane's marker: two panes both showing
+-        // one would be ambiguous about where the keystrokes go.
+         let marker = if active { "▸ " } else { "  " };
+-        // The ".." row is a way out, not a listing entry: no size badge.
+-        let size_str = if entry.is_parent() {
++        let mut name_budget = inner_w.saturating_sub(2);
++        let size = if entry.is_parent() {
+             String::new()
+         } else if entry.is_dir {
+-            "<dir>".to_string()
++            "dir".into()
+         } else {
+             human_size(entry.size)
+         };
+-        let name_budget = inner_w
+-            .saturating_sub(marker.chars().count() + size_str.chars().count() + 1)
+-            .max(1);
+-        let name = ellipsize(&entry.name, name_budget);
+-        let line = format!("{marker}{name}");
+-
+         let name_style = match selection {
+             Some(bar) => bar,
+             None if entry.is_dir => theme.style(entry_role),
+             None => theme.style(StyleRole::TextPrimary),
+         };
+-        buf.set_string(inner_x, y, &line, name_style);
+-
+-        let size_w = size_str.chars().count() as u16;
+-        let size_x = (rect.x + rect.width).saturating_sub(size_w + 2);
+-        let size_style = selection.unwrap_or_else(|| theme.style(StyleRole::TextDim));
+-        buf.set_string(size_x, y, &size_str, size_style);
++        if !size.is_empty() && name_budget >= size.len() + 5 {
++            name_budget -= size.len() + 2;
++            let size_x = inner_x + (inner_w - size.len()) as u16;
++            let size_style = selection.unwrap_or_else(|| theme.style(StyleRole::TextDim));
++            buf.set_string(size_x, y, &size, size_style);
++        }
++        buf.set_string(inner_x, y, marker, name_style);
++        let name = ellipsize_columns(&entry.name, name_budget);
++        buf.set_stringn(inner_x + 2, y, name, name_budget, name_style);
+     }
+     drawn
+ }
+@@ -469,28 +493,22 @@
+ #[allow(clippy::too_many_arguments)]
+ fn render_queue(
+     buf: &mut Buffer,
+-    x: u16,
+-    y: u16,
+-    w: u16,
++    area: Rect,
+     queue: &[crate::sftp::model::QueuedTransfer],
+     notice: Option<&str>,
+     staged: f32,
+     theme: &ResolvedTheme,
+ ) {
+-    // Everything in this strip is written through `set_stringn`, and nothing is
+-    // pre-cut with `ellipsize` first.
+-    //
+-    // The strip carries dynamic file and server names, so its text is not
+-    // ASCII by assumption. `ellipsize` counts Unicode scalars, which is wrong
+-    // in both directions: a CJK name claims half the columns it actually paints
+-    // and runs through the reserved right margin, and `e` + a combining acute
+-    // counts as two where it occupies one, so a grapheme that fits gets thrown
+-    // away for an ellipsis. `set_stringn` measures graphemes in terminal
+-    // columns and writes each one whole or not at all.
+-    //
+-    // The trade is explicit: a clipped line here ends without a `…` marker. A
+-    // cell-accurate `ellipsize` for the whole renderer is a separate change —
+-    // `text.rs` has ~66 callers — and is on the ledger rather than smuggled in.
++    if area.is_empty() {
++        return;
++    }
++    let Rect { x, y, width: w, height } = area;
++    blit::fill_paint(
++        buf,
++        Rect { height: 1, ..area },
++        theme,
++        PaintRole::FooterBackground,
++    );
+     let budget = w.saturating_sub(4) as usize;
+     let content_end = x + 2 + w.saturating_sub(4);
+ 
+@@ -498,7 +516,7 @@
+         let (text, style) = match notice {
+             Some(n) => (format!("⚠ {n}"), theme.style(StyleRole::SftpNotice)),
+             None => (
+-                "queue: empty  (← download · → upload · c run · . hidden · o second host)"
++                "queue: empty  ·  ← download  → upload"
+                     .to_string(),
+                 theme.style(StyleRole::TextDim),
+             ),
+@@ -509,7 +527,7 @@
+     // Header and notice are two cells rather than one string: the same warning
+     // was already amber over an empty queue, and baking it into the header made
+     // it read as chrome exactly when it mattered most.
+-    let header = format!("queue ({})  c=run  u=remove", queue.len());
++    let header = format!("queue ({})", queue.len());
+     let (after_header, _) = buf.set_stringn(
+         x + 2,
+         y,
+@@ -529,9 +547,19 @@
+                 theme.style(StyleRole::SftpNotice),
+             );
+         }
++    } else {
++        let at = after_header + 2;
++        let room = content_end.saturating_sub(at) as usize;
++        buf.set_stringn(
++            at,
++            y,
++            "·  c run  u unstage",
++            room,
++            theme.style(StyleRole::FooterLabel),
++        );
+     }
+     let last = queue.len().saturating_sub(1);
+-    for (i, t) in queue.iter().take(4).enumerate() {
++    for (i, t) in queue.iter().take(usize::from(height - 1)).enumerate() {
+         let yy = y + 1 + i as u16;
+         // Arrow *and* word: the two directions differ only by colour otherwise,
+         // and a terminal that reduces the theme's RGB can collapse them.
+@@ -670,8 +698,8 @@
+     if bar_w < 4 {
+         return;
+     }
+-    let units = (bar_w as f32 * 8.0 * fill.clamp(0.0, 1.0)).round() as u16;
+-    let full = units / 8;
++    let units = (bar_w as f32 * 8.0 * fill.clamp(0.0, 1.0)).round() as u32;
++    let full = (units / 8) as u16;
+     let rem = (units % 8) as usize;
+     let done = theme.style(StyleRole::SftpProgressComplete);
+     let todo = theme.style(StyleRole::SftpProgressRemaining);
+@@ -779,15 +807,7 @@
+ 
+         let theme = panel_marker_theme();
+         let area = Rect::new(0, 0, 60, 12);
+-        // `render_browser` splits at `area.width / 2`, so these are the two
+-        // pane rects.
+-        let local = Rect::new(area.x, area.y, area.width / 2, area.height);
+-        let remote = Rect::new(
+-            area.x + area.width / 2,
+-            area.y,
+-            area.width - area.width / 2,
+-            area.height,
+-        );
++        let [local, remote] = browser_panes(area);
+ 
+         for (focus, local_focused) in [(Focus::Local, true), (Focus::Remote, false)] {
+             let mut state = SftpState::new("/remote", "/local");
+@@ -1013,6 +1033,22 @@
+     }
+ 
+     #[test]
++    fn the_queue_and_progress_stay_inside_a_short_browser() {
++        let area = Rect::new(2, 4, 34, 5);
++        let mut buf = Buffer::empty(Rect::new(0, 0, 42, 12));
++        let mut state = browsing();
++        state.queue = vec![transfer(Direction::Download, "report.bin"); 4];
++        state.phase = Phase::Running;
++        render_browser(&mut buf, area, &state, 0.0, 1.0, [0, 0], &marked());
++
++        for y in area.bottom()..buf.area.bottom() {
++            assert!((0..buf.area.width).all(|x| buf[(x, y)].symbol() == " "));
++        }
++        assert_eq!(fg_at_text(&buf, "queue (4)"), marker(QUEUE_HEADER));
++        assert_eq!(fg_at_text(&buf, "running"), marker(PROGRESS));
++    }
++
++    #[test]
+     fn the_sftp_queue_wears_its_own_roles() {
+         let theme = marked();
+         let mut state = browsing();
+@@ -1092,10 +1128,17 @@
+                 }
+             }
+ 
+-            render_queue(&mut buf, 0, 0, strip_w, &queue, Some(&wide), 1.0, &theme);
++            render_queue(
++                &mut buf,
++                Rect::new(0, 0, strip_w, area.height),
++                &queue,
++                Some(&wide),
++                1.0,
++                &theme,
++            );
+ 
+             for y in area.top()..area.bottom() {
+-                for x in (strip_w - 2)..area.right() {
++                for x in (if y == 0 { strip_w } else { strip_w - 2 })..area.right() {
+                     assert_eq!(
+                         buf.cell((x, y)).unwrap().symbol(),
+                         "z",
+@@ -1121,24 +1164,22 @@
+     #[test]
+     fn a_notice_that_fits_exactly_is_not_ellipsised() {
+         let theme = marked();
+-        // 36 columns leaves the notice exactly three cells after the header and
++        // 19 columns leaves the notice exactly three cells after the header and
+         // its three-column gap — precisely what `⚠ é` needs.
+         let area = Rect::new(0, 0, 40, 2);
+         let mut buf = Buffer::empty(area);
+         render_queue(
+             &mut buf,
+-            0,
+-            0,
+-            36,
++            Rect::new(0, 0, 19, 2),
+             &[transfer(Direction::Download, "down.bin")],
+             Some("e\u{301}"),
+             1.0,
+             &theme,
+         );
+ 
+-        assert_eq!(buf.cell((31, 0)).unwrap().symbol(), "\u{26a0}");
++        assert_eq!(buf.cell((14, 0)).unwrap().symbol(), "\u{26a0}");
+         assert_eq!(
+-            buf.cell((33, 0)).unwrap().symbol(),
++            buf.cell((16, 0)).unwrap().symbol(),
+             "e\u{301}",
+             "the grapheme fits in the three remaining columns and must survive"
+         );
+--- a/src/tui/text.rs
++++ b/src/tui/text.rs
+@@ -1,4 +1,33 @@
+-//! Char-safe string helpers for rendering (never slice on byte indices).
++//! String helpers for terminal rendering.
++
++use ratatui::style::Style;
++use ratatui::text::Span;
++use std::borrow::Cow;
++use unicode_width::UnicodeWidthStr;
++
++/// Truncate to a display width, keeping whole graphemes and leaving room for an ellipsis.
++pub fn ellipsize_columns(s: &str, max: usize) -> Cow<'_, str> {
++    let span = Span::raw(s);
++    if span.width() <= max {
++        return Cow::Borrowed(s);
++    }
++    if max == 0 {
++        return Cow::Borrowed("");
++    }
++
++    let mut out = String::new();
++    let mut remaining = max - 1;
++    for grapheme in span.styled_graphemes(Style::default()) {
++        let width = grapheme.symbol.width();
++        if width > remaining {
++            break;
++        }
++        out.push_str(grapheme.symbol);
++        remaining -= width;
++    }
++    out.push('…');
++    Cow::Owned(out)
++}
+ 
+ /// Truncate to at most `max` characters, appending `…` when cut.
+ pub fn ellipsize(s: &str, max: usize) -> String {
+--- a/src/tui/widgets/header.rs
++++ b/src/tui/widgets/header.rs
+@@ -1,4 +1,4 @@
+-//! Dashboard header: 3-line compact wordmark + stats + clock.
++//! Dashboard header with host health, clock and open sessions.
+ 
+ use ratatui::layout::Rect;
+ use ratatui::style::Style;
+@@ -6,22 +6,6 @@
+ 
+ use crate::theme::catalog::{ColorRole, PaintRole, StyleRole};
+ use crate::theme::model::ResolvedTheme;
+-
+-/// Compact wordmark — 3 rows, split at col 6 into BRIGHT / GREEN.
+-const WORDMARK: [(&str, &str); 3] = [
+-    (
+-        "\u{2584}\u{2596}\u{2584}\u{2596}\u{2596}\u{2596}",
+-        "\u{2596}\u{2596}\u{258c}",
+-    ),
+-    (
+-        "\u{259a} \u{259a} ",
+-        "\u{2599}\u{258c}\u{258c}\u{258c}\u{259b}\u{2596}",
+-    ),
+-    (
+-        "\u{2584}\u{258c}\u{2584}\u{258c}\u{258c}\u{258c}",
+-        "\u{2599}\u{258c}\u{2599}\u{2598}",
+-    ),
+-];
+ 
+ /// The figures the header's stats line reports, plus its clock.
+ ///
+@@ -37,103 +21,70 @@
+     pub clock: &'a str,
+ }
+ 
+-/// Render the 3-line header into `area` (expected height == 3).
+-pub fn render_header(frame: &mut Frame, area: Rect, stats: HeaderStats<'_>, theme: &ResolvedTheme) {
+-    if area.height == 0 || area.width == 0 {
+-        return;
++/// Draw the wordmark, host health and clock on the same horizontal band.
++pub fn render_header(
++    frame: &mut Frame,
++    area: Rect,
++    stats: HeaderStats<'_>,
++    theme: &ResolvedTheme,
++) -> Rect {
++    if area.is_empty() {
++        return area;
+     }
+ 
+     let buf = frame.buffer_mut();
+-    // The chrome band behind the wordmark. `default` leaves it at "terminal",
+-    // so this is a no-op there and the frozen golden is unaffected.
+     crate::tui::blit::fill_paint(buf, area, theme, PaintRole::HeaderBackground);
+-
+-    let muted = theme.style(StyleRole::HeaderStatsLabel);
++    let y = area.y + area.height / 2;
++    let right = area.right().saturating_sub(1);
++    let brand = theme.style(StyleRole::HeaderBrand);
++    let label = theme.style(StyleRole::HeaderStatsLabel);
+     let value = theme.style(StyleRole::HeaderStatsValue);
+-    let dim = theme.style(StyleRole::TextDim);
+     let color = |role| Style::default().fg(theme.color(role));
+ 
+-    // One row (narrow terminals): the name, the figures, the clock. The
+-    // wordmark's three rows are not worth two body rows below 120 columns, and
+-    // the clock must never land on the stats.
+-    if area.height == 1 {
+-        let y = area.y;
+-        let online_style = color(ColorRole::HeaderSessionSuccess);
+-        let slow_style = color(ColorRole::HeaderSessionWarning);
+-        let down_style = color(ColorRole::HeaderSessionError);
+-        let mut x = put(
+-            buf,
++    let mut x = area.x + 1;
++    for (text, style) in [
++        (" SSHub ".to_string(), brand),
++        (format!("  {}", stats.host_count), value),
++        (" hosts".into(), label),
++    ] {
++        (x, _) = buf.set_stringn(x, y, text, right.saturating_sub(x) as usize, style);
++    }
++
++    if stats.online + stats.slow + stats.down > 0 {
++        for (count, word, role) in [
++            (stats.online, "online", ColorRole::HeaderSessionSuccess),
++            (stats.slow, "slow", ColorRole::HeaderSessionWarning),
++            (stats.down, "down", ColorRole::HeaderSessionError),
++        ] {
++            let text = format!("  {count} {word}");
++            if x as usize + text.len() > right as usize {
++                break;
++            }
++            x = put(buf, x, y, &text, color(role));
++        }
++    }
++
++    let clock_x = right.saturating_sub(unicode_width(stats.clock) as u16);
++    let clock_visible = clock_x >= x + 2;
++    if clock_visible {
++        put(buf, clock_x, y, stats.clock, label);
++    }
++
++    if area.height >= 3 {
++        Rect::new(
+             area.x + 1,
+-            y,
+-            "sshub",
+-            theme.style(StyleRole::TextBright),
+-        );
+-        x = put(buf, x, y, "  ", dim);
+-        for (text, style) in [
+-            (stats.host_count.to_string(), value),
+-            (" hosts".to_string(), muted),
+-            (" \u{b7} ".to_string(), dim),
+-            (format!("{} up", stats.online), online_style),
+-            (" \u{b7} ".to_string(), dim),
+-            (format!("{} slow", stats.slow), slow_style),
+-            (" \u{b7} ".to_string(), dim),
+-            (format!("{} down", stats.down), down_style),
+-        ] {
+-            x = put(buf, x, y, &text, style);
+-        }
+-        let clock_len = stats.clock.len() as u16;
+-        let clock_x = (area.x + area.width).saturating_sub(clock_len + 1);
+-        if clock_x > x + 1 {
+-            buf.set_string(clock_x, y, stats.clock, muted);
+-        }
+-        return;
+-    }
+-
+-    // ── Wordmark (left side, 3 rows) ──────────────────────
+-    //
+-    // The two halves take the bright text role and the "online" green, which
+-    // is what the frozen `default` renders. `header.brand` is the *inverse*
+-    // chip style and belongs to the session view's title, not to the wordmark.
+-    let wordmark_left = theme.style(StyleRole::TextBright);
+-    let wordmark_right = color(ColorRole::HeaderSessionSuccess);
+-    for (row_idx, (left, right)) in WORDMARK.iter().enumerate() {
+-        let y = area.y + row_idx as u16;
+-        if y >= area.y + area.height {
+-            break;
+-        }
+-        buf.set_string(area.x + 1, y, left, wordmark_left);
+-        let right_x = area.x + 1 + unicode_width(left) as u16;
+-        buf.set_string(right_x, y, right, wordmark_right);
+-    }
+-
+-    // ── Stats line (row 1 = middle row, after wordmark) ───
+-    if area.height >= 2 {
+-        let stats_y = area.y + 1;
+-        let stats_x = area.x + 16; // leave space after widest wordmark line
+-
+-        let mut x = stats_x;
+-        let online_style = color(ColorRole::HeaderSessionSuccess);
+-        let slow_style = color(ColorRole::HeaderSessionWarning);
+-        let down_style = color(ColorRole::HeaderSessionError);
+-
+-        x = put(buf, x, stats_y, "hosts: ", muted);
+-        x = put(buf, x, stats_y, &stats.host_count.to_string(), value);
+-        x = put(buf, x, stats_y, "  \u{00b7}  ", dim);
+-        x = put(buf, x, stats_y, &stats.online.to_string(), online_style);
+-        x = put(buf, x, stats_y, " online", online_style);
+-        x = put(buf, x, stats_y, "  \u{00b7}  ", dim);
+-        x = put(buf, x, stats_y, &stats.slow.to_string(), slow_style);
+-        x = put(buf, x, stats_y, " slow", slow_style);
+-        x = put(buf, x, stats_y, "  \u{00b7}  ", dim);
+-        x = put(buf, x, stats_y, &stats.down.to_string(), down_style);
+-        let _ = put(buf, x, stats_y, " unreachable", down_style);
+-
+-        // Clock — far right of row 1
+-        let clock_len = stats.clock.len() as u16;
+-        if area.width > clock_len + 2 {
+-            let clock_x = area.x + area.width - clock_len - 1;
+-            buf.set_string(clock_x, stats_y, stats.clock, muted);
+-        }
++            area.bottom() - 1,
++            area.width.saturating_sub(2),
++            1,
++        )
++    } else {
++        let strip_x = x + 2;
++        let end = if clock_visible {
++            clock_x.saturating_sub(2)
++        } else {
++            right
++        };
++        Rect::new(strip_x, y, end.saturating_sub(strip_x), 1)
+     }
+ }
+ 
+@@ -152,9 +103,7 @@
+     pub active: bool,
+ }
+ 
+-/// Render the "open sessions" strip on the top header row, to the right of the
+-/// wordmark. Makes background SSH sessions visible from the dashboard instead
+-/// of hiding them behind a footer hint. Renders nothing when `chips` is empty.
++/// Render open sessions into the space reserved by the header.
+ ///
+ /// Each chip is `● name`; the dot is colored by lifecycle (green running,
+ /// amber connecting, red exited) and the active session is reversed. Overflow
+@@ -166,7 +115,7 @@
+     travel: Option<StripTravel>,
+     theme: &ResolvedTheme,
+ ) {
+-    if area.height == 0 || area.width == 0 || chips.is_empty() {
++    if area.is_empty() || chips.is_empty() {
+         return;
+     }
+ 
+@@ -175,17 +124,14 @@
+     // keeps its own colour.
+     let mut name_spans: Vec<(u16, u16)> = Vec::with_capacity(chips.len());
+     let buf = frame.buffer_mut();
+-    let y = area.y; // top row, alongside the wordmark
+-                    // One-row header: after the figures, before the clock.
+-    let narrow = area.height == 1;
+-    let start_x = area.x + if narrow { 46 } else { 16 }; // clear of the wordmark / stats
+-    let end_x = (area.x + area.width).saturating_sub(if narrow { 13 } else { 0 });
+-    if start_x + 6 >= end_x {
+-        return; // too narrow to say anything useful
+-    }
+-
++    let y = area.y;
++    let end_x = area.right();
+     let more_style = theme.style(StyleRole::HeaderSessionMore);
+-    let mut x = put(buf, start_x, y, "open ", more_style);
++    let mut x = area.x;
++    if x + 13 > end_x {
++        return;
++    }
++    x = put(buf, x, y, "Sessions  ", more_style);
+ 
+     for (i, chip) in chips.iter().enumerate() {
+         let dot_style = Style::default().fg(theme.color(match chip.dot {
+@@ -205,11 +151,20 @@
+         let chip_w = 2 + unicode_width(&chip.name) + 1;
+         let remaining = chips.len() - i;
+         // Reserve room for a "+N" overflow marker unless this is the last chip.
+-        let reserve = if remaining > 1 { 4 } else { 0 };
+-        if x + chip_w as u16 + reserve > end_x {
+-            let more = chips.len() - i;
+-            let _ = put(buf, x, y, &format!("+{more}"), more_style);
+-            return;
++        let reserve = if remaining > 1 {
++            1 + remaining.to_string().len()
++        } else {
++            0
++        };
++        if x as usize + chip_w + reserve > end_x as usize {
++            buf.set_stringn(
++                x,
++                y,
++                format!("+{remaining}"),
++                (end_x - x) as usize,
++                more_style,
++            );
++            break;
+         }
+ 
+         x = put(buf, x, y, "\u{25cf} ", dot_style);
+@@ -255,10 +210,8 @@
+     x + unicode_width(text) as u16
+ }
+ 
+-/// Simple Unicode display-width approximation (ASCII-safe).
+ fn unicode_width(s: &str) -> usize {
+-    // We only use ASCII + block-element chars (all single-width).
+-    s.chars().count()
++    ratatui::text::Span::raw(s).width()
+ }
+ 
+ #[cfg(test)]
+@@ -299,8 +252,7 @@
+             })
+             .unwrap();
+ 
+-        // "open " starts at x + 16, then "\u{25cf} " (2 cells), then the name.
+-        let name_x = 16 + 5 + 2;
++        let name_x = "Sessions  ● ".chars().count() as u16;
+         let buf = terminal.backend().buffer();
+         assert_eq!(buf.cell((name_x, 0)).unwrap().symbol(), "a");
+         assert_eq!(
+--- a/src/tui/widgets/hosts_panel.rs
++++ b/src/tui/widgets/hosts_panel.rs
+@@ -428,8 +428,19 @@
+         );
+ 
+         // "+ add a new host" action.
+-        let action = "+ add a new host";
+-        buf.set_string(cx, footer_y + 1, action, theme.style(StyleRole::TextDim));
++        let action = if cw >= 16 {
++            "+ add a new host"
++        } else {
++            "+ add host"
++        };
++        panel_box::put_clamped(
++            buf,
++            cx,
++            footer_y + 1,
++            action,
++            theme.style(StyleRole::TextDim),
++            cw,
++        );
+     }
+ }
+ 
+--- a/src/tui/widgets/panel_box.rs
++++ b/src/tui/widgets/panel_box.rs
+@@ -8,10 +8,12 @@
+ use ratatui::buffer::Buffer;
+ use ratatui::layout::Rect;
+ use ratatui::style::Style;
++use ratatui::widgets::{Block, BorderType, Widget};
++use unicode_width::UnicodeWidthStr;
+ 
+ use crate::theme::catalog::{PaintRole, StyleRole};
+ use crate::theme::model::ResolvedTheme;
+-use crate::tui::text::ellipsize;
++use crate::tui::text::ellipsize_columns;
+ 
+ /// The roles one panel frame is painted from.
+ ///
+@@ -190,30 +192,14 @@
+     if max_w == 0 {
+         return 0;
+     }
+-    let text = ellipsize(s, max_w);
+-    buf.set_string(x, y, &text, style);
+-    text.chars().count() as u16
+-}
+-
+-/// Draw a bordered panel box into `buf`.
++    let text = ellipsize_columns(s, max_w);
++    let (end, _) = buf.set_stringn(x, y, text, max_w, style);
++    end - x
++}
++
++/// Draw a rounded panel with its title at the left and optional badge at the right.
+ ///
+-/// Top line: `┌── title ── count ──...──┐`
+-/// Sides:    `│`
+-/// Bottom:   `└──...──┘`
+-///
+-/// If `count` is `None`, the title fills the top bar alone.
+-///
+-/// The four passes run in a fixed order and the order is the point:
+-///
+-/// 1. the panel background, so the body sits on its own `Paint`;
+-/// 2. the *complete* solid fallback frame, including blank slots where the
+-///    title and count will go — a solid role is finished here;
+-/// 3. the perimeter gradient ring, which recolours whatever the frame drew;
+-/// 4. the title and count cells, written last so a ring never bleeds into them
+-///    and both keep their own independently themed `Style`.
+-///
+-/// The ring is handed exactly `area`. It takes no exclusions, so a caller must
+-/// never pass a rect that could overlap the remote PTY viewport.
++/// The frame is painted before its labels so gradient borders leave them legible.
+ pub fn render_panel_box(
+     buf: &mut Buffer,
+     area: Rect,
+@@ -227,87 +213,37 @@
+         return;
+     }
+ 
+-    let x = area.x;
+-    let y = area.y;
+-    let w = area.width as usize;
+-    let bottom = area.y + area.height - 1;
+-    let right_edge = x + area.width - 1;
+-    // A focused dashboard panel (issue #18) gets the accent border role.
+     let border_role = if focused {
+         roles.border_focused
+     } else {
+         roles.border
+     };
+-
+-    // ── 1. Panel background ─────────────────────────────
+     crate::tui::blit::fill_paint(buf, area, theme, roles.background);
+-
+-    // The title slot is measured before anything is drawn, so pass 2 can leave
+-    // exactly the cells pass 4 fills — the frame is complete either way.
+-    let reserved = 1 + badge.map(|b| b.text.len() + 4).unwrap_or(0); // "┐" + "── c "
+-    let title_budget = (right_edge.saturating_sub(x + 4) as usize).saturating_sub(reserved);
+-    let title_text = if title_budget == 0 {
+-        String::new()
+-    } else {
+-        ellipsize(title, title_budget)
+-    };
+-    let title_w = title_text.chars().count() as u16;
+-
+-    // ── 2. Complete solid fallback frame ────────────────
+-    // Build: ┌── title ── count ──...──┐
+-    let bstyle = Style::default().fg(crate::tui::blit::line_color(theme, border_role, area));
+-    buf.set_string(x, y, "┌── ", bstyle);
+-    let mut col = x + 4;
+-    let title_x = col;
+-    if title_w > 0 {
+-        buf.set_string(col, y, " ".repeat(title_w as usize), bstyle);
+-        col += title_w;
+-    }
+-    buf.set_string(col, y, " ", bstyle);
+-    col += 1;
+-
+-    let mut badge_x = None;
+-    if let Some(b) = badge {
+-        buf.set_string(col, y, "── ", bstyle);
+-        col += 3;
+-        badge_x = Some(col);
+-        buf.set_string(col, y, " ".repeat(b.text.len()), bstyle);
+-        col += b.text.len() as u16;
+-        buf.set_string(col, y, " ", bstyle);
+-        col += 1;
+-    }
+-
+-    // Fill remaining top with ─ and close with ┐
+-    while col < right_edge {
+-        buf.set_string(col, y, "─", bstyle);
+-        col += 1;
+-    }
+-    buf.set_string(right_edge, y, "┐", bstyle);
+-
+-    for row in (y + 1)..bottom {
+-        buf.set_string(x, row, "│", bstyle);
+-        buf.set_string(right_edge, row, "│", bstyle);
+-    }
+-
+-    buf.set_string(x, bottom, "└", bstyle);
+-    for col in 1..(w - 1) {
+-        buf.set_string(x + col as u16, bottom, "─", bstyle);
+-    }
+-    buf.set_string(right_edge, bottom, "┘", bstyle);
+-
+-    // ── 3. Gradient ring over the finished frame ────────
+-    // The shared border contract. Title and count are still written *after*
+-    // this, so the `Matching` restriction inside `paint_border` changes nothing
+-    // here — it only means the same helper can be used by call sites that draw
+-    // their title as part of the block.
++    Block::bordered()
++        .border_type(BorderType::Rounded)
++        .border_style(Style::default().fg(crate::tui::blit::line_color(
++            theme, border_role, area,
++        )))
++        .render(area, buf);
+     crate::tui::blit::paint_border(buf, area, theme, border_role);
+ 
+-    // ── 4. Title and count, over the ring ───────────────
+-    if title_w > 0 {
+-        buf.set_string(title_x, y, &title_text, theme.style(roles.title));
+-    }
+-    if let (Some(bx), Some(b)) = (badge_x, badge) {
+-        buf.set_string(bx, y, b.text, theme.style(b.role));
++    let title_x = area.x + 2;
++    let content_width = area.width.saturating_sub(4) as usize;
++    let mut title_width = content_width;
++    if let Some(badge) = badge {
++        // Keep room for the title even when a path or filter is very long.
++        let badge_width = content_width.saturating_sub(title.width().min(12) + 5);
++        if badge_width > 0 {
++            let text = format!(" {} ", ellipsize_columns(badge.text, badge_width));
++            let width = text.width();
++            let x = area.right() - 2 - width as u16;
++            buf.set_stringn(x, area.y, text, width, theme.style(badge.role));
++            title_width = title_width.saturating_sub(width + 1);
++        }
++    }
++    if title_width > 2 {
++        let title = format!(" {} ", ellipsize_columns(title, title_width - 2));
++        buf.set_stringn(title_x, area.y, title, title_width, theme.style(roles.title));
+     }
+ }
+ 
+@@ -447,6 +383,23 @@
+     }
+ 
+     #[test]
++    fn a_wide_badge_leaves_the_title_and_frame_visible() {
++        let area = Rect::new(0, 0, 23, 4);
++        let mut buf = Buffer::empty(area);
++        render_panel_box(
++            &mut buf,
++            area,
++            "remote",
++            SFTP_PANEL.with_badge("9 · /工程/构建/artifacts"),
++            true,
++            &resolved_default(),
++        );
++        let row: String = (0..area.width).map(|x| buf[(x, 0)].symbol()).collect();
++        assert!(row.starts_with('╭') && row.ends_with('╮'), "{row}");
++        assert!(row.contains("remote") && row.contains('…'), "{row}");
++    }
++
++    #[test]
+     fn solid_panel_roles_preserve_title_count_and_border_styles() {
+         let theme = resolved_default();
+         let roles = default_panel_roles();
+--- a/src/tui/widgets/right_stack.rs
++++ b/src/tui/widgets/right_stack.rs
+@@ -14,9 +14,9 @@
+ };
+ 
+ // ── Panel heights ───────────────────────────────────────
+-pub const RECENT_H: u16 = 8;
++pub const RECENT_H: u16 = 9;
+ pub const AUTH_H: u16 = 6;
+-pub const PING_H: u16 = 5;
++pub const PING_H: u16 = 4;
+ 
+ /// Render the three right-column panels stacked vertically.
+ pub fn render_right_stack(frame: &mut Frame, area: Rect, app: &App) {
+@@ -95,7 +95,7 @@
+     // Collect hosts with last_connected, sort descending, take top entries.
+     let max_rows = (area.height.saturating_sub(3)) as usize;
+     // Height-driven so a zoomed panel (issue #18) can show every recent
+-    // session; at the default panel height this still yields ~5 rows.
++    // session; at the default panel height this still yields a compact list.
+     let max_display = max_rows;
+ 
+     // Keep each recent's `app.hosts` index alongside its display fields so a
+--- a/src/tui/widgets/tab_bar.rs
++++ b/src/tui/widgets/tab_bar.rs
+@@ -55,49 +55,47 @@
+     }
+ }
+ 
+-/// Tab definitions: (number label, display name).
+ const TABS: [(&str, &str); 6] = [
+-    ("1", "hosts"),
+-    ("2", "sftp"),
+-    ("3", "tunnels"),
+-    ("4", "identities"),
+-    ("5", "audit"),
+-    ("6", "map"),
++    ("1", "Hosts"),
++    ("2", "SFTP"),
++    ("3", "Tunnels"),
++    ("4", "Identities"),
++    ("5", "Audit"),
++    ("6", "Map"),
+ ];
+-
+-/// Compact tab spacing leaves room for the profile and badges at 120 columns.
+-fn tabs_compact(width: u16, has_profile: bool) -> bool {
+-    has_profile && width < 132
+-}
+-
+-/// Blank columns after each tab.
+-fn tab_gap(compact: bool) -> u16 {
+-    if compact {
+-        0
+-    } else {
+-        3
+-    }
+-}
+-
+-/// The tab (0-based) under column `x` of a tab bar drawn into `area`. Walks the
+-/// same widths [`render_tab_bar`] advances by: one margin column, then per tab
+-/// four columns of number and padding, the label, and the gap.
+-pub fn tab_at(x: u16, area: Rect, has_profile: bool) -> Option<usize> {
+-    let gap = tab_gap(tabs_compact(area.width, has_profile));
+-    let mut cx = area.x + 1;
+-    for (i, (_, label)) in TABS.iter().enumerate() {
+-        let w = 4 + label.len() as u16 + gap;
+-        if x >= cx && x < cx + w {
+-            return Some(i);
+-        }
+-        cx += w;
+-    }
+-    None
++const SHORT_LABELS: [&str; 6] = ["Hosts", "SFTP", "Ports", "Keys", "Audit", "Map"];
++const INITIALS: [&str; 6] = ["H", "S", "T", "I", "A", "M"];
++
++fn tab_rects(area: Rect) -> impl Iterator<Item = (Rect, &'static str, &'static str)> {
++    let mut x = area.x + 1;
++    TABS.iter()
++        .enumerate()
++        .map(move |(i, &(number, full_label))| {
++            let label = match area.width {
++                60.. => full_label,
++                52.. => SHORT_LABELS[i],
++                31.. => INITIALS[i],
++                _ => "",
++            };
++            let width = if label.is_empty() {
++                3
++            } else {
++                4 + label.len() as u16
++            };
++            let rect = Rect::new(x, area.y, width, area.height).intersection(area);
++            x += width + u16::from(area.width >= 132);
++            (rect, number, label)
++        })
++}
++
++/// The tab (0-based) under column `x`, using the same cells as the renderer.
++pub fn tab_at(x: u16, area: Rect) -> Option<usize> {
++    tab_rects(area).position(|(rect, _, _)| rect.contains((x, area.y).into()))
+ }
+ 
+ /// Render the tab bar into a 1-row `area`.
+ ///
+-/// * `active_tab` — 1-based index (1 = hosts, 2 = tunnels, …)
++/// * `active_tab` — 1-based index (1 = Hosts, 2 = SFTP, …)
+ /// * `scope_path` — shown at far right, e.g. `"~/.config/sshub"`
+ /// * `update` — release-check state appended to the version, e.g. `↑ v0.18.0`
+ pub fn render_tab_bar(
+@@ -120,63 +118,34 @@
+     let version_style = Style::default().fg(theme.color(if update.is_some() {
+         ColorRole::StatusWarning
+     } else {
+-        ColorRole::StatusSuccess
++        ColorRole::StatusUnknown
+     }));
+ 
+     let buf = frame.buffer_mut();
+     let y = area.y;
+-    let mut x = area.x + 1; // 1-char left margin
+     let active_style = theme.style(StyleRole::TabsActive);
+-    // `tabs.inactive` is the muted role the *number* of a closed tab carries;
+-    // its label has always sat one step further back, on `text.dim`.
+     let inactive_style = theme.style(StyleRole::TabsInactive);
+     let dim = theme.style(StyleRole::TextDim);
+-    let muted = theme.style(StyleRole::TextMuted);
+-
+-    let compact = tabs_compact(area.width, profile_name.is_some());
+-    for (i, (num, label)) in TABS.iter().enumerate() {
+-        let tab_num = i + 1;
+-        let is_active = tab_num == active_tab;
+-
+-        if is_active {
+-            // Active: number inverted (bright bg, dark fg)
+-            buf.set_string(x, y, "[", dim);
+-            x += 1;
+-            buf.set_string(x, y, num, active_style);
+-            x += num.len() as u16;
+-            buf.set_string(x, y, "]", dim);
+-            x += 1;
+-            buf.set_string(x, y, " ", muted);
+-            x += 1;
+-            buf.set_string(x, y, label, muted);
+-            x += label.len() as u16;
++
++    let mut tabs_end = area.x + 1;
++    for (i, (rect, number, label)) in tab_rects(area).enumerate() {
++        if rect.is_empty() {
++            break;
++        }
++        let style = if i + 1 == active_tab {
++            active_style
+         } else {
+-            buf.set_string(x, y, " ", dim);
+-            x += 1;
+-            buf.set_string(x, y, num, inactive_style);
+-            x += num.len() as u16;
+-            buf.set_string(x, y, " ", dim);
+-            x += 1;
+-            buf.set_string(x, y, " ", dim);
+-            x += 1;
+-            buf.set_string(x, y, label, dim);
+-            x += label.len() as u16;
+-        }
+-
+-        // Compact tab spacing leaves room for the profile and badges at 120
+-        // columns: every inactive tab already opens with a space, which is the
+-        // only separation then.
+-        let gap = tab_gap(compact);
+-        buf.set_string(x, y, &"   "[..gap as usize], dim);
+-        x += gap;
+-    }
+-    // Where the tabs end: the scope and version go before a tab does.
+-    let tabs_end = x;
+-    if compact {
+-        // One column between the last tab and the profile label.
+-        x += 1;
+-    }
+-
++            inactive_style
++        };
++        let text = if label.is_empty() {
++            format!(" {number} ")
++        } else {
++            format!(" {number} {label} ")
++        };
++        buf.set_stringn(rect.x, y, text, rect.width as usize, style);
++        tabs_end = rect.right();
++    }
++    let x = tabs_end + 1;
+     if let Some(name) = profile_name {
+         // Reserve installation metadata before sizing the profile name so a
+         // long name cannot evict the badges. Tabs always keep their own space.
+@@ -252,7 +221,7 @@
+     // has always been the brightest text on this row.
+     let scope_style = Style::default().fg(theme.semantic().text_highlight);
+     let draw_scope = |buf: &mut ratatui::buffer::Buffer, right_x: u16| {
+-        let scope_len = (7 + scope_path.len()) as u16; // "scope: " + path
++        let scope_len = (7 + Span::raw(scope_path).width()) as u16; // "scope: " + path
+         if right_x > area.x + scope_len + 2 && right_x - scope_len >= tabs_end + 2 {
+             let scope_x = right_x - scope_len;
+             buf.set_string(scope_x, y, "scope: ", dim);
+@@ -264,7 +233,7 @@
+         Some(version) => {
+             // Columns, not bytes: the channel suffix's " · " separator is one
+             // column but two UTF-8 bytes.
+-            let ver_len = version.chars().count() as u16;
++            let ver_len = Span::raw(version).width() as u16;
+             if area.width > ver_len + 2 {
+                 let ver_x = area.x + area.width - ver_len - 1;
+                 // The scope path goes first, then the version, rather than
+@@ -282,7 +251,21 @@
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{compose_version_label, resolve_version_label};
++    use super::*;
++
++    #[test]
++    fn all_tabs_fit_and_are_clickable_at_each_label_breakpoint() {
++        for width in [19, 31, 52, 60, 132] {
++            let area = Rect::new(5, 3, width, 1);
++            for (i, (tab, _, label)) in tab_rects(area).enumerate() {
++                let width = if label.is_empty() { 3 } else { 4 + label.len() };
++                assert_eq!(tab.width as usize, width, "{area:?}, tab {i}");
++                assert_eq!(tab_at(tab.x, area), Some(i));
++                assert_eq!(tab_at(tab.right() - 1, area), Some(i));
++            }
++            assert_eq!(tab_at(area.right(), area), None);
++        }
++    }
+ 
+     #[test]
+     fn version_label_gains_channel_suffix() {
+--- a/tests/e2e/network_map.rs
++++ b/tests/e2e/network_map.rs
+@@ -735,37 +735,24 @@
+ }
+ 
+ #[test]
+-fn below_120_columns_the_header_is_one_row_and_the_clock_never_covers_the_stats() {
+-    let mut app = app();
+-    to_map(&mut app);
+-    for (w, h) in [(100, 30), (79, 23), (60, 20)] {
++fn the_dashboard_header_and_tabs_fit_in_short_and_tall_windows() {
++    let mut app = app();
++    to_map(&mut app);
++    for (w, h) in [(120, 30), (100, 30), (79, 23), (60, 20)] {
+         let buf = draw(&app, w, h);
+         let text = screen(&buf);
+-        let first = text.lines().next().unwrap();
++        let areas = sshub::tui::dashboard_layout::dashboard_layout(buf.area);
++        let header = text.lines().nth((areas.header.height / 2) as usize).unwrap();
+         assert!(
+-            first.contains("sshub") && first.contains("hosts"),
+-            "{w}: {first:?}"
++            header.contains("SSHub") && header.contains("hosts"),
++            "{w}: {header:?}"
+         );
++        let tabs = text.lines().nth(areas.tab_bar.y as usize).unwrap();
+         assert!(
+-            first.contains("down"),
+-            "{w}: the stats are cut by the clock: {first:?}"
++            tabs.contains("1 Hosts") && tabs.contains("6 Map"),
++            "{w}: {tabs:?}"
+         );
+-        // The tab bar follows the rule under the header, with the sixth tab on it.
+-        let second = text.lines().nth(2).unwrap();
+-        assert!(
+-            second.contains("1") && second.contains("hosts"),
+-            "{w}: {second:?}"
+-        );
+-        if w >= 79 {
+-            assert!(second.contains("[6] map"), "{w}: {second:?}");
+-        }
+-    }
+-    // The wordmark stays from 120 columns up.
+-    assert!(screen(&draw(&app, 120, 30))
+-        .lines()
+-        .nth(1)
+-        .unwrap()
+-        .contains("hosts:"));
++    }
+ }
+ 
+ #[test]
+--- a/tests/fixtures/theme/default-dashboard.buffer
++++ b/tests/fixtures/theme/default-dashboard.buffer
+@@ -1,13 +1,13 @@
+ 0,0, ,reset,reset,reset,0
+-1,0,▄,rgb:c7e8c9,reset,reset,0
+-2,0,▖,rgb:c7e8c9,reset,reset,0
+-3,0,▄,rgb:c7e8c9,reset,reset,0
+-4,0,▖,rgb:c7e8c9,reset,reset,0
+-5,0,▖,rgb:c7e8c9,reset,reset,0
+-6,0,▖,rgb:c7e8c9,reset,reset,0
+-7,0,▖,rgb:7cb992,reset,reset,0
+-8,0,▖,rgb:7cb992,reset,reset,0
+-9,0,▌,rgb:7cb992,reset,reset,0
++1,0, ,reset,reset,reset,0
++2,0, ,reset,reset,reset,0
++3,0, ,reset,reset,reset,0
++4,0, ,reset,reset,reset,0
++5,0, ,reset,reset,reset,0
++6,0, ,reset,reset,reset,0
++7,0, ,reset,reset,reset,0
++8,0, ,reset,reset,reset,0
++9,0, ,reset,reset,reset,0
+ 10,0, ,reset,reset,reset,0
+ 11,0, ,reset,reset,reset,0
+ 12,0, ,reset,reset,reset,0
+@@ -131,71 +131,71 @@
+ 130,0, ,reset,reset,reset,0
+ 131,0, ,reset,reset,reset,0
+ 0,1, ,reset,reset,reset,0
+-1,1,▚,rgb:c7e8c9,reset,reset,0
+-2,1, ,rgb:c7e8c9,reset,reset,0
+-3,1,▚,rgb:c7e8c9,reset,reset,0
+-4,1, ,rgb:c7e8c9,reset,reset,0
+-5,1,▙,rgb:7cb992,reset,reset,0
+-6,1,▌,rgb:7cb992,reset,reset,0
+-7,1,▌,rgb:7cb992,reset,reset,0
+-8,1,▌,rgb:7cb992,reset,reset,0
+-9,1,▛,rgb:7cb992,reset,reset,0
+-10,1,▖,rgb:7cb992,reset,reset,0
+-11,1, ,reset,reset,reset,0
+-12,1, ,reset,reset,reset,0
+-13,1, ,reset,reset,reset,0
+-14,1, ,reset,reset,reset,0
+-15,1, ,reset,reset,reset,0
+-16,1,h,rgb:6a7a72,reset,reset,0
+-17,1,o,rgb:6a7a72,reset,reset,0
+-18,1,s,rgb:6a7a72,reset,reset,0
+-19,1,t,rgb:6a7a72,reset,reset,0
+-20,1,s,rgb:6a7a72,reset,reset,0
+-21,1,:,rgb:6a7a72,reset,reset,0
+-22,1, ,rgb:6a7a72,reset,reset,0
+-23,1,1,rgb:d6e1d4,reset,reset,0
+-24,1, ,rgb:3d4a44,reset,reset,0
+-25,1, ,rgb:3d4a44,reset,reset,0
+-26,1,·,rgb:3d4a44,reset,reset,0
+-27,1, ,rgb:3d4a44,reset,reset,0
+-28,1, ,rgb:3d4a44,reset,reset,0
+-29,1,0,rgb:7cb992,reset,reset,0
+-30,1, ,rgb:7cb992,reset,reset,0
+-31,1,o,rgb:7cb992,reset,reset,0
+-32,1,n,rgb:7cb992,reset,reset,0
+-33,1,l,rgb:7cb992,reset,reset,0
+-34,1,i,rgb:7cb992,reset,reset,0
+-35,1,n,rgb:7cb992,reset,reset,0
+-36,1,e,rgb:7cb992,reset,reset,0
+-37,1, ,rgb:3d4a44,reset,reset,0
+-38,1, ,rgb:3d4a44,reset,reset,0
+-39,1,·,rgb:3d4a44,reset,reset,0
+-40,1, ,rgb:3d4a44,reset,reset,0
+-41,1, ,rgb:3d4a44,reset,reset,0
+-42,1,0,rgb:d6a76b,reset,reset,0
+-43,1, ,rgb:d6a76b,reset,reset,0
+-44,1,s,rgb:d6a76b,reset,reset,0
+-45,1,l,rgb:d6a76b,reset,reset,0
+-46,1,o,rgb:d6a76b,reset,reset,0
+-47,1,w,rgb:d6a76b,reset,reset,0
+-48,1, ,rgb:3d4a44,reset,reset,0
+-49,1, ,rgb:3d4a44,reset,reset,0
+-50,1,·,rgb:3d4a44,reset,reset,0
+-51,1, ,rgb:3d4a44,reset,reset,0
+-52,1, ,rgb:3d4a44,reset,reset,0
+-53,1,0,rgb:c97a7a,reset,reset,0
+-54,1, ,rgb:c97a7a,reset,reset,0
+-55,1,u,rgb:c97a7a,reset,reset,0
+-56,1,n,rgb:c97a7a,reset,reset,0
+-57,1,r,rgb:c97a7a,reset,reset,0
+-58,1,e,rgb:c97a7a,reset,reset,0
+-59,1,a,rgb:c97a7a,reset,reset,0
+-60,1,c,rgb:c97a7a,reset,reset,0
+-61,1,h,rgb:c97a7a,reset,reset,0
+-62,1,a,rgb:c97a7a,reset,reset,0
+-63,1,b,rgb:c97a7a,reset,reset,0
+-64,1,l,rgb:c97a7a,reset,reset,0
+-65,1,e,rgb:c97a7a,reset,reset,0
++1,1, ,rgb:06080a,rgb:c7e8c9,reset,0
++2,1,S,rgb:06080a,rgb:c7e8c9,reset,0
++3,1,S,rgb:06080a,rgb:c7e8c9,reset,0
++4,1,H,rgb:06080a,rgb:c7e8c9,reset,0
++5,1,u,rgb:06080a,rgb:c7e8c9,reset,0
++6,1,b,rgb:06080a,rgb:c7e8c9,reset,0
++7,1, ,rgb:06080a,rgb:c7e8c9,reset,0
++8,1, ,rgb:d6e1d4,reset,reset,0
++9,1, ,rgb:d6e1d4,reset,reset,0
++10,1,1,rgb:d6e1d4,reset,reset,0
++11,1, ,rgb:6a7a72,reset,reset,0
++12,1,h,rgb:6a7a72,reset,reset,0
++13,1,o,rgb:6a7a72,reset,reset,0
++14,1,s,rgb:6a7a72,reset,reset,0
++15,1,t,rgb:6a7a72,reset,reset,0
++16,1,s,rgb:6a7a72,reset,reset,0
++17,1, ,reset,reset,reset,0
++18,1, ,reset,reset,reset,0
++19,1, ,reset,reset,reset,0
++20,1, ,reset,reset,reset,0
++21,1, ,reset,reset,reset,0
++22,1, ,reset,reset,reset,0
++23,1, ,reset,reset,reset,0
++24,1, ,reset,reset,reset,0
++25,1, ,reset,reset,reset,0
++26,1, ,reset,reset,reset,0
++27,1, ,reset,reset,reset,0
++28,1, ,reset,reset,reset,0
++29,1, ,reset,reset,reset,0
++30,1, ,reset,reset,reset,0
++31,1, ,reset,reset,reset,0
++32,1, ,reset,reset,reset,0
++33,1, ,reset,reset,reset,0
++34,1, ,reset,reset,reset,0
++35,1, ,reset,reset,reset,0
++36,1, ,reset,reset,reset,0
++37,1, ,reset,reset,reset,0
++38,1, ,reset,reset,reset,0
++39,1, ,reset,reset,reset,0
++40,1, ,reset,reset,reset,0
++41,1, ,reset,reset,reset,0
++42,1, ,reset,reset,reset,0
++43,1, ,reset,reset,reset,0
++44,1, ,reset,reset,reset,0
++45,1, ,reset,reset,reset,0
++46,1, ,reset,reset,reset,0
++47,1, ,reset,reset,reset,0
++48,1, ,reset,reset,reset,0
++49,1, ,reset,reset,reset,0
++50,1, ,reset,reset,reset,0
++51,1, ,reset,reset,reset,0
++52,1, ,reset,reset,reset,0
++53,1, ,reset,reset,reset,0
++54,1, ,reset,reset,reset,0
++55,1, ,reset,reset,reset,0
++56,1, ,reset,reset,reset,0
++57,1, ,reset,reset,reset,0
++58,1, ,reset,reset,reset,0
++59,1, ,reset,reset,reset,0
++60,1, ,reset,reset,reset,0
++61,1, ,reset,reset,reset,0
++62,1, ,reset,reset,reset,0
++63,1, ,reset,reset,reset,0
++64,1, ,reset,reset,reset,0
++65,1, ,reset,reset,reset,0
+ 66,1, ,reset,reset,reset,0
+ 67,1, ,reset,reset,reset,0
+ 68,1, ,reset,reset,reset,0
+@@ -263,16 +263,16 @@
+ 130,1,0,rgb:6a7a72,reset,reset,0
+ 131,1, ,reset,reset,reset,0
+ 0,2, ,reset,reset,reset,0
+-1,2,▄,rgb:c7e8c9,reset,reset,0
+-2,2,▌,rgb:c7e8c9,reset,reset,0
+-3,2,▄,rgb:c7e8c9,reset,reset,0
+-4,2,▌,rgb:c7e8c9,reset,reset,0
+-5,2,▌,rgb:c7e8c9,reset,reset,0
+-6,2,▌,rgb:c7e8c9,reset,reset,0
+-7,2,▙,rgb:7cb992,reset,reset,0
+-8,2,▌,rgb:7cb992,reset,reset,0
+-9,2,▙,rgb:7cb992,reset,reset,0
+-10,2,▘,rgb:7cb992,reset,reset,0
++1,2, ,reset,reset,reset,0
++2,2, ,reset,reset,reset,0
++3,2, ,reset,reset,reset,0
++4,2, ,reset,reset,reset,0
++5,2, ,reset,reset,reset,0
++6,2, ,reset,reset,reset,0
++7,2, ,reset,reset,reset,0
++8,2, ,reset,reset,reset,0
++9,2, ,reset,reset,reset,0
++10,2, ,reset,reset,reset,0
+ 11,2, ,reset,reset,reset,0
+ 12,2, ,reset,reset,reset,0
+ 13,2, ,reset,reset,reset,0
+@@ -527,82 +527,82 @@
+ 130,3,─,rgb:3d4a44,reset,reset,0
+ 131,3,─,rgb:3d4a44,reset,reset,0
+ 0,4, ,reset,reset,reset,0
+-1,4,[,rgb:3d4a44,reset,reset,0
++1,4, ,rgb:06080a,rgb:c7e8c9,reset,0
+ 2,4,1,rgb:06080a,rgb:c7e8c9,reset,0
+-3,4,],rgb:3d4a44,reset,reset,0
+-4,4, ,rgb:6a7a72,reset,reset,0
+-5,4,h,rgb:6a7a72,reset,reset,0
+-6,4,o,rgb:6a7a72,reset,reset,0
+-7,4,s,rgb:6a7a72,reset,reset,0
+-8,4,t,rgb:6a7a72,reset,reset,0
+-9,4,s,rgb:6a7a72,reset,reset,0
+-10,4, ,rgb:3d4a44,reset,reset,0
+-11,4, ,rgb:3d4a44,reset,reset,0
+-12,4, ,rgb:3d4a44,reset,reset,0
+-13,4, ,rgb:3d4a44,reset,reset,0
+-14,4,2,rgb:6a7a72,reset,reset,0
+-15,4, ,rgb:3d4a44,reset,reset,0
+-16,4, ,rgb:3d4a44,reset,reset,0
+-17,4,s,rgb:3d4a44,reset,reset,0
+-18,4,f,rgb:3d4a44,reset,reset,0
+-19,4,t,rgb:3d4a44,reset,reset,0
+-20,4,p,rgb:3d4a44,reset,reset,0
+-21,4, ,rgb:3d4a44,reset,reset,0
+-22,4, ,rgb:3d4a44,reset,reset,0
+-23,4, ,rgb:3d4a44,reset,reset,0
+-24,4, ,rgb:3d4a44,reset,reset,0
+-25,4,3,rgb:6a7a72,reset,reset,0
+-26,4, ,rgb:3d4a44,reset,reset,0
+-27,4, ,rgb:3d4a44,reset,reset,0
+-28,4,t,rgb:3d4a44,reset,reset,0
+-29,4,u,rgb:3d4a44,reset,reset,0
+-30,4,n,rgb:3d4a44,reset,reset,0
+-31,4,n,rgb:3d4a44,reset,reset,0
+-32,4,e,rgb:3d4a44,reset,reset,0
+-33,4,l,rgb:3d4a44,reset,reset,0
+-34,4,s,rgb:3d4a44,reset,reset,0
+-35,4, ,rgb:3d4a44,reset,reset,0
+-36,4, ,rgb:3d4a44,reset,reset,0
+-37,4, ,rgb:3d4a44,reset,reset,0
+-38,4, ,rgb:3d4a44,reset,reset,0
+-39,4,4,rgb:6a7a72,reset,reset,0
+-40,4, ,rgb:3d4a44,reset,reset,0
+-41,4, ,rgb:3d4a44,reset,reset,0
+-42,4,i,rgb:3d4a44,reset,reset,0
+-43,4,d,rgb:3d4a44,reset,reset,0
+-44,4,e,rgb:3d4a44,reset,reset,0
+-45,4,n,rgb:3d4a44,reset,reset,0
+-46,4,t,rgb:3d4a44,reset,reset,0
+-47,4,i,rgb:3d4a44,reset,reset,0
+-48,4,t,rgb:3d4a44,reset,reset,0
+-49,4,i,rgb:3d4a44,reset,reset,0
+-50,4,e,rgb:3d4a44,reset,reset,0
+-51,4,s,rgb:3d4a44,reset,reset,0
+-52,4, ,rgb:3d4a44,reset,reset,0
+-53,4, ,rgb:3d4a44,reset,reset,0
+-54,4, ,rgb:3d4a44,reset,reset,0
+-55,4, ,rgb:3d4a44,reset,reset,0
+-56,4,5,rgb:6a7a72,reset,reset,0
+-57,4, ,rgb:3d4a44,reset,reset,0
+-58,4, ,rgb:3d4a44,reset,reset,0
+-59,4,a,rgb:3d4a44,reset,reset,0
+-60,4,u,rgb:3d4a44,reset,reset,0
+-61,4,d,rgb:3d4a44,reset,reset,0
+-62,4,i,rgb:3d4a44,reset,reset,0
+-63,4,t,rgb:3d4a44,reset,reset,0
+-64,4, ,rgb:3d4a44,reset,reset,0
+-65,4, ,rgb:3d4a44,reset,reset,0
+-66,4, ,rgb:3d4a44,reset,reset,0
+-67,4, ,rgb:3d4a44,reset,reset,0
+-68,4,6,rgb:6a7a72,reset,reset,0
+-69,4, ,rgb:3d4a44,reset,reset,0
+-70,4, ,rgb:3d4a44,reset,reset,0
+-71,4,m,rgb:3d4a44,reset,reset,0
+-72,4,a,rgb:3d4a44,reset,reset,0
+-73,4,p,rgb:3d4a44,reset,reset,0
+-74,4, ,rgb:3d4a44,reset,reset,0
+-75,4, ,rgb:3d4a44,reset,reset,0
+-76,4, ,rgb:3d4a44,reset,reset,0
++3,4, ,rgb:06080a,rgb:c7e8c9,reset,0
++4,4,H,rgb:06080a,rgb:c7e8c9,reset,0
++5,4,o,rgb:06080a,rgb:c7e8c9,reset,0
++6,4,s,rgb:06080a,rgb:c7e8c9,reset,0
++7,4,t,rgb:06080a,rgb:c7e8c9,reset,0
++8,4,s,rgb:06080a,rgb:c7e8c9,reset,0
++9,4, ,rgb:06080a,rgb:c7e8c9,reset,0
++10,4, ,reset,reset,reset,0
++11,4, ,rgb:6a7a72,reset,reset,0
++12,4,2,rgb:6a7a72,reset,reset,0
++13,4, ,rgb:6a7a72,reset,reset,0
++14,4,S,rgb:6a7a72,reset,reset,0
++15,4,F,rgb:6a7a72,reset,reset,0
++16,4,T,rgb:6a7a72,reset,reset,0
++17,4,P,rgb:6a7a72,reset,reset,0
++18,4, ,rgb:6a7a72,reset,reset,0
++19,4, ,reset,reset,reset,0
++20,4, ,rgb:6a7a72,reset,reset,0
++21,4,3,rgb:6a7a72,reset,reset,0
++22,4, ,rgb:6a7a72,reset,reset,0
++23,4,T,rgb:6a7a72,reset,reset,0
++24,4,u,rgb:6a7a72,reset,reset,0
++25,4,n,rgb:6a7a72,reset,reset,0
++26,4,n,rgb:6a7a72,reset,reset,0
++27,4,e,rgb:6a7a72,reset,reset,0
++28,4,l,rgb:6a7a72,reset,reset,0
++29,4,s,rgb:6a7a72,reset,reset,0
++30,4, ,rgb:6a7a72,reset,reset,0
++31,4, ,reset,reset,reset,0
++32,4, ,rgb:6a7a72,reset,reset,0
++33,4,4,rgb:6a7a72,reset,reset,0
++34,4, ,rgb:6a7a72,reset,reset,0
++35,4,I,rgb:6a7a72,reset,reset,0
++36,4,d,rgb:6a7a72,reset,reset,0
++37,4,e,rgb:6a7a72,reset,reset,0
++38,4,n,rgb:6a7a72,reset,reset,0
++39,4,t,rgb:6a7a72,reset,reset,0
++40,4,i,rgb:6a7a72,reset,reset,0
++41,4,t,rgb:6a7a72,reset,reset,0
++42,4,i,rgb:6a7a72,reset,reset,0
++43,4,e,rgb:6a7a72,reset,reset,0
++44,4,s,rgb:6a7a72,reset,reset,0
++45,4, ,rgb:6a7a72,reset,reset,0
++46,4, ,reset,reset,reset,0
++47,4, ,rgb:6a7a72,reset,reset,0
++48,4,5,rgb:6a7a72,reset,reset,0
++49,4, ,rgb:6a7a72,reset,reset,0
++50,4,A,rgb:6a7a72,reset,reset,0
++51,4,u,rgb:6a7a72,reset,reset,0
++52,4,d,rgb:6a7a72,reset,reset,0
++53,4,i,rgb:6a7a72,reset,reset,0
++54,4,t,rgb:6a7a72,reset,reset,0
++55,4, ,rgb:6a7a72,reset,reset,0
++56,4, ,reset,reset,reset,0
++57,4, ,rgb:6a7a72,reset,reset,0
++58,4,6,rgb:6a7a72,reset,reset,0
++59,4, ,rgb:6a7a72,reset,reset,0
++60,4,M,rgb:6a7a72,reset,reset,0
++61,4,a,rgb:6a7a72,reset,reset,0
++62,4,p,rgb:6a7a72,reset,reset,0
++63,4, ,rgb:6a7a72,reset,reset,0
++64,4, ,reset,reset,reset,0
++65,4, ,reset,reset,reset,0
++66,4, ,reset,reset,reset,0
++67,4, ,reset,reset,reset,0
++68,4, ,reset,reset,reset,0
++69,4, ,reset,reset,reset,0
++70,4, ,reset,reset,reset,0
++71,4, ,reset,reset,reset,0
++72,4, ,reset,reset,reset,0
++73,4, ,reset,reset,reset,0
++74,4, ,reset,reset,reset,0
++75,4, ,reset,reset,reset,0
++76,4, ,reset,reset,reset,0
+ 77,4, ,reset,reset,reset,0
+ 78,4, ,reset,reset,reset,0
+ 79,4, ,reset,reset,reset,0
+@@ -792,21 +792,21 @@
+ 131,5,─,rgb:3d4a44,reset,reset,0
+ 0,6, ,reset,reset,reset,0
+ 1,6, ,reset,reset,reset,0
+-2,6,┌,rgb:6fb3b8,reset,reset,0
++2,6,╭,rgb:6fb3b8,reset,reset,0
+ 3,6,─,rgb:6fb3b8,reset,reset,0
+-4,6,─,rgb:6fb3b8,reset,reset,0
+-5,6, ,rgb:6fb3b8,reset,reset,0
+-6,6,h,rgb:c7e8c9,reset,reset,0
+-7,6,o,rgb:c7e8c9,reset,reset,0
+-8,6,s,rgb:c7e8c9,reset,reset,0
+-9,6,t,rgb:c7e8c9,reset,reset,0
+-10,6,s,rgb:c7e8c9,reset,reset,0
+-11,6, ,rgb:6fb3b8,reset,reset,0
++4,6, ,rgb:c7e8c9,reset,reset,0
++5,6,h,rgb:c7e8c9,reset,reset,0
++6,6,o,rgb:c7e8c9,reset,reset,0
++7,6,s,rgb:c7e8c9,reset,reset,0
++8,6,t,rgb:c7e8c9,reset,reset,0
++9,6,s,rgb:c7e8c9,reset,reset,0
++10,6, ,rgb:c7e8c9,reset,reset,0
++11,6,─,rgb:6fb3b8,reset,reset,0
+ 12,6,─,rgb:6fb3b8,reset,reset,0
+ 13,6,─,rgb:6fb3b8,reset,reset,0
+-14,6, ,rgb:6fb3b8,reset,reset,0
+-15,6,1,rgb:3d4a44,reset,reset,0
+-16,6, ,rgb:6fb3b8,reset,reset,0
++14,6,─,rgb:6fb3b8,reset,reset,0
++15,6,─,rgb:6fb3b8,reset,reset,0
++16,6,─,rgb:6fb3b8,reset,reset,0
+ 17,6,─,rgb:6fb3b8,reset,reset,0
+ 18,6,─,rgb:6fb3b8,reset,reset,0
+ 19,6,─,rgb:6fb3b8,reset,reset,0
+@@ -829,32 +829,32 @@
+ 36,6,─,rgb:6fb3b8,reset,reset,0
+ 37,6,─,rgb:6fb3b8,reset,reset,0
+ 38,6,─,rgb:6fb3b8,reset,reset,0
+-39,6,─,rgb:6fb3b8,reset,reset,0
+-40,6,─,rgb:6fb3b8,reset,reset,0
+-41,6,─,rgb:6fb3b8,reset,reset,0
++39,6, ,rgb:3d4a44,reset,reset,0
++40,6,1,rgb:3d4a44,reset,reset,0
++41,6, ,rgb:3d4a44,reset,reset,0
+ 42,6,─,rgb:6fb3b8,reset,reset,0
+-43,6,┐,rgb:6fb3b8,reset,reset,0
++43,6,╮,rgb:6fb3b8,reset,reset,0
+ 44,6, ,reset,reset,reset,0
+-45,6,┌,rgb:1f2a24,reset,reset,0
++45,6,╭,rgb:1f2a24,reset,reset,0
+ 46,6,─,rgb:1f2a24,reset,reset,0
+-47,6,─,rgb:1f2a24,reset,reset,0
+-48,6, ,rgb:1f2a24,reset,reset,0
+-49,6,h,rgb:c7e8c9,reset,reset,0
+-50,6,o,rgb:c7e8c9,reset,reset,0
+-51,6,s,rgb:c7e8c9,reset,reset,0
+-52,6,t,rgb:c7e8c9,reset,reset,0
+-53,6, ,rgb:c7e8c9,reset,reset,0
+-54,6,·,rgb:c7e8c9,reset,reset,0
+-55,6, ,rgb:c7e8c9,reset,reset,0
+-56,6,w,rgb:c7e8c9,reset,reset,0
+-57,6,e,rgb:c7e8c9,reset,reset,0
+-58,6,b,rgb:c7e8c9,reset,reset,0
+-59,6,-,rgb:c7e8c9,reset,reset,0
+-60,6,p,rgb:c7e8c9,reset,reset,0
+-61,6,r,rgb:c7e8c9,reset,reset,0
+-62,6,o,rgb:c7e8c9,reset,reset,0
+-63,6,d,rgb:c7e8c9,reset,reset,0
+-64,6, ,rgb:1f2a24,reset,reset,0
++47,6, ,rgb:c7e8c9,reset,reset,0
++48,6,h,rgb:c7e8c9,reset,reset,0
++49,6,o,rgb:c7e8c9,reset,reset,0
++50,6,s,rgb:c7e8c9,reset,reset,0
++51,6,t,rgb:c7e8c9,reset,reset,0
++52,6, ,rgb:c7e8c9,reset,reset,0
++53,6,·,rgb:c7e8c9,reset,reset,0
++54,6, ,rgb:c7e8c9,reset,reset,0
++55,6,w,rgb:c7e8c9,reset,reset,0
++56,6,e,rgb:c7e8c9,reset,reset,0
++57,6,b,rgb:c7e8c9,reset,reset,0
++58,6,-,rgb:c7e8c9,reset,reset,0
++59,6,p,rgb:c7e8c9,reset,reset,0
++60,6,r,rgb:c7e8c9,reset,reset,0
++61,6,o,rgb:c7e8c9,reset,reset,0
++62,6,d,rgb:c7e8c9,reset,reset,0
++63,6, ,rgb:c7e8c9,reset,reset,0
++64,6,─,rgb:1f2a24,reset,reset,0
+ 65,6,─,rgb:1f2a24,reset,reset,0
+ 66,6,─,rgb:1f2a24,reset,reset,0
+ 67,6,─,rgb:1f2a24,reset,reset,0
+@@ -876,28 +876,28 @@
+ 83,6,─,rgb:1f2a24,reset,reset,0
+ 84,6,─,rgb:1f2a24,reset,reset,0
+ 85,6,─,rgb:1f2a24,reset,reset,0
+-86,6,┐,rgb:1f2a24,reset,reset,0
++86,6,╮,rgb:1f2a24,reset,reset,0
+ 87,6, ,reset,reset,reset,0
+-88,6,┌,rgb:1f2a24,reset,reset,0
++88,6,╭,rgb:1f2a24,reset,reset,0
+ 89,6,─,rgb:1f2a24,reset,reset,0
+-90,6,─,rgb:1f2a24,reset,reset,0
+-91,6, ,rgb:1f2a24,reset,reset,0
+-92,6,r,rgb:c7e8c9,reset,reset,0
+-93,6,e,rgb:c7e8c9,reset,reset,0
+-94,6,c,rgb:c7e8c9,reset,reset,0
+-95,6,e,rgb:c7e8c9,reset,reset,0
+-96,6,n,rgb:c7e8c9,reset,reset,0
+-97,6,t,rgb:c7e8c9,reset,reset,0
+-98,6, ,rgb:c7e8c9,reset,reset,0
+-99,6,s,rgb:c7e8c9,reset,reset,0
+-100,6,e,rgb:c7e8c9,reset,reset,0
++90,6, ,rgb:c7e8c9,reset,reset,0
++91,6,r,rgb:c7e8c9,reset,reset,0
++92,6,e,rgb:c7e8c9,reset,reset,0
++93,6,c,rgb:c7e8c9,reset,reset,0
++94,6,e,rgb:c7e8c9,reset,reset,0
++95,6,n,rgb:c7e8c9,reset,reset,0
++96,6,t,rgb:c7e8c9,reset,reset,0
++97,6, ,rgb:c7e8c9,reset,reset,0
++98,6,s,rgb:c7e8c9,reset,reset,0
++99,6,e,rgb:c7e8c9,reset,reset,0
++100,6,s,rgb:c7e8c9,reset,reset,0
+ 101,6,s,rgb:c7e8c9,reset,reset,0
+-102,6,s,rgb:c7e8c9,reset,reset,0
+-103,6,i,rgb:c7e8c9,reset,reset,0
+-104,6,o,rgb:c7e8c9,reset,reset,0
+-105,6,n,rgb:c7e8c9,reset,reset,0
+-106,6,s,rgb:c7e8c9,reset,reset,0
+-107,6, ,rgb:1f2a24,reset,reset,0
++102,6,i,rgb:c7e8c9,reset,reset,0
++103,6,o,rgb:c7e8c9,reset,reset,0
++104,6,n,rgb:c7e8c9,reset,reset,0
++105,6,s,rgb:c7e8c9,reset,reset,0
++106,6, ,rgb:c7e8c9,reset,reset,0
++107,6,─,rgb:1f2a24,reset,reset,0
+ 108,6,─,rgb:1f2a24,reset,reset,0
+ 109,6,─,rgb:1f2a24,reset,reset,0
+ 110,6,─,rgb:1f2a24,reset,reset,0
+@@ -919,7 +919,7 @@
+ 126,6,─,rgb:1f2a24,reset,reset,0
+ 127,6,─,rgb:1f2a24,reset,reset,0
+ 128,6,─,rgb:1f2a24,reset,reset,0
+-129,6,┐,rgb:1f2a24,reset,reset,0
++129,6,╮,rgb:1f2a24,reset,reset,0
+ 130,6, ,reset,reset,reset,0
+ 131,6, ,reset,reset,reset,0
+ 0,7, ,reset,reset,reset,0
+@@ -1802,48 +1802,48 @@
+ 85,13, ,reset,reset,reset,0
+ 86,13,│,rgb:1f2a24,reset,reset,0
+ 87,13, ,reset,reset,reset,0
+-88,13,└,rgb:1f2a24,reset,reset,0
+-89,13,─,rgb:1f2a24,reset,reset,0
+-90,13,─,rgb:1f2a24,reset,reset,0
+-91,13,─,rgb:1f2a24,reset,reset,0
+-92,13,─,rgb:1f2a24,reset,reset,0
+-93,13,─,rgb:1f2a24,reset,reset,0
+-94,13,─,rgb:1f2a24,reset,reset,0
+-95,13,─,rgb:1f2a24,reset,reset,0
+-96,13,─,rgb:1f2a24,reset,reset,0
+-97,13,─,rgb:1f2a24,reset,reset,0
+-98,13,─,rgb:1f2a24,reset,reset,0
+-99,13,─,rgb:1f2a24,reset,reset,0
+-100,13,─,rgb:1f2a24,reset,reset,0
+-101,13,─,rgb:1f2a24,reset,reset,0
+-102,13,─,rgb:1f2a24,reset,reset,0
+-103,13,─,rgb:1f2a24,reset,reset,0
+-104,13,─,rgb:1f2a24,reset,reset,0
+-105,13,─,rgb:1f2a24,reset,reset,0
+-106,13,─,rgb:1f2a24,reset,reset,0
+-107,13,─,rgb:1f2a24,reset,reset,0
+-108,13,─,rgb:1f2a24,reset,reset,0
+-109,13,─,rgb:1f2a24,reset,reset,0
+-110,13,─,rgb:1f2a24,reset,reset,0
+-111,13,─,rgb:1f2a24,reset,reset,0
+-112,13,─,rgb:1f2a24,reset,reset,0
+-113,13,─,rgb:1f2a24,reset,reset,0
+-114,13,─,rgb:1f2a24,reset,reset,0
+-115,13,─,rgb:1f2a24,reset,reset,0
+-116,13,─,rgb:1f2a24,reset,reset,0
+-117,13,─,rgb:1f2a24,reset,reset,0
+-118,13,─,rgb:1f2a24,reset,reset,0
+-119,13,─,rgb:1f2a24,reset,reset,0
+-120,13,─,rgb:1f2a24,reset,reset,0
+-121,13,─,rgb:1f2a24,reset,reset,0
+-122,13,─,rgb:1f2a24,reset,reset,0
+-123,13,─,rgb:1f2a24,reset,reset,0
+-124,13,─,rgb:1f2a24,reset,reset,0
+-125,13,─,rgb:1f2a24,reset,reset,0
+-126,13,─,rgb:1f2a24,reset,reset,0
+-127,13,─,rgb:1f2a24,reset,reset,0
+-128,13,─,rgb:1f2a24,reset,reset,0
+-129,13,┘,rgb:1f2a24,reset,reset,0
++88,13,│,rgb:1f2a24,reset,reset,0
++89,13, ,reset,reset,reset,0
++90,13, ,reset,reset,reset,0
++91,13, ,reset,reset,reset,0
++92,13, ,reset,reset,reset,0
++93,13, ,reset,reset,reset,0
++94,13, ,reset,reset,reset,0
++95,13, ,reset,reset,reset,0
++96,13, ,reset,reset,reset,0
++97,13, ,reset,reset,reset,0
++98,13, ,reset,reset,reset,0
++99,13, ,reset,reset,reset,0
++100,13, ,reset,reset,reset,0
++101,13, ,reset,reset,reset,0
++102,13, ,reset,reset,reset,0
++103,13, ,reset,reset,reset,0
++104,13, ,reset,reset,reset,0
++105,13, ,reset,reset,reset,0
++106,13, ,reset,reset,reset,0
++107,13, ,reset,reset,reset,0
++108,13, ,reset,reset,reset,0
++109,13, ,reset,reset,reset,0
++110,13, ,reset,reset,reset,0
++111,13, ,reset,reset,reset,0
++112,13, ,reset,reset,reset,0
++113,13, ,reset,reset,reset,0
++114,13, ,reset,reset,reset,0
++115,13, ,reset,reset,reset,0
++116,13, ,reset,reset,reset,0
++117,13, ,reset,reset,reset,0
++118,13, ,reset,reset,reset,0
++119,13, ,reset,reset,reset,0
++120,13, ,reset,reset,reset,0
++121,13, ,reset,reset,reset,0
++122,13, ,reset,reset,reset,0
++123,13, ,reset,reset,reset,0
++124,13, ,reset,reset,reset,0
++125,13, ,reset,reset,reset,0
++126,13, ,reset,reset,reset,0
++127,13, ,reset,reset,reset,0
++128,13, ,reset,reset,reset,0
++129,13,│,rgb:1f2a24,reset,reset,0
+ 130,13, ,reset,reset,reset,0
+ 131,13, ,reset,reset,reset,0
+ 0,14, ,reset,reset,reset,0
+@@ -1891,7 +1891,7 @@
+ 42,14, ,reset,reset,reset,0
+ 43,14,│,rgb:6fb3b8,reset,reset,0
+ 44,14, ,reset,reset,reset,0
+-45,14,└,rgb:1f2a24,reset,reset,0
++45,14,╰,rgb:1f2a24,reset,reset,0
+ 46,14,─,rgb:1f2a24,reset,reset,0
+ 47,14,─,rgb:1f2a24,reset,reset,0
+ 48,14,─,rgb:1f2a24,reset,reset,0
+@@ -1932,50 +1932,50 @@
+ 83,14,─,rgb:1f2a24,reset,reset,0
+ 84,14,─,rgb:1f2a24,reset,reset,0
+ 85,14,─,rgb:1f2a24,reset,reset,0
+-86,14,┘,rgb:1f2a24,reset,reset,0
++86,14,╯,rgb:1f2a24,reset,reset,0
+ 87,14, ,reset,reset,reset,0
+-88,14, ,reset,reset,reset,0
+-89,14, ,reset,reset,reset,0
+-90,14, ,reset,reset,reset,0
+-91,14, ,reset,reset,reset,0
+-92,14, ,reset,reset,reset,0
+-93,14, ,reset,reset,reset,0
+-94,14, ,reset,reset,reset,0
+-95,14, ,reset,reset,reset,0
+-96,14, ,reset,reset,reset,0
+-97,14, ,reset,reset,reset,0
+-98,14, ,reset,reset,reset,0
+-99,14, ,reset,reset,reset,0
+-100,14, ,reset,reset,reset,0
+-101,14, ,reset,reset,reset,0
+-102,14, ,reset,reset,reset,0
+-103,14, ,reset,reset,reset,0
+-104,14, ,reset,reset,reset,0
+-105,14, ,reset,reset,reset,0
+-106,14, ,reset,reset,reset,0
+-107,14, ,reset,reset,reset,0
+-108,14, ,reset,reset,reset,0
+-109,14, ,reset,reset,reset,0
+-110,14, ,reset,reset,reset,0
+-111,14, ,reset,reset,reset,0
+-112,14, ,reset,reset,reset,0
+-113,14, ,reset,reset,reset,0
+-114,14, ,reset,reset,reset,0
+-115,14, ,reset,reset,reset,0
+-116,14, ,reset,reset,reset,0
+-117,14, ,reset,reset,reset,0
+-118,14, ,reset,reset,reset,0
+-119,14, ,reset,reset,reset,0
+-120,14, ,reset,reset,reset,0
+-121,14, ,reset,reset,reset,0
+-122,14, ,reset,reset,reset,0
+-123,14, ,reset,reset,reset,0
+-124,14, ,reset,reset,reset,0
+-125,14, ,reset,reset,reset,0
+-126,14, ,reset,reset,reset,0
+-127,14, ,reset,reset,reset,0
+-128,14, ,reset,reset,reset,0
+-129,14, ,reset,reset,reset,0
++88,14,╰,rgb:1f2a24,reset,reset,0
++89,14,─,rgb:1f2a24,reset,reset,0
++90,14,─,rgb:1f2a24,reset,reset,0
++91,14,─,rgb:1f2a24,reset,reset,0
++92,14,─,rgb:1f2a24,reset,reset,0
++93,14,─,rgb:1f2a24,reset,reset,0
++94,14,─,rgb:1f2a24,reset,reset,0
++95,14,─,rgb:1f2a24,reset,reset,0
++96,14,─,rgb:1f2a24,reset,reset,0
++97,14,─,rgb:1f2a24,reset,reset,0
++98,14,─,rgb:1f2a24,reset,reset,0
++99,14,─,rgb:1f2a24,reset,reset,0
++100,14,─,rgb:1f2a24,reset,reset,0
++101,14,─,rgb:1f2a24,reset,reset,0
++102,14,─,rgb:1f2a24,reset,reset,0
++103,14,─,rgb:1f2a24,reset,reset,0
++104,14,─,rgb:1f2a24,reset,reset,0
++105,14,─,rgb:1f2a24,reset,reset,0
++106,14,─,rgb:1f2a24,reset,reset,0
++107,14,─,rgb:1f2a24,reset,reset,0
++108,14,─,rgb:1f2a24,reset,reset,0
++109,14,─,rgb:1f2a24,reset,reset,0
++110,14,─,rgb:1f2a24,reset,reset,0
++111,14,─,rgb:1f2a24,reset,reset,0
++112,14,─,rgb:1f2a24,reset,reset,0
++113,14,─,rgb:1f2a24,reset,reset,0
++114,14,─,rgb:1f2a24,reset,reset,0
++115,14,─,rgb:1f2a24,reset,reset,0
++116,14,─,rgb:1f2a24,reset,reset,0
++117,14,─,rgb:1f2a24,reset,reset,0
++118,14,─,rgb:1f2a24,reset,reset,0
++119,14,─,rgb:1f2a24,reset,reset,0
++120,14,─,rgb:1f2a24,reset,reset,0
++121,14,─,rgb:1f2a24,reset,reset,0
++122,14,─,rgb:1f2a24,reset,reset,0
++123,14,─,rgb:1f2a24,reset,reset,0
++124,14,─,rgb:1f2a24,reset,reset,0
++125,14,─,rgb:1f2a24,reset,reset,0
++126,14,─,rgb:1f2a24,reset,reset,0
++127,14,─,rgb:1f2a24,reset,reset,0
++128,14,─,rgb:1f2a24,reset,reset,0
++129,14,╯,rgb:1f2a24,reset,reset,0
+ 130,14, ,reset,reset,reset,0
+ 131,14, ,reset,reset,reset,0
+ 0,15, ,reset,reset,reset,0
+@@ -2066,48 +2066,48 @@
+ 85,15, ,reset,reset,reset,0
+ 86,15, ,reset,reset,reset,0
+ 87,15, ,reset,reset,reset,0
+-88,15,┌,rgb:1f2a24,reset,reset,0
+-89,15,─,rgb:1f2a24,reset,reset,0
+-90,15,─,rgb:1f2a24,reset,reset,0
+-91,15, ,rgb:1f2a24,reset,reset,0
+-92,15,a,rgb:c7e8c9,reset,reset,0
+-93,15,u,rgb:c7e8c9,reset,reset,0
+-94,15,t,rgb:c7e8c9,reset,reset,0
+-95,15,h,rgb:c7e8c9,reset,reset,0
+-96,15, ,rgb:c7e8c9,reset,reset,0
+-97,15,e,rgb:c7e8c9,reset,reset,0
+-98,15,v,rgb:c7e8c9,reset,reset,0
+-99,15,e,rgb:c7e8c9,reset,reset,0
+-100,15,n,rgb:c7e8c9,reset,reset,0
+-101,15,t,rgb:c7e8c9,reset,reset,0
+-102,15,s,rgb:c7e8c9,reset,reset,0
+-103,15, ,rgb:1f2a24,reset,reset,0
+-104,15,─,rgb:1f2a24,reset,reset,0
+-105,15,─,rgb:1f2a24,reset,reset,0
+-106,15,─,rgb:1f2a24,reset,reset,0
+-107,15,─,rgb:1f2a24,reset,reset,0
+-108,15,─,rgb:1f2a24,reset,reset,0
+-109,15,─,rgb:1f2a24,reset,reset,0
+-110,15,─,rgb:1f2a24,reset,reset,0
+-111,15,─,rgb:1f2a24,reset,reset,0
+-112,15,─,rgb:1f2a24,reset,reset,0
+-113,15,─,rgb:1f2a24,reset,reset,0
+-114,15,─,rgb:1f2a24,reset,reset,0
+-115,15,─,rgb:1f2a24,reset,reset,0
+-116,15,─,rgb:1f2a24,reset,reset,0
+-117,15,─,rgb:1f2a24,reset,reset,0
+-118,15,─,rgb:1f2a24,reset,reset,0
+-119,15,─,rgb:1f2a24,reset,reset,0
+-120,15,─,rgb:1f2a24,reset,reset,0
+-121,15,─,rgb:1f2a24,reset,reset,0
+-122,15,─,rgb:1f2a24,reset,reset,0
+-123,15,─,rgb:1f2a24,reset,reset,0
+-124,15,─,rgb:1f2a24,reset,reset,0
+-125,15,─,rgb:1f2a24,reset,reset,0
+-126,15,─,rgb:1f2a24,reset,reset,0
+-127,15,─,rgb:1f2a24,reset,reset,0
+-128,15,─,rgb:1f2a24,reset,reset,0
+-129,15,┐,rgb:1f2a24,reset,reset,0
++88,15, ,reset,reset,reset,0
++89,15, ,reset,reset,reset,0
++90,15, ,reset,reset,reset,0
++91,15, ,reset,reset,reset,0
++92,15, ,reset,reset,reset,0
++93,15, ,reset,reset,reset,0
++94,15, ,reset,reset,reset,0
++95,15, ,reset,reset,reset,0
++96,15, ,reset,reset,reset,0
++97,15, ,reset,reset,reset,0
++98,15, ,reset,reset,reset,0
++99,15, ,reset,reset,reset,0
++100,15, ,reset,reset,reset,0
++101,15, ,reset,reset,reset,0
++102,15, ,reset,reset,reset,0
++103,15, ,reset,reset,reset,0
++104,15, ,reset,reset,reset,0
++105,15, ,reset,reset,reset,0
++106,15, ,reset,reset,reset,0
++107,15, ,reset,reset,reset,0
++108,15, ,reset,reset,reset,0
++109,15, ,reset,reset,reset,0
++110,15, ,reset,reset,reset,0
++111,15, ,reset,reset,reset,0
++112,15, ,reset,reset,reset,0
++113,15, ,reset,reset,reset,0
++114,15, ,reset,reset,reset,0
++115,15, ,reset,reset,reset,0
++116,15, ,reset,reset,reset,0
++117,15, ,reset,reset,reset,0
++118,15, ,reset,reset,reset,0
++119,15, ,reset,reset,reset,0
++120,15, ,reset,reset,reset,0
++121,15, ,reset,reset,reset,0
++122,15, ,reset,reset,reset,0
++123,15, ,reset,reset,reset,0
++124,15, ,reset,reset,reset,0
++125,15, ,reset,reset,reset,0
++126,15, ,reset,reset,reset,0
++127,15, ,reset,reset,reset,0
++128,15, ,reset,reset,reset,0
++129,15, ,reset,reset,reset,0
+ 130,15, ,reset,reset,reset,0
+ 131,15, ,reset,reset,reset,0
+ 0,16, ,reset,reset,reset,0
+@@ -2155,16 +2155,16 @@
+ 42,16, ,reset,reset,reset,0
+ 43,16,│,rgb:6fb3b8,reset,reset,0
+ 44,16, ,reset,reset,reset,0
+-45,16,┌,rgb:1f2a24,reset,reset,0
++45,16,╭,rgb:1f2a24,reset,reset,0
+ 46,16,─,rgb:1f2a24,reset,reset,0
+-47,16,─,rgb:1f2a24,reset,reset,0
+-48,16, ,rgb:1f2a24,reset,reset,0
+-49,16,a,rgb:c7e8c9,reset,reset,0
+-50,16,g,rgb:c7e8c9,reset,reset,0
+-51,16,e,rgb:c7e8c9,reset,reset,0
+-52,16,n,rgb:c7e8c9,reset,reset,0
+-53,16,t,rgb:c7e8c9,reset,reset,0
+-54,16, ,rgb:1f2a24,reset,reset,0
++47,16, ,rgb:c7e8c9,reset,reset,0
++48,16,a,rgb:c7e8c9,reset,reset,0
++49,16,g,rgb:c7e8c9,reset,reset,0
++50,16,e,rgb:c7e8c9,reset,reset,0
++51,16,n,rgb:c7e8c9,reset,reset,0
++52,16,t,rgb:c7e8c9,reset,reset,0
++53,16, ,rgb:c7e8c9,reset,reset,0
++54,16,─,rgb:1f2a24,reset,reset,0
+ 55,16,─,rgb:1f2a24,reset,reset,0
+ 56,16,─,rgb:1f2a24,reset,reset,0
+ 57,16,─,rgb:1f2a24,reset,reset,0
+@@ -2196,50 +2196,50 @@
+ 83,16,─,rgb:1f2a24,reset,reset,0
+ 84,16,─,rgb:1f2a24,reset,reset,0
+ 85,16,─,rgb:1f2a24,reset,reset,0
+-86,16,┐,rgb:1f2a24,reset,reset,0
++86,16,╮,rgb:1f2a24,reset,reset,0
+ 87,16, ,reset,reset,reset,0
+-88,16,│,rgb:1f2a24,reset,reset,0
+-89,16, ,reset,reset,reset,0
+-90,16,n,rgb:3d4a44,reset,reset,0
+-91,16,o,rgb:3d4a44,reset,reset,0
+-92,16, ,rgb:3d4a44,reset,reset,0
+-93,16,a,rgb:3d4a44,reset,reset,0
+-94,16,u,rgb:3d4a44,reset,reset,0
+-95,16,d,rgb:3d4a44,reset,reset,0
+-96,16,i,rgb:3d4a44,reset,reset,0
+-97,16,t,rgb:3d4a44,reset,reset,0
+-98,16, ,rgb:3d4a44,reset,reset,0
+-99,16,d,rgb:3d4a44,reset,reset,0
+-100,16,a,rgb:3d4a44,reset,reset,0
+-101,16,t,rgb:3d4a44,reset,reset,0
+-102,16,a,rgb:3d4a44,reset,reset,0
+-103,16, ,reset,reset,reset,0
+-104,16, ,reset,reset,reset,0
+-105,16, ,reset,reset,reset,0
+-106,16, ,reset,reset,reset,0
+-107,16, ,reset,reset,reset,0
+-108,16, ,reset,reset,reset,0
+-109,16, ,reset,reset,reset,0
+-110,16, ,reset,reset,reset,0
+-111,16, ,reset,reset,reset,0
+-112,16, ,reset,reset,reset,0
+-113,16, ,reset,reset,reset,0
+-114,16, ,reset,reset,reset,0
+-115,16, ,reset,reset,reset,0
+-116,16, ,reset,reset,reset,0
+-117,16, ,reset,reset,reset,0
+-118,16, ,reset,reset,reset,0
+-119,16, ,reset,reset,reset,0
+-120,16, ,reset,reset,reset,0
+-121,16, ,reset,reset,reset,0
+-122,16, ,reset,reset,reset,0
+-123,16, ,reset,reset,reset,0
+-124,16, ,reset,reset,reset,0
+-125,16, ,reset,reset,reset,0
+-126,16, ,reset,reset,reset,0
+-127,16, ,reset,reset,reset,0
+-128,16, ,reset,reset,reset,0
+-129,16,│,rgb:1f2a24,reset,reset,0
++88,16,╭,rgb:1f2a24,reset,reset,0
++89,16,─,rgb:1f2a24,reset,reset,0
++90,16, ,rgb:c7e8c9,reset,reset,0
++91,16,a,rgb:c7e8c9,reset,reset,0
++92,16,u,rgb:c7e8c9,reset,reset,0
++93,16,t,rgb:c7e8c9,reset,reset,0
++94,16,h,rgb:c7e8c9,reset,reset,0
++95,16, ,rgb:c7e8c9,reset,reset,0
++96,16,e,rgb:c7e8c9,reset,reset,0
++97,16,v,rgb:c7e8c9,reset,reset,0
++98,16,e,rgb:c7e8c9,reset,reset,0
++99,16,n,rgb:c7e8c9,reset,reset,0
++100,16,t,rgb:c7e8c9,reset,reset,0
++101,16,s,rgb:c7e8c9,reset,reset,0
++102,16, ,rgb:c7e8c9,reset,reset,0
++103,16,─,rgb:1f2a24,reset,reset,0
++104,16,─,rgb:1f2a24,reset,reset,0
++105,16,─,rgb:1f2a24,reset,reset,0
++106,16,─,rgb:1f2a24,reset,reset,0
++107,16,─,rgb:1f2a24,reset,reset,0
++108,16,─,rgb:1f2a24,reset,reset,0
++109,16,─,rgb:1f2a24,reset,reset,0
++110,16,─,rgb:1f2a24,reset,reset,0
++111,16,─,rgb:1f2a24,reset,reset,0
++112,16,─,rgb:1f2a24,reset,reset,0
++113,16,─,rgb:1f2a24,reset,reset,0
++114,16,─,rgb:1f2a24,reset,reset,0
++115,16,─,rgb:1f2a24,reset,reset,0
++116,16,─,rgb:1f2a24,reset,reset,0
++117,16,─,rgb:1f2a24,reset,reset,0
++118,16,─,rgb:1f2a24,reset,reset,0
++119,16,─,rgb:1f2a24,reset,reset,0
++120,16,─,rgb:1f2a24,reset,reset,0
++121,16,─,rgb:1f2a24,reset,reset,0
++122,16,─,rgb:1f2a24,reset,reset,0
++123,16,─,rgb:1f2a24,reset,reset,0
++124,16,─,rgb:1f2a24,reset,reset,0
++125,16,─,rgb:1f2a24,reset,reset,0
++126,16,─,rgb:1f2a24,reset,reset,0
++127,16,─,rgb:1f2a24,reset,reset,0
++128,16,─,rgb:1f2a24,reset,reset,0
++129,16,╮,rgb:1f2a24,reset,reset,0
+ 130,16, ,reset,reset,reset,0
+ 131,16, ,reset,reset,reset,0
+ 0,17, ,reset,reset,reset,0
+@@ -2332,19 +2332,19 @@
+ 87,17, ,reset,reset,reset,0
+ 88,17,│,rgb:1f2a24,reset,reset,0
+ 89,17, ,reset,reset,reset,0
+-90,17, ,reset,reset,reset,0
+-91,17, ,reset,reset,reset,0
+-92,17, ,reset,reset,reset,0
+-93,17, ,reset,reset,reset,0
+-94,17, ,reset,reset,reset,0
+-95,17, ,reset,reset,reset,0
+-96,17, ,reset,reset,reset,0
+-97,17, ,reset,reset,reset,0
+-98,17, ,reset,reset,reset,0
+-99,17, ,reset,reset,reset,0
+-100,17, ,reset,reset,reset,0
+-101,17, ,reset,reset,reset,0
+-102,17, ,reset,reset,reset,0
++90,17,n,rgb:3d4a44,reset,reset,0
++91,17,o,rgb:3d4a44,reset,reset,0
++92,17, ,rgb:3d4a44,reset,reset,0
++93,17,a,rgb:3d4a44,reset,reset,0
++94,17,u,rgb:3d4a44,reset,reset,0
++95,17,d,rgb:3d4a44,reset,reset,0
++96,17,i,rgb:3d4a44,reset,reset,0
++97,17,t,rgb:3d4a44,reset,reset,0
++98,17, ,rgb:3d4a44,reset,reset,0
++99,17,d,rgb:3d4a44,reset,reset,0
++100,17,a,rgb:3d4a44,reset,reset,0
++101,17,t,rgb:3d4a44,reset,reset,0
++102,17,a,rgb:3d4a44,reset,reset,0
+ 103,17, ,reset,reset,reset,0
+ 104,17, ,reset,reset,reset,0
+ 105,17, ,reset,reset,reset,0
+@@ -2726,48 +2726,48 @@
+ 85,20, ,reset,reset,reset,0
+ 86,20,│,rgb:1f2a24,reset,reset,0
+ 87,20, ,reset,reset,reset,0
+-88,20,└,rgb:1f2a24,reset,reset,0
+-89,20,─,rgb:1f2a24,reset,reset,0
+-90,20,─,rgb:1f2a24,reset,reset,0
+-91,20,─,rgb:1f2a24,reset,reset,0
+-92,20,─,rgb:1f2a24,reset,reset,0
+-93,20,─,rgb:1f2a24,reset,reset,0
+-94,20,─,rgb:1f2a24,reset,reset,0
+-95,20,─,rgb:1f2a24,reset,reset,0
+-96,20,─,rgb:1f2a24,reset,reset,0
+-97,20,─,rgb:1f2a24,reset,reset,0
+-98,20,─,rgb:1f2a24,reset,reset,0
+-99,20,─,rgb:1f2a24,reset,reset,0
+-100,20,─,rgb:1f2a24,reset,reset,0
+-101,20,─,rgb:1f2a24,reset,reset,0
+-102,20,─,rgb:1f2a24,reset,reset,0
+-103,20,─,rgb:1f2a24,reset,reset,0
+-104,20,─,rgb:1f2a24,reset,reset,0
+-105,20,─,rgb:1f2a24,reset,reset,0
+-106,20,─,rgb:1f2a24,reset,reset,0
+-107,20,─,rgb:1f2a24,reset,reset,0
+-108,20,─,rgb:1f2a24,reset,reset,0
+-109,20,─,rgb:1f2a24,reset,reset,0
+-110,20,─,rgb:1f2a24,reset,reset,0
+-111,20,─,rgb:1f2a24,reset,reset,0
+-112,20,─,rgb:1f2a24,reset,reset,0
+-113,20,─,rgb:1f2a24,reset,reset,0
+-114,20,─,rgb:1f2a24,reset,reset,0
+-115,20,─,rgb:1f2a24,reset,reset,0
+-116,20,─,rgb:1f2a24,reset,reset,0
+-117,20,─,rgb:1f2a24,reset,reset,0
+-118,20,─,rgb:1f2a24,reset,reset,0
+-119,20,─,rgb:1f2a24,reset,reset,0
+-120,20,─,rgb:1f2a24,reset,reset,0
+-121,20,─,rgb:1f2a24,reset,reset,0
+-122,20,─,rgb:1f2a24,reset,reset,0
+-123,20,─,rgb:1f2a24,reset,reset,0
+-124,20,─,rgb:1f2a24,reset,reset,0
+-125,20,─,rgb:1f2a24,reset,reset,0
+-126,20,─,rgb:1f2a24,reset,reset,0
+-127,20,─,rgb:1f2a24,reset,reset,0
+-128,20,─,rgb:1f2a24,reset,reset,0
+-129,20,┘,rgb:1f2a24,reset,reset,0
++88,20,│,rgb:1f2a24,reset,reset,0
++89,20, ,reset,reset,reset,0
++90,20, ,reset,reset,reset,0
++91,20, ,reset,reset,reset,0
++92,20, ,reset,reset,reset,0
++93,20, ,reset,reset,reset,0
++94,20, ,reset,reset,reset,0
++95,20, ,reset,reset,reset,0
++96,20, ,reset,reset,reset,0
++97,20, ,reset,reset,reset,0
++98,20, ,reset,reset,reset,0
++99,20, ,reset,reset,reset,0
++100,20, ,reset,reset,reset,0
++101,20, ,reset,reset,reset,0
++102,20, ,reset,reset,reset,0
++103,20, ,reset,reset,reset,0
++104,20, ,reset,reset,reset,0
++105,20, ,reset,reset,reset,0
++106,20, ,reset,reset,reset,0
++107,20, ,reset,reset,reset,0
++108,20, ,reset,reset,reset,0
++109,20, ,reset,reset,reset,0
++110,20, ,reset,reset,reset,0
++111,20, ,reset,reset,reset,0
++112,20, ,reset,reset,reset,0
++113,20, ,reset,reset,reset,0
++114,20, ,reset,reset,reset,0
++115,20, ,reset,reset,reset,0
++116,20, ,reset,reset,reset,0
++117,20, ,reset,reset,reset,0
++118,20, ,reset,reset,reset,0
++119,20, ,reset,reset,reset,0
++120,20, ,reset,reset,reset,0
++121,20, ,reset,reset,reset,0
++122,20, ,reset,reset,reset,0
++123,20, ,reset,reset,reset,0
++124,20, ,reset,reset,reset,0
++125,20, ,reset,reset,reset,0
++126,20, ,reset,reset,reset,0
++127,20, ,reset,reset,reset,0
++128,20, ,reset,reset,reset,0
++129,20,│,rgb:1f2a24,reset,reset,0
+ 130,20, ,reset,reset,reset,0
+ 131,20, ,reset,reset,reset,0
+ 0,21, ,reset,reset,reset,0
+@@ -2815,7 +2815,7 @@
+ 42,21, ,reset,reset,reset,0
+ 43,21,│,rgb:6fb3b8,reset,reset,0
+ 44,21, ,reset,reset,reset,0
+-45,21,└,rgb:1f2a24,reset,reset,0
++45,21,╰,rgb:1f2a24,reset,reset,0
+ 46,21,─,rgb:1f2a24,reset,reset,0
+ 47,21,─,rgb:1f2a24,reset,reset,0
+ 48,21,─,rgb:1f2a24,reset,reset,0
+@@ -2856,50 +2856,50 @@
+ 83,21,─,rgb:1f2a24,reset,reset,0
+ 84,21,─,rgb:1f2a24,reset,reset,0
+ 85,21,─,rgb:1f2a24,reset,reset,0
+-86,21,┘,rgb:1f2a24,reset,reset,0
++86,21,╯,rgb:1f2a24,reset,reset,0
+ 87,21, ,reset,reset,reset,0
+-88,21, ,reset,reset,reset,0
+-89,21, ,reset,reset,reset,0
+-90,21, ,reset,reset,reset,0
+-91,21, ,reset,reset,reset,0
+-92,21, ,reset,reset,reset,0
+-93,21, ,reset,reset,reset,0
+-94,21, ,reset,reset,reset,0
+-95,21, ,reset,reset,reset,0
+-96,21, ,reset,reset,reset,0
+-97,21, ,reset,reset,reset,0
+-98,21, ,reset,reset,reset,0
+-99,21, ,reset,reset,reset,0
+-100,21, ,reset,reset,reset,0
+-101,21, ,reset,reset,reset,0
+-102,21, ,reset,reset,reset,0
+-103,21, ,reset,reset,reset,0
+-104,21, ,reset,reset,reset,0
+-105,21, ,reset,reset,reset,0
+-106,21, ,reset,reset,reset,0
+-107,21, ,reset,reset,reset,0
+-108,21, ,reset,reset,reset,0
+-109,21, ,reset,reset,reset,0
+-110,21, ,reset,reset,reset,0
+-111,21, ,reset,reset,reset,0
+-112,21, ,reset,reset,reset,0
+-113,21, ,reset,reset,reset,0
+-114,21, ,reset,reset,reset,0
+-115,21, ,reset,reset,reset,0
+-116,21, ,reset,reset,reset,0
+-117,21, ,reset,reset,reset,0
+-118,21, ,reset,reset,reset,0
+-119,21, ,reset,reset,reset,0
+-120,21, ,reset,reset,reset,0
+-121,21, ,reset,reset,reset,0
+-122,21, ,reset,reset,reset,0
+-123,21, ,reset,reset,reset,0
+-124,21, ,reset,reset,reset,0
+-125,21, ,reset,reset,reset,0
+-126,21, ,reset,reset,reset,0
+-127,21, ,reset,reset,reset,0
+-128,21, ,reset,reset,reset,0
+-129,21, ,reset,reset,reset,0
++88,21,╰,rgb:1f2a24,reset,reset,0
++89,21,─,rgb:1f2a24,reset,reset,0
++90,21,─,rgb:1f2a24,reset,reset,0
++91,21,─,rgb:1f2a24,reset,reset,0
++92,21,─,rgb:1f2a24,reset,reset,0
++93,21,─,rgb:1f2a24,reset,reset,0
++94,21,─,rgb:1f2a24,reset,reset,0
++95,21,─,rgb:1f2a24,reset,reset,0
++96,21,─,rgb:1f2a24,reset,reset,0
++97,21,─,rgb:1f2a24,reset,reset,0
++98,21,─,rgb:1f2a24,reset,reset,0
++99,21,─,rgb:1f2a24,reset,reset,0
++100,21,─,rgb:1f2a24,reset,reset,0
++101,21,─,rgb:1f2a24,reset,reset,0
++102,21,─,rgb:1f2a24,reset,reset,0
++103,21,─,rgb:1f2a24,reset,reset,0
++104,21,─,rgb:1f2a24,reset,reset,0
++105,21,─,rgb:1f2a24,reset,reset,0
++106,21,─,rgb:1f2a24,reset,reset,0
++107,21,─,rgb:1f2a24,reset,reset,0
++108,21,─,rgb:1f2a24,reset,reset,0
++109,21,─,rgb:1f2a24,reset,reset,0
++110,21,─,rgb:1f2a24,reset,reset,0
++111,21,─,rgb:1f2a24,reset,reset,0
++112,21,─,rgb:1f2a24,reset,reset,0
++113,21,─,rgb:1f2a24,reset,reset,0
++114,21,─,rgb:1f2a24,reset,reset,0
++115,21,─,rgb:1f2a24,reset,reset,0
++116,21,─,rgb:1f2a24,reset,reset,0
++117,21,─,rgb:1f2a24,reset,reset,0
++118,21,─,rgb:1f2a24,reset,reset,0
++119,21,─,rgb:1f2a24,reset,reset,0
++120,21,─,rgb:1f2a24,reset,reset,0
++121,21,─,rgb:1f2a24,reset,reset,0
++122,21,─,rgb:1f2a24,reset,reset,0
++123,21,─,rgb:1f2a24,reset,reset,0
++124,21,─,rgb:1f2a24,reset,reset,0
++125,21,─,rgb:1f2a24,reset,reset,0
++126,21,─,rgb:1f2a24,reset,reset,0
++127,21,─,rgb:1f2a24,reset,reset,0
++128,21,─,rgb:1f2a24,reset,reset,0
++129,21,╯,rgb:1f2a24,reset,reset,0
+ 130,21, ,reset,reset,reset,0
+ 131,21, ,reset,reset,reset,0
+ 0,22, ,reset,reset,reset,0
+@@ -2990,48 +2990,48 @@
+ 85,22, ,reset,reset,reset,0
+ 86,22, ,reset,reset,reset,0
+ 87,22, ,reset,reset,reset,0
+-88,22,┌,rgb:1f2a24,reset,reset,0
+-89,22,─,rgb:1f2a24,reset,reset,0
+-90,22,─,rgb:1f2a24,reset,reset,0
+-91,22, ,rgb:1f2a24,reset,reset,0
+-92,22,p,rgb:c7e8c9,reset,reset,0
+-93,22,i,rgb:c7e8c9,reset,reset,0
+-94,22,n,rgb:c7e8c9,reset,reset,0
+-95,22,g,rgb:c7e8c9,reset,reset,0
+-96,22, ,rgb:c7e8c9,reset,reset,0
+-97,22,a,rgb:c7e8c9,reset,reset,0
+-98,22,l,rgb:c7e8c9,reset,reset,0
+-99,22,l,rgb:c7e8c9,reset,reset,0
+-100,22, ,rgb:c7e8c9,reset,reset,0
+-101,22,h,rgb:c7e8c9,reset,reset,0
+-102,22,o,rgb:c7e8c9,reset,reset,0
+-103,22,s,rgb:c7e8c9,reset,reset,0
+-104,22,t,rgb:c7e8c9,reset,reset,0
+-105,22,s,rgb:c7e8c9,reset,reset,0
+-106,22, ,rgb:1f2a24,reset,reset,0
+-107,22,─,rgb:1f2a24,reset,reset,0
+-108,22,─,rgb:1f2a24,reset,reset,0
+-109,22,─,rgb:1f2a24,reset,reset,0
+-110,22,─,rgb:1f2a24,reset,reset,0
+-111,22,─,rgb:1f2a24,reset,reset,0
+-112,22,─,rgb:1f2a24,reset,reset,0
+-113,22,─,rgb:1f2a24,reset,reset,0
+-114,22,─,rgb:1f2a24,reset,reset,0
+-115,22,─,rgb:1f2a24,reset,reset,0
+-116,22,─,rgb:1f2a24,reset,reset,0
+-117,22,─,rgb:1f2a24,reset,reset,0
+-118,22,─,rgb:1f2a24,reset,reset,0
+-119,22,─,rgb:1f2a24,reset,reset,0
+-120,22,─,rgb:1f2a24,reset,reset,0
+-121,22,─,rgb:1f2a24,reset,reset,0
+-122,22,─,rgb:1f2a24,reset,reset,0
+-123,22,─,rgb:1f2a24,reset,reset,0
+-124,22,─,rgb:1f2a24,reset,reset,0
+-125,22,─,rgb:1f2a24,reset,reset,0
+-126,22,─,rgb:1f2a24,reset,reset,0
+-127,22,─,rgb:1f2a24,reset,reset,0
+-128,22,─,rgb:1f2a24,reset,reset,0
+-129,22,┐,rgb:1f2a24,reset,reset,0
++88,22, ,reset,reset,reset,0
++89,22, ,reset,reset,reset,0
++90,22, ,reset,reset,reset,0
++91,22, ,reset,reset,reset,0
++92,22, ,reset,reset,reset,0
++93,22, ,reset,reset,reset,0
++94,22, ,reset,reset,reset,0
++95,22, ,reset,reset,reset,0
++96,22, ,reset,reset,reset,0
++97,22, ,reset,reset,reset,0
++98,22, ,reset,reset,reset,0
++99,22, ,reset,reset,reset,0
++100,22, ,reset,reset,reset,0
++101,22, ,reset,reset,reset,0
++102,22, ,reset,reset,reset,0
++103,22, ,reset,reset,reset,0
++104,22, ,reset,reset,reset,0
++105,22, ,reset,reset,reset,0
++106,22, ,reset,reset,reset,0
++107,22, ,reset,reset,reset,0
++108,22, ,reset,reset,reset,0
++109,22, ,reset,reset,reset,0
++110,22, ,reset,reset,reset,0
++111,22, ,reset,reset,reset,0
++112,22, ,reset,reset,reset,0
++113,22, ,reset,reset,reset,0
++114,22, ,reset,reset,reset,0
++115,22, ,reset,reset,reset,0
++116,22, ,reset,reset,reset,0
++117,22, ,reset,reset,reset,0
++118,22, ,reset,reset,reset,0
++119,22, ,reset,reset,reset,0
++120,22, ,reset,reset,reset,0
++121,22, ,reset,reset,reset,0
++122,22, ,reset,reset,reset,0
++123,22, ,reset,reset,reset,0
++124,22, ,reset,reset,reset,0
++125,22, ,reset,reset,reset,0
++126,22, ,reset,reset,reset,0
++127,22, ,reset,reset,reset,0
++128,22, ,reset,reset,reset,0
++129,22, ,reset,reset,reset,0
+ 130,22, ,reset,reset,reset,0
+ 131,22, ,reset,reset,reset,0
+ 0,23, ,reset,reset,reset,0
+@@ -3079,29 +3079,29 @@
+ 42,23, ,reset,reset,reset,0
+ 43,23,│,rgb:6fb3b8,reset,reset,0
+ 44,23, ,reset,reset,reset,0
+-45,23,┌,rgb:1f2a24,reset,reset,0
++45,23,╭,rgb:1f2a24,reset,reset,0
+ 46,23,─,rgb:1f2a24,reset,reset,0
+-47,23,─,rgb:1f2a24,reset,reset,0
+-48,23, ,rgb:1f2a24,reset,reset,0
+-49,23,l,rgb:c7e8c9,reset,reset,0
+-50,23,a,rgb:c7e8c9,reset,reset,0
+-51,23,t,rgb:c7e8c9,reset,reset,0
+-52,23,e,rgb:c7e8c9,reset,reset,0
+-53,23,n,rgb:c7e8c9,reset,reset,0
+-54,23,c,rgb:c7e8c9,reset,reset,0
+-55,23,y,rgb:c7e8c9,reset,reset,0
+-56,23, ,rgb:c7e8c9,reset,reset,0
+-57,23,·,rgb:c7e8c9,reset,reset,0
+-58,23, ,rgb:c7e8c9,reset,reset,0
+-59,23,w,rgb:c7e8c9,reset,reset,0
+-60,23,e,rgb:c7e8c9,reset,reset,0
+-61,23,b,rgb:c7e8c9,reset,reset,0
+-62,23,-,rgb:c7e8c9,reset,reset,0
+-63,23,p,rgb:c7e8c9,reset,reset,0
+-64,23,r,rgb:c7e8c9,reset,reset,0
+-65,23,o,rgb:c7e8c9,reset,reset,0
+-66,23,d,rgb:c7e8c9,reset,reset,0
+-67,23, ,rgb:1f2a24,reset,reset,0
++47,23, ,rgb:c7e8c9,reset,reset,0
++48,23,l,rgb:c7e8c9,reset,reset,0
++49,23,a,rgb:c7e8c9,reset,reset,0
++50,23,t,rgb:c7e8c9,reset,reset,0
++51,23,e,rgb:c7e8c9,reset,reset,0
++52,23,n,rgb:c7e8c9,reset,reset,0
++53,23,c,rgb:c7e8c9,reset,reset,0
++54,23,y,rgb:c7e8c9,reset,reset,0
++55,23, ,rgb:c7e8c9,reset,reset,0
++56,23,·,rgb:c7e8c9,reset,reset,0
++57,23, ,rgb:c7e8c9,reset,reset,0
++58,23,w,rgb:c7e8c9,reset,reset,0
++59,23,e,rgb:c7e8c9,reset,reset,0
++60,23,b,rgb:c7e8c9,reset,reset,0
++61,23,-,rgb:c7e8c9,reset,reset,0
++62,23,p,rgb:c7e8c9,reset,reset,0
++63,23,r,rgb:c7e8c9,reset,reset,0
++64,23,o,rgb:c7e8c9,reset,reset,0
++65,23,d,rgb:c7e8c9,reset,reset,0
++66,23, ,rgb:c7e8c9,reset,reset,0
++67,23,─,rgb:1f2a24,reset,reset,0
+ 68,23,─,rgb:1f2a24,reset,reset,0
+ 69,23,─,rgb:1f2a24,reset,reset,0
+ 70,23,─,rgb:1f2a24,reset,reset,0
+@@ -3120,50 +3120,50 @@
+ 83,23,─,rgb:1f2a24,reset,reset,0
+ 84,23,─,rgb:1f2a24,reset,reset,0
+ 85,23,─,rgb:1f2a24,reset,reset,0
+-86,23,┐,rgb:1f2a24,reset,reset,0
++86,23,╮,rgb:1f2a24,reset,reset,0
+ 87,23, ,reset,reset,reset,0
+-88,23,│,rgb:1f2a24,reset,reset,0
+-89,23, ,reset,reset,reset,0
+-90,23,▁,rgb:3d4a44,reset,reset,0
+-91,23,▁,rgb:3d4a44,reset,reset,0
+-92,23,▁,rgb:3d4a44,reset,reset,0
+-93,23,▁,rgb:3d4a44,reset,reset,0
+-94,23,▁,rgb:3d4a44,reset,reset,0
+-95,23,▁,rgb:3d4a44,reset,reset,0
+-96,23,▁,rgb:3d4a44,reset,reset,0
+-97,23,▁,rgb:3d4a44,reset,reset,0
+-98,23,▁,rgb:3d4a44,reset,reset,0
+-99,23,▁,rgb:3d4a44,reset,reset,0
+-100,23,▁,rgb:3d4a44,reset,reset,0
+-101,23,▁,rgb:3d4a44,reset,reset,0
+-102,23,▁,rgb:3d4a44,reset,reset,0
+-103,23,▁,rgb:3d4a44,reset,reset,0
+-104,23,▁,rgb:3d4a44,reset,reset,0
+-105,23,▁,rgb:3d4a44,reset,reset,0
+-106,23,▁,rgb:3d4a44,reset,reset,0
+-107,23,▁,rgb:3d4a44,reset,reset,0
+-108,23,▁,rgb:3d4a44,reset,reset,0
+-109,23,▁,rgb:3d4a44,reset,reset,0
+-110,23, ,reset,reset,reset,0
+-111,23, ,reset,reset,reset,0
+-112,23, ,reset,reset,reset,0
+-113,23, ,reset,reset,reset,0
+-114,23, ,reset,reset,reset,0
+-115,23, ,reset,reset,reset,0
+-116,23, ,reset,reset,reset,0
+-117,23, ,reset,reset,reset,0
+-118,23, ,reset,reset,reset,0
+-119,23, ,reset,reset,reset,0
+-120,23, ,reset,reset,reset,0
+-121,23, ,reset,reset,reset,0
+-122,23, ,reset,reset,reset,0
+-123,23, ,reset,reset,reset,0
+-124,23, ,reset,reset,reset,0
+-125,23, ,reset,reset,reset,0
+-126,23, ,reset,reset,reset,0
+-127,23, ,reset,reset,reset,0
+-128,23, ,reset,reset,reset,0
+-129,23,│,rgb:1f2a24,reset,reset,0
++88,23,╭,rgb:1f2a24,reset,reset,0
++89,23,─,rgb:1f2a24,reset,reset,0
++90,23, ,rgb:c7e8c9,reset,reset,0
++91,23,p,rgb:c7e8c9,reset,reset,0
++92,23,i,rgb:c7e8c9,reset,reset,0
++93,23,n,rgb:c7e8c9,reset,reset,0
++94,23,g,rgb:c7e8c9,reset,reset,0
++95,23, ,rgb:c7e8c9,reset,reset,0
++96,23,a,rgb:c7e8c9,reset,reset,0
++97,23,l,rgb:c7e8c9,reset,reset,0
++98,23,l,rgb:c7e8c9,reset,reset,0
++99,23, ,rgb:c7e8c9,reset,reset,0
++100,23,h,rgb:c7e8c9,reset,reset,0
++101,23,o,rgb:c7e8c9,reset,reset,0
++102,23,s,rgb:c7e8c9,reset,reset,0
++103,23,t,rgb:c7e8c9,reset,reset,0
++104,23,s,rgb:c7e8c9,reset,reset,0
++105,23, ,rgb:c7e8c9,reset,reset,0
++106,23,─,rgb:1f2a24,reset,reset,0
++107,23,─,rgb:1f2a24,reset,reset,0
++108,23,─,rgb:1f2a24,reset,reset,0
++109,23,─,rgb:1f2a24,reset,reset,0
++110,23,─,rgb:1f2a24,reset,reset,0
++111,23,─,rgb:1f2a24,reset,reset,0
++112,23,─,rgb:1f2a24,reset,reset,0
++113,23,─,rgb:1f2a24,reset,reset,0
++114,23,─,rgb:1f2a24,reset,reset,0
++115,23,─,rgb:1f2a24,reset,reset,0
++116,23,─,rgb:1f2a24,reset,reset,0
++117,23,─,rgb:1f2a24,reset,reset,0
++118,23,─,rgb:1f2a24,reset,reset,0
++119,23,─,rgb:1f2a24,reset,reset,0
++120,23,─,rgb:1f2a24,reset,reset,0
++121,23,─,rgb:1f2a24,reset,reset,0
++122,23,─,rgb:1f2a24,reset,reset,0
++123,23,─,rgb:1f2a24,reset,reset,0
++124,23,─,rgb:1f2a24,reset,reset,0
++125,23,─,rgb:1f2a24,reset,reset,0
++126,23,─,rgb:1f2a24,reset,reset,0
++127,23,─,rgb:1f2a24,reset,reset,0
++128,23,─,rgb:1f2a24,reset,reset,0
++129,23,╮,rgb:1f2a24,reset,reset,0
+ 130,23, ,reset,reset,reset,0
+ 131,23, ,reset,reset,reset,0
+ 0,24, ,reset,reset,reset,0
+@@ -3256,30 +3256,30 @@
+ 87,24, ,reset,reset,reset,0
+ 88,24,│,rgb:1f2a24,reset,reset,0
+ 89,24, ,reset,reset,reset,0
+-90,24,w,rgb:3d4a44,reset,reset,0
+-91,24,a,rgb:3d4a44,reset,reset,0
+-92,24,i,rgb:3d4a44,reset,reset,0
+-93,24,t,rgb:3d4a44,reset,reset,0
+-94,24,i,rgb:3d4a44,reset,reset,0
+-95,24,n,rgb:3d4a44,reset,reset,0
+-96,24,g,rgb:3d4a44,reset,reset,0
+-97,24, ,rgb:3d4a44,reset,reset,0
+-98,24,f,rgb:3d4a44,reset,reset,0
+-99,24,o,rgb:3d4a44,reset,reset,0
+-100,24,r,rgb:3d4a44,reset,reset,0
+-101,24, ,rgb:3d4a44,reset,reset,0
+-102,24,p,rgb:3d4a44,reset,reset,0
+-103,24,i,rgb:3d4a44,reset,reset,0
+-104,24,n,rgb:3d4a44,reset,reset,0
+-105,24,g,rgb:3d4a44,reset,reset,0
+-106,24, ,rgb:3d4a44,reset,reset,0
+-107,24,d,rgb:3d4a44,reset,reset,0
+-108,24,a,rgb:3d4a44,reset,reset,0
+-109,24,t,rgb:3d4a44,reset,reset,0
+-110,24,a,rgb:3d4a44,reset,reset,0
+-111,24,.,rgb:3d4a44,reset,reset,0
+-112,24,.,rgb:3d4a44,reset,reset,0
+-113,24,.,rgb:3d4a44,reset,reset,0
++90,24,▁,rgb:3d4a44,reset,reset,0
++91,24,▁,rgb:3d4a44,reset,reset,0
++92,24,▁,rgb:3d4a44,reset,reset,0
++93,24,▁,rgb:3d4a44,reset,reset,0
++94,24,▁,rgb:3d4a44,reset,reset,0
++95,24,▁,rgb:3d4a44,reset,reset,0
++96,24,▁,rgb:3d4a44,reset,reset,0
++97,24,▁,rgb:3d4a44,reset,reset,0
++98,24,▁,rgb:3d4a44,reset,reset,0
++99,24,▁,rgb:3d4a44,reset,reset,0
++100,24,▁,rgb:3d4a44,reset,reset,0
++101,24,▁,rgb:3d4a44,reset,reset,0
++102,24,▁,rgb:3d4a44,reset,reset,0
++103,24,▁,rgb:3d4a44,reset,reset,0
++104,24,▁,rgb:3d4a44,reset,reset,0
++105,24,▁,rgb:3d4a44,reset,reset,0
++106,24,▁,rgb:3d4a44,reset,reset,0
++107,24,▁,rgb:3d4a44,reset,reset,0
++108,24,▁,rgb:3d4a44,reset,reset,0
++109,24,▁,rgb:3d4a44,reset,reset,0
++110,24, ,reset,reset,reset,0
++111,24, ,reset,reset,reset,0
++112,24, ,reset,reset,reset,0
++113,24, ,reset,reset,reset,0
+ 114,24, ,reset,reset,reset,0
+ 115,24, ,reset,reset,reset,0
+ 116,24, ,reset,reset,reset,0
+@@ -3388,30 +3388,30 @@
+ 87,25, ,reset,reset,reset,0
+ 88,25,│,rgb:1f2a24,reset,reset,0
+ 89,25, ,reset,reset,reset,0
+-90,25, ,reset,reset,reset,0
+-91,25, ,reset,reset,reset,0
+-92,25, ,reset,reset,reset,0
+-93,25, ,reset,reset,reset,0
+-94,25, ,reset,reset,reset,0
+-95,25, ,reset,reset,reset,0
+-96,25, ,reset,reset,reset,0
+-97,25, ,reset,reset,reset,0
+-98,25, ,reset,reset,reset,0
+-99,25, ,reset,reset,reset,0
+-100,25, ,reset,reset,reset,0
+-101,25, ,reset,reset,reset,0
+-102,25, ,reset,reset,reset,0
+-103,25, ,reset,reset,reset,0
+-104,25, ,reset,reset,reset,0
+-105,25, ,reset,reset,reset,0
+-106,25, ,reset,reset,reset,0
+-107,25, ,reset,reset,reset,0
+-108,25, ,reset,reset,reset,0
+-109,25, ,reset,reset,reset,0
+-110,25, ,reset,reset,reset,0
+-111,25, ,reset,reset,reset,0
+-112,25, ,reset,reset,reset,0
+-113,25, ,reset,reset,reset,0
++90,25,w,rgb:3d4a44,reset,reset,0
++91,25,a,rgb:3d4a44,reset,reset,0
++92,25,i,rgb:3d4a44,reset,reset,0
++93,25,t,rgb:3d4a44,reset,reset,0
++94,25,i,rgb:3d4a44,reset,reset,0
++95,25,n,rgb:3d4a44,reset,reset,0
++96,25,g,rgb:3d4a44,reset,reset,0
++97,25, ,rgb:3d4a44,reset,reset,0
++98,25,f,rgb:3d4a44,reset,reset,0
++99,25,o,rgb:3d4a44,reset,reset,0
++100,25,r,rgb:3d4a44,reset,reset,0
++101,25, ,rgb:3d4a44,reset,reset,0
++102,25,p,rgb:3d4a44,reset,reset,0
++103,25,i,rgb:3d4a44,reset,reset,0
++104,25,n,rgb:3d4a44,reset,reset,0
++105,25,g,rgb:3d4a44,reset,reset,0
++106,25, ,rgb:3d4a44,reset,reset,0
++107,25,d,rgb:3d4a44,reset,reset,0
++108,25,a,rgb:3d4a44,reset,reset,0
++109,25,t,rgb:3d4a44,reset,reset,0
++110,25,a,rgb:3d4a44,reset,reset,0
++111,25,.,rgb:3d4a44,reset,reset,0
++112,25,.,rgb:3d4a44,reset,reset,0
++113,25,.,rgb:3d4a44,reset,reset,0
+ 114,25, ,reset,reset,reset,0
+ 115,25, ,reset,reset,reset,0
+ 116,25, ,reset,reset,reset,0
+@@ -3475,7 +3475,7 @@
+ 42,26, ,reset,reset,reset,0
+ 43,26,│,rgb:6fb3b8,reset,reset,0
+ 44,26, ,reset,reset,reset,0
+-45,26,└,rgb:1f2a24,reset,reset,0
++45,26,╰,rgb:1f2a24,reset,reset,0
+ 46,26,─,rgb:1f2a24,reset,reset,0
+ 47,26,─,rgb:1f2a24,reset,reset,0
+ 48,26,─,rgb:1f2a24,reset,reset,0
+@@ -3516,9 +3516,9 @@
+ 83,26,─,rgb:1f2a24,reset,reset,0
+ 84,26,─,rgb:1f2a24,reset,reset,0
+ 85,26,─,rgb:1f2a24,reset,reset,0
+-86,26,┘,rgb:1f2a24,reset,reset,0
++86,26,╯,rgb:1f2a24,reset,reset,0
+ 87,26, ,reset,reset,reset,0
+-88,26,└,rgb:1f2a24,reset,reset,0
++88,26,╰,rgb:1f2a24,reset,reset,0
+ 89,26,─,rgb:1f2a24,reset,reset,0
+ 90,26,─,rgb:1f2a24,reset,reset,0
+ 91,26,─,rgb:1f2a24,reset,reset,0
+@@ -3559,7 +3559,7 @@
+ 126,26,─,rgb:1f2a24,reset,reset,0
+ 127,26,─,rgb:1f2a24,reset,reset,0
+ 128,26,─,rgb:1f2a24,reset,reset,0
+-129,26,┘,rgb:1f2a24,reset,reset,0
++129,26,╯,rgb:1f2a24,reset,reset,0
+ 130,26, ,reset,reset,reset,0
+ 131,26, ,reset,reset,reset,0
+ 0,27, ,reset,reset,reset,0
+@@ -3739,29 +3739,29 @@
+ 42,28, ,reset,reset,reset,0
+ 43,28,│,rgb:6fb3b8,reset,reset,0
+ 44,28, ,reset,reset,reset,0
+-45,28,┌,rgb:1f2a24,reset,reset,0
++45,28,╭,rgb:1f2a24,reset,reset,0
+ 46,28,─,rgb:1f2a24,reset,reset,0
+-47,28,─,rgb:1f2a24,reset,reset,0
+-48,28, ,rgb:1f2a24,reset,reset,0
++47,28, ,rgb:c7e8c9,reset,reset,0
++48,28,s,rgb:c7e8c9,reset,reset,0
+ 49,28,s,rgb:c7e8c9,reset,reset,0
+-50,28,s,rgb:c7e8c9,reset,reset,0
+-51,28,h,rgb:c7e8c9,reset,reset,0
+-52,28, ,rgb:c7e8c9,reset,reset,0
+-53,28,l,rgb:c7e8c9,reset,reset,0
+-54,28,o,rgb:c7e8c9,reset,reset,0
+-55,28,g,rgb:c7e8c9,reset,reset,0
+-56,28, ,rgb:c7e8c9,reset,reset,0
+-57,28,·,rgb:c7e8c9,reset,reset,0
+-58,28, ,rgb:c7e8c9,reset,reset,0
+-59,28,w,rgb:c7e8c9,reset,reset,0
+-60,28,e,rgb:c7e8c9,reset,reset,0
+-61,28,b,rgb:c7e8c9,reset,reset,0
+-62,28,-,rgb:c7e8c9,reset,reset,0
+-63,28,p,rgb:c7e8c9,reset,reset,0
+-64,28,r,rgb:c7e8c9,reset,reset,0
+-65,28,o,rgb:c7e8c9,reset,reset,0
+-66,28,d,rgb:c7e8c9,reset,reset,0
+-67,28, ,rgb:1f2a24,reset,reset,0
++50,28,h,rgb:c7e8c9,reset,reset,0
++51,28, ,rgb:c7e8c9,reset,reset,0
++52,28,l,rgb:c7e8c9,reset,reset,0
++53,28,o,rgb:c7e8c9,reset,reset,0
++54,28,g,rgb:c7e8c9,reset,reset,0
++55,28, ,rgb:c7e8c9,reset,reset,0
++56,28,·,rgb:c7e8c9,reset,reset,0
++57,28, ,rgb:c7e8c9,reset,reset,0
++58,28,w,rgb:c7e8c9,reset,reset,0
++59,28,e,rgb:c7e8c9,reset,reset,0
++60,28,b,rgb:c7e8c9,reset,reset,0
++61,28,-,rgb:c7e8c9,reset,reset,0
++62,28,p,rgb:c7e8c9,reset,reset,0
++63,28,r,rgb:c7e8c9,reset,reset,0
++64,28,o,rgb:c7e8c9,reset,reset,0
++65,28,d,rgb:c7e8c9,reset,reset,0
++66,28, ,rgb:c7e8c9,reset,reset,0
++67,28,─,rgb:1f2a24,reset,reset,0
+ 68,28,─,rgb:1f2a24,reset,reset,0
+ 69,28,─,rgb:1f2a24,reset,reset,0
+ 70,28,─,rgb:1f2a24,reset,reset,0
+@@ -3823,7 +3823,7 @@
+ 126,28,─,rgb:1f2a24,reset,reset,0
+ 127,28,─,rgb:1f2a24,reset,reset,0
+ 128,28,─,rgb:1f2a24,reset,reset,0
+-129,28,┐,rgb:1f2a24,reset,reset,0
++129,28,╮,rgb:1f2a24,reset,reset,0
+ 130,28, ,reset,reset,reset,0
+ 131,28, ,reset,reset,reset,0
+ 0,29, ,reset,reset,reset,0
+@@ -4620,7 +4620,7 @@
+ 131,34, ,reset,reset,reset,0
+ 0,35, ,reset,reset,reset,0
+ 1,35, ,reset,reset,reset,0
+-2,35,└,rgb:6fb3b8,reset,reset,0
++2,35,╰,rgb:6fb3b8,reset,reset,0
+ 3,35,─,rgb:6fb3b8,reset,reset,0
+ 4,35,─,rgb:6fb3b8,reset,reset,0
+ 5,35,─,rgb:6fb3b8,reset,reset,0
+@@ -4661,9 +4661,9 @@
+ 40,35,─,rgb:6fb3b8,reset,reset,0
+ 41,35,─,rgb:6fb3b8,reset,reset,0
+ 42,35,─,rgb:6fb3b8,reset,reset,0
+-43,35,┘,rgb:6fb3b8,reset,reset,0
++43,35,╯,rgb:6fb3b8,reset,reset,0
+ 44,35, ,reset,reset,reset,0
+-45,35,└,rgb:1f2a24,reset,reset,0
++45,35,╰,rgb:1f2a24,reset,reset,0
+ 46,35,─,rgb:1f2a24,reset,reset,0
+ 47,35,─,rgb:1f2a24,reset,reset,0
+ 48,35,─,rgb:1f2a24,reset,reset,0
+@@ -4747,7 +4747,7 @@
+ 126,35,─,rgb:1f2a24,reset,reset,0
+ 127,35,─,rgb:1f2a24,reset,reset,0
+ 128,35,─,rgb:1f2a24,reset,reset,0
+-129,35,┘,rgb:1f2a24,reset,reset,0
++129,35,╯,rgb:1f2a24,reset,reset,0
+ 130,35, ,reset,reset,reset,0
+ 131,35, ,reset,reset,reset,0
+ 0,36,━,rgb:3d4a44,reset,reset,0

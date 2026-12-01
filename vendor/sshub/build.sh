@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 
+src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 data=${XDG_DATA_HOME:-"$HOME/.local/share"}
 destination=${1:-"$data/kael-terminal/bin/sshub"}
 version=0.22.3
@@ -13,6 +14,10 @@ if ! command -v cargo >/dev/null; then
 fi
 if ! command -v pkg-config >/dev/null || ! pkg-config --exists dbus-1; then
     echo '构建 SSHub 需要 pkg-config 和 libdbus-1-dev。' >&2
+    exit 1
+fi
+if ! command -v patch >/dev/null; then
+    echo '构建 SSHub 需要 patch。' >&2
     exit 1
 fi
 
@@ -34,6 +39,8 @@ fi
 
 mkdir "$work/source"
 tar -xzf "$archive" --strip-components=1 -C "$work/source"
+patch --directory "$work/source" --strip=1 --batch --forward --fuzz=0 \
+    --input "$src/kael-ui.patch"
 cargo build --manifest-path "$work/source/Cargo.toml" --target-dir "$work/target" \
     --release --locked --bin sshub
 "$work/target/release/sshub" --version

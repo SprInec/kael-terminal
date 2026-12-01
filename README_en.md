@@ -102,9 +102,9 @@ The Kael theme uses tmux's green palette. `init.lua` styles directories and load
 
 ### SSHub remote file transfer
 
-SSHub reads hosts from `~/.ssh/config` and provides local and remote panes for browsing and transferring files. Install Rust and Cargo (tested with 1.97.1), then run `./bootstrap.sh --with-sshub`. To build SSHub on its own, install `libdbus-1-dev`, `pkg-config`, `build-essential`, `perl`, and `openssh-client`, then run `./vendor/sshub/build.sh`. The build checks the upstream archive's SHA-256, uses locked dependencies, and installs to Kael's command directory. Desktop and headless deployments both install the default profile configuration and theme.
+SSHub reads hosts from `~/.ssh/config` and provides local and remote panes for browsing and transferring files. Install Rust and Cargo (tested with 1.97.1), then run `./bootstrap.sh --with-sshub`. To build SSHub on its own, install `libdbus-1-dev`, `pkg-config`, `build-essential`, `patch`, `perl`, and `openssh-client`, then run `./vendor/sshub/build.sh`. The build checks the upstream archive's SHA-256, applies the Kael UI patch, and installs to Kael's command directory using locked dependencies. Desktop and headless deployments both install the default profile configuration and theme.
 
-Run `sshub` and press `F6` to find a host or `2` to open SFTP. Select a host and press `Enter` to connect. Press `Tab` to switch panes, `←` or `→` to queue a file, and `c` to start the transfer. Kael selects the green theme and disables animations, automatic pings, and update checks on launch. [Build script](vendor/sshub/build.sh) · [Configuration and theme](config/sshub/) · [SSHub key guide](https://github.com/Petyok/SSHub/blob/v0.22.3/README.md#keybindings)
+Run `sshub` and press `F6` to find a host or `2` to open SFTP. Select a host and press `Enter` to connect. Press `Tab` to switch panes, `←` or `→` to queue a file, and `c` to start the transfer. The Kael theme uses dark graphite-green surfaces and lime accents for the active tab, selected row, and focused pane. Animations, automatic pings, and startup update checks are disabled by default. [Build script](vendor/sshub/build.sh) · [Configuration and theme](config/sshub/) · [SSHub key guide](https://github.com/Petyok/SSHub/blob/v0.22.3/README.md#keybindings)
 
 ### Command reference
 

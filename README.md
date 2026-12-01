@@ -102,9 +102,9 @@ Kael 主题沿用 tmux 的绿系配色。`init.lua` 调整目录样式并加载 
 
 ### SSHub 远程文件传输
 
-SSHub 读取 `~/.ssh/config` 中的主机，可用本地／远程双栏浏览及传输文件。先准备 Rust 和 Cargo（已用 1.97.1 验证），然后运行 `./bootstrap.sh --with-sshub`。只补装 SSHub 时，备齐 `libdbus-1-dev`、`pkg-config`、`build-essential`、`perl` 和 `openssh-client`，再运行 `./vendor/sshub/build.sh`。构建会校验上游源码的 SHA-256，使用锁定依赖并安装到 Kael 的工具目录。桌面和无桌面部署都会写入默认配置和主题。
+SSHub 读取 `~/.ssh/config` 中的主机，可用本地／远程双栏浏览及传输文件。先准备 Rust 和 Cargo（已用 1.97.1 验证），然后运行 `./bootstrap.sh --with-sshub`。只补装 SSHub 时，备齐 `libdbus-1-dev`、`pkg-config`、`build-essential`、`patch`、`perl` 和 `openssh-client`，再运行 `./vendor/sshub/build.sh`。构建会校验上游源码的 SHA-256、应用 Kael 界面补丁，并使用锁定依赖将程序安装到 Kael 的工具目录。桌面和无桌面部署都会写入默认配置和主题。
 
-运行 `sshub` 后，按 `F6` 搜索主机，或按 `2` 打开 SFTP。选中主机后按 `Enter` 连接，用 `Tab` 切换面板，用 `←` 或 `→` 将文件加入队列，再按 `c` 开始传输。Kael 配置启用绿色主题，关闭启动动画、主动 Ping 和启动更新检查。 [构建脚本](vendor/sshub/build.sh) · [配置与主题](config/sshub/) · [SSHub 按键指南](https://github.com/Petyok/SSHub/blob/v0.22.3/README.md#keybindings)
+运行 `sshub` 后，按 `F6` 搜索主机，或按 `2` 打开 SFTP。选中主机后按 `Enter` 连接，用 `Tab` 切换面板，用 `←` 或 `→` 将文件加入队列，再按 `c` 开始传输。Kael 主题用深灰绿作为底色，浅绿突出当前标签、选中行和焦点面板。默认关闭启动动画、主动 Ping 和启动更新检查。 [构建脚本](vendor/sshub/build.sh) · [配置与主题](config/sshub/) · [SSHub 按键指南](https://github.com/Petyok/SSHub/blob/v0.22.3/README.md#keybindings)
 
 ### 命令行速查
 
