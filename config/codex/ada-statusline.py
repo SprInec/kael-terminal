@@ -28,6 +28,8 @@ BORDER = "#5D5D5D"
 MODEL_GOLD = "#EFCC88"
 FAST_GOLD = "#C5A267"
 FAST_ICON = "\uf0e7"
+ULTRAFAST_ICON = "\U000f0241"
+ULTRAFAST_COLORS = ("#BE9AFF", "#A4CDFF", "#82DEF4", "#A4CDFF")
 MODEL_EFFORT = "#A89A7F"
 WEEKLY = "#B6C7C1"
 CONTEXT = "#8BCCA8"
@@ -220,10 +222,15 @@ def git_badge(cwd):
     return badge(*spans)
 
 
-def model_badge(name, effort, fast):
-    name_spans = [text(name, MODEL_GOLD)]
-    if fast:
-        name_spans.insert(0, text(f"{FAST_ICON} ", FAST_GOLD))
+def model_badge(name, effort, service_tier):
+    name_spans = []
+    if service_tier == "fast":
+        name_spans.append(text(f"{FAST_ICON} ", FAST_GOLD))
+    elif service_tier == "ultrafast":
+        # The host polls once a second. Only the lightning changes color.
+        color = ULTRAFAST_COLORS[int(time.monotonic()) % len(ULTRAFAST_COLORS)]
+        name_spans.append(text(f"{ULTRAFAST_ICON} ", color))
+    name_spans.append(text(name, MODEL_GOLD))
 
     stops = EFFORT_GRADIENTS.get(effort)
     if stops is None:
@@ -249,7 +256,7 @@ def render(state):
     model = thread.get("model", {})
     name = compact(" ".join((model.get("display_name") or "Codex").split()), 20)
     effort = model.get("reasoning_level") or ("default" if model else None)
-    fast = model.get("service_tier") == "fast"
+    service_tier = model.get("service_tier")
     context = thread.get("usage", {}).get("context", {})
     cwd = thread.get("workspace", {}).get("cwd")
     weekly_left = weekly_remaining(state.get("account", {}))
@@ -262,7 +269,7 @@ def render(state):
             badge(*meter("Wk", weekly_left, WEEKLY)),
             badge(*meter("Ctx", context_left, CONTEXT)),
             git_badge(cwd),
-            model_badge(name, effort, fast),
+            model_badge(name, effort, service_tier),
         ],
     }
 

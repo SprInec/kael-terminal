@@ -249,6 +249,7 @@ Kael 使用 Catppuccin Mocha 的定制配色，定制 Lualine、Snacks、Blink�
 | `init.lua`、`lua/config/lazy.lua` | 检查 Neovim 版本，安装并加载 lazy.nvim、LazyVim 及扩展 |
 | `lua/config/options.lua` | 启用自动格式化，隐藏空闲命令行，将已有的 Mason 可执行目录加入 `PATH` |
 | `lua/plugins/appearance.lua`、`editor.lua` | 调整主题、光标动画、语言服务器和格式化器 |
+| `lua/plugins/markdown.lua` | 配置 Markdown 渲染、编辑、表格和浏览器预览 |
 | `lua/plugins/kael-statusline.lua`、`lua/kael/statusline-icons.json` | 自定义状态栏和选择器等界面的图标、间距与文件类型字形 |
 | `lua/kael/tmux-statusline.lua` | 将 Lualine 的当前模式色同步到所在的 tmux 窗格 |
 | `lua/plugins/gitoui.lua`、`lazy-lock.json` | 配置 Gitoui 启动方式与快捷键，记录插件版本 |
@@ -284,6 +285,10 @@ Kael 使用 Catppuccin Mocha 的定制配色，定制 Lualine、Snacks、Blink�
 | trouble.nvim | 汇总诊断与列表 | `Space x x` 打开诊断面板 |
 | todo-comments.nvim | 标记并检索 TODO、FIXME 等注释 | `Space s t` 打开 TODO 选择器 |
 | persistence.nvim | 保存和恢复编辑会话 | `Space q s` 恢复当前目录的会话 |
+| md-render.nvim | 在 Neovim 中实时预览 Markdown。Tabby 下通过 Sixel 显示图片，需要 FFmpeg 和 Chafa，Mermaid 还需要 `mmdc` | `Space m s` 打开右侧预览，切到预览窗口后按 `Ctrl+w c` 关闭，`Space m v` 切换当前窗口的源码和预览 |
+| markdown.nvim | 编辑列表和任务，按标题导航 | `Space m n` 续写列表，`Space m x` 勾选任务，`Space m o` 打开目录 |
+| mkdnflow.nvim | 编辑表格，跟随笔记链接 | `Space m t f` 对齐表格，`Space m t r` 加行，`Space m t c` 加列，`Space m l` 跟随笔记链接 |
+| markdown-preview.nvim | 在浏览器中实时预览 Markdown | `Space m p` 切换预览，安装预览依赖需要 Node.js 和 npm |
 | nvim-treesitter | 解析代码语法树 | `:TSInstall lua` 安装 Lua 解析器 |
 | nvim-treesitter-textobjects | 用语法树选中结构化代码 | 已安装解析器时，用 `]f` 跳到下一个函数起点 |
 | nvim-ts-autotag | 自动闭合和同步重命名标签 | 在支持的文件中输入 `<div>` 观察成对标签 |
@@ -295,6 +300,8 @@ Kael 使用 Catppuccin Mocha 的定制配色，定制 Lualine、Snacks、Blink�
 | venv-selector.nvim | 切换 Python 虚拟环境 | 打开 Python 文件后运行 `:VenvSelect` |
 | conform.nvim | 调用格式化工具 | `:ConformInfo` 查看文件对应的格式化器 |
 | nvim-lint | 调用外部 lint 工具并展示诊断 | 编辑已配置的文件类型后，用 `Space c d` 查看当前行诊断 |
+
+Markdown 分屏使用本机 KaTeX 渲染公式。支持 `$...$`、`\(...\)`、`$$...$$`、`\[...\]`、`math` 代码围栏和 `equation`、`align`、`gather` 等 LaTeX 环境。公式图像通过 Neovim 的图形通道显示，渲染器复用本机 Mermaid CLI 安装中的 KaTeX 和 Puppeteer。
 
 ## Git 与 Gitoui
 
@@ -351,14 +358,15 @@ codex
 | --- | --- |
 | Codex 配置 | 部署到 `${CODEX_HOME:-$HOME/.codex}/config.toml`。随仓库提供 Ada 主题、`gpt-6.2-sol` 和 `xhigh` 推理设置，模型可用性取决于登录账户 |
 | Ada 状态栏提供器 | Python MCP 提供器显示当前模型、推理强度、可用的周额度和上下文余量，以及 Git 改动。打开仓库中的交互会话即可查看 |
-| Tabby 图片预览 | Zsh 包装器在 Tabby 本地标签页或兼容的 Sixel tmux 窗格中启用全屏预览。用 `command codex` 可直接调用 CLI，用 `codex --no-alt-screen` 可保留终端滚动历史 |
+| Tabby 图片预览 | Zsh 包装器在 Tabby 本地标签页或兼容的 Sixel tmux 窗格中优先用 `~/.local/bin/codex` 启动全屏预览。用 `codex --no-alt-screen` 可保留终端滚动历史 |
 
-安装自适应侧栏预览需要 Rust 1.99.1 和 `libcap-dev`、`libssl-dev` 开发包。构建完成后，Tabby 的 `codex` 包装器会自动使用它。侧栏图片会随可用宽高等比缩放，长边上限为 768 像素。
+安装自适应侧栏预览需要 Rust 1.99.1 和 `libcap-dev`、`libssl-dev` 开发包。用以下命令构建并手动启动预览版。侧栏图片会随可用宽高等比缩放，长边上限为 768 像素。
 
 ```bash
 rustup toolchain install 1.99.1 --profile minimal
 ./vendor/codex/build.sh
 ./install.sh
+python3 "${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/codex-tabby-preview.py"
 ```
 
 [Codex 配置、状态栏和预览包装器](config/codex/)

@@ -14,12 +14,14 @@ SOURCE = ROOT / "fonts/StarshipPromptIcons"
 NERD_FONT = ROOT / "fonts/SauceCodeProNF"
 WARNING = 0x26A0
 LIGHTNING = 0xF0E7
+ULTRAFAST_LIGHTNING = 0xF0241
 GPU = 0xF08AE
 WARNING_SCALE = 1.12
 CENTER_X = 300
 CENTER_Y = 320
 TARGETS = {
     LIGHTNING: (700, 860),
+    ULTRAFAST_LIGHTNING: (540, 860),
     GPU: (720, 480),
 }
 
@@ -106,7 +108,7 @@ def build(source, output, style):
             fit_outline(nerd, nerd_cmap[codepoint], font, name, *size)
 
         # A fixed-size sbix strike makes the entire font render poorly at normal
-        # terminal sizes. Both symbols now use tintable outlines instead.
+        # terminal sizes. The rebuilt symbols use tintable outlines instead.
         if "sbix" in font:
             del font["sbix"]
         for record in font["name"].names:

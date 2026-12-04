@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 
 from fontTools.colorLib.builder import LayerListBuilder, buildClipBox
@@ -41,6 +42,7 @@ SNACKS_GLYPHS = "󰝰󱄽󰓅"
 DASHBOARD_GLYPHS = "󰒲"
 # Which-key's profiler icon uses a Unicode character outside the PUA.
 UNICODE_GLYPH_ALIASES = {0x26A1: 0xF8800}
+MARKDOWN_BULLETS = {0x2022: 0xF8810, 0x25E6: 0xF8811, 0x25AA: 0xF8812}
 ICON_INVENTORY = """
 vim.opt.rtp:prepend(vim.env.KAEL_MINI_ICONS)
 local icons = require("mini.icons")
@@ -79,7 +81,7 @@ def icon_inventory(mini_icons, which_key):
     return json.loads(result.stdout)
 
 
-def add_outline(font, nerd, codepoint, alias):
+def add_outline(font, nerd, codepoint, alias, box=(1100, 989), center=(600, 355.5)):
     cmap = font.getBestCmap()
     if codepoint in cmap:
         source, name = font, cmap[codepoint]
@@ -90,10 +92,9 @@ def add_outline(font, nerd, codepoint, alias):
 
     width = original.xMax - original.xMin
     height = original.yMax - original.yMin
-    # Use the same two-cell artwork box as the Starship package and Python glyphs.
-    scale = min(1100 / width, 989 / height)
-    left = 600 - scale * (original.xMin + original.xMax) / 2
-    bottom = 355.5 - scale * (original.yMin + original.yMax) / 2
+    scale = min(box[0] / width, box[1] / height)
+    left = center[0] - scale * (original.xMin + original.xMax) / 2
+    bottom = center[1] - scale * (original.yMin + original.yMax) / 2
     pen = TTGlyphPen(font["glyf"])
     original.draw(TransformPen(pen, (scale, 0, 0, scale, left, bottom)), table)
     set_outline(font, alias, pen.glyph())
@@ -176,10 +177,16 @@ def main():
     xdg_data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
     parser.add_argument("--mini-icons", type=Path, default=xdg_data / "nvim/lazy/mini.icons")
     parser.add_argument("--which-key", type=Path, help="Which-key checkout, next to mini.icons by default")
+    parser.add_argument("--md-render", type=Path, help="md-render.nvim checkout, next to mini.icons by default")
     args = parser.parse_args()
     which_key = args.which_key or args.mini_icons.with_name("which-key.nvim")
     inventory = icon_inventory(args.mini_icons, which_key)
     glyphs = set(inventory["glyphs"]) | set(STATUSLINE_GLYPHS + TROUBLE_GLYPHS + SNACKS_GLYPHS + DASHBOARD_GLYPHS)
+    md_render = args.md_render or args.mini_icons.with_name("md-render.nvim")
+    if args.md_render or md_render.is_dir():
+        for filename in ("markdown.lua", "icons.lua", "content_builder.lua"):
+            source = (md_render / "lua/md-render" / filename).read_text(encoding="utf-8")
+            glyphs.update(re.findall(r"[\uE000-\uF8FF\U000F0000-\U000F1FFF]", source))
     sources = json.loads((ROOT / "config/starship/icon-sources.json").read_text())["sources"]
     brand_codepoints = {key: int(value["codepoint"], 16) for key, value in sources.items() if key != "git"}
     brand_codepoints["python"] = 0xE606
@@ -218,7 +225,10 @@ def main():
                 outlines[str(codepoint)] = alias
 
             compact = add_compact_glyphs(font, set(outlines.values()).union(filetypes.values()))
-            data = {"filetypes": filetypes, "glyphs": outlines, "compact": compact}
+            for codepoint, alias in MARKDOWN_BULLETS.items():
+                add_outline(font, nerd, codepoint, alias, box=(380, 380), center=(300, 320))
+            data = {"filetypes": filetypes, "glyphs": outlines, "compact": compact,
+                    "markdown_bullets": MARKDOWN_BULLETS}
             if manifest is not None and manifest != data:
                 raise ValueError("Regular and Bold statusline coverage differs")
             manifest = data

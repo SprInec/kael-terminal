@@ -146,7 +146,9 @@ def nvim_config_files():
         mapping["nvim/init.lua"] = init_lua
 
     for relative in ("lazy-lock.json", "lua/config/lazy.lua", "lua/config/options.lua",
-                     "lua/plugins/appearance.lua", "lua/plugins/editor.lua", *extensions):
+                     "lua/plugins/appearance.lua", "lua/plugins/editor.lua",
+                     "lua/plugins/markdown.lua", "lua/kael/markdown-sixel.lua",
+                     "lua/kael/markdown-math.lua", "lua/kael/render-markdown-math.cjs", *extensions):
         mapping[f"nvim/{relative}"] = nvim / relative
     return mapping
 

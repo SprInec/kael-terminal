@@ -121,7 +121,7 @@ def update_window_pixels(fd, cell_width, cell_height):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, width, height))
 
 
-def run_with_preview(arguments, mode):
+def run_with_preview(arguments, mode, executable):
     with tempfile.TemporaryDirectory(prefix="codex-tabby-") as directory:
         # In tmux, keep the pane's key and color capabilities and let tmux parse Sixel natively.
         term = "tmux-sixel" if mode == "tmux" else "xterm-sixel"
@@ -146,9 +146,6 @@ def run_with_preview(arguments, mode):
         else:
             configure_tabby_window_pixels()
 
-        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        preview = data / "kael-terminal/codex-preview/codex"
-        executable = preview if preview.is_file() and os.access(preview, os.X_OK) else "codex"
         command = [executable, "-c", "tui.fullscreen_transcript=true", *arguments]
         result = subprocess.run(command, env=env)
         return result.returncode if result.returncode >= 0 else 128 - result.returncode
@@ -169,20 +166,26 @@ def configure_tabby_window_pixels():
 
 
 def main(arguments):
+    cli = Path.home() / ".local/bin/codex"
+    executable = str(cli) if cli.is_file() and os.access(cli, os.X_OK) else "codex"
     if arguments[:1] != ["--tabby-default"]:
         mode = tabby_terminal_mode()
         if mode is None:
             raise RuntimeError("请在 Tabby 的本地标签页或已启用 Sixel 的 tmux 窗格中运行此脚本。")
-        return run_with_preview(arguments, mode)
+        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        preview = data / "kael-terminal/codex-preview/codex"
+        if preview.is_file() and os.access(preview, os.X_OK):
+            executable = str(preview)
+        return run_with_preview(arguments, mode, executable)
 
     arguments = arguments[1:]
     mode = tabby_terminal_mode() if uses_interactive_preview(arguments) else None
     if mode:
         try:
-            return run_with_preview(arguments, mode)
+            return run_with_preview(arguments, mode, executable)
         except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
             print(f"Tabby 图片预览：{error}", file=sys.stderr)
-    os.execvp("codex", ["codex", *arguments])
+    os.execvp(executable, [executable, *arguments])
 
 
 if __name__ == "__main__":

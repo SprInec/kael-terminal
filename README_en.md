@@ -249,6 +249,7 @@ Kael customizes the Catppuccin Mocha palette and the glyphs and spacing in Luali
 | `init.lua` and `lua/config/lazy.lua` | Check the Neovim version, then install and load lazy.nvim, LazyVim, and extras |
 | `lua/config/options.lua` | Enables automatic formatting, hides the idle command line, and adds an existing Mason binary directory to `PATH` |
 | `lua/plugins/appearance.lua` and `editor.lua` | Configure the theme, cursor animation, language servers, and formatters |
+| `lua/plugins/markdown.lua` | Configure Markdown rendering, editing, table tools, and browser preview |
 | `lua/plugins/kael-statusline.lua` and `lua/kael/statusline-icons.json` | Customize icon sizes and spacing and provide filetype glyphs for the status line and pickers |
 | `lua/kael/tmux-statusline.lua` | Shares the current Lualine mode color with the containing tmux pane |
 | `lua/plugins/gitoui.lua` and `lazy-lock.json` | Define the Gitoui launcher and shortcuts, and record plugin versions |
@@ -284,6 +285,10 @@ This table covers the direct entries in the [plugin lockfile](config/nvim/lazy-l
 | trouble.nvim | Presents diagnostics and other lists | Press `Space x x` to open diagnostics |
 | todo-comments.nvim | Highlights and finds TODO and FIXME comments | Press `Space s t` to open the TODO picker |
 | persistence.nvim | Saves and restores editing sessions | Press `Space q s` to restore the current directory's session |
+| md-render.nvim | Live Markdown preview in Neovim. Inline images in Tabby use Sixel and need FFmpeg and Chafa. Mermaid also needs `mmdc` | `Space m s` opens the preview on the right, `Ctrl+w c` closes it when focused, and `Space m v` switches the current window between source and preview |
+| markdown.nvim | Edits lists and tasks and navigates by heading | `Space m n` adds a list item, `Space m x` toggles a task, and `Space m o` opens the outline |
+| mkdnflow.nvim | Edits tables and follows notebook links | `Space m t f` formats the table, `Space m t r` adds a row, `Space m t c` adds a column, and `Space m l` follows a notebook link |
+| markdown-preview.nvim | Shows a live Markdown preview in the browser | `Space m p` toggles preview. Installing preview dependencies requires Node.js and npm |
 | nvim-treesitter | Parses syntax trees | Run `:TSInstall lua` to install the Lua parser |
 | nvim-treesitter-textobjects | Uses syntax trees to navigate code structures | With a parser installed, press `]f` to jump to the start of the next function |
 | nvim-ts-autotag | Closes tags and keeps tag names in sync | Type `<div>` in a supported filetype to see the closing tag |
@@ -295,6 +300,8 @@ This table covers the direct entries in the [plugin lockfile](config/nvim/lazy-l
 | venv-selector.nvim | Switches Python virtual environments | Open a Python file and run `:VenvSelect` |
 | conform.nvim | Runs formatters | Use `:ConformInfo` to see the formatters for the current file |
 | nvim-lint | Runs external linters and reports diagnostics | Edit a supported file and press `Space c d` to inspect line diagnostics |
+
+The Markdown split uses local KaTeX for formulas. It supports `$...$`, `\(...\)`, `$$...$$`, `\[...\]`, `math` fences, and LaTeX environments such as `equation`, `align`, and `gather`. Formula images use Neovim's graphics channel. The renderer uses KaTeX and Puppeteer from the local Mermaid CLI installation.
 
 ## Git and Gitoui
 
@@ -351,14 +358,15 @@ Try “List this repository's installation entry points and explain how desktop 
 | --- | --- |
 | Codex configuration | Deploys to `${CODEX_HOME:-$HOME/.codex}/config.toml`. It selects the Ada theme, `gpt-6.2-sol`, and `xhigh` reasoning. Model availability depends on the signed-in account |
 | Ada status line provider | A Python MCP provider displays model and reasoning details, available weekly quota and context, and Git changes. Open an interactive session in a repository to see it |
-| Tabby image preview | The Zsh wrapper enables full-screen previews in local Tabby tabs and compatible Sixel tmux panes. Run `command codex` to invoke the CLI directly, or use `codex --no-alt-screen` to keep terminal scrollback |
+| Tabby image preview | The Zsh wrapper prefers `~/.local/bin/codex` for full-screen previews in local Tabby tabs and compatible Sixel tmux panes. Use `codex --no-alt-screen` to keep terminal scrollback |
 
-The responsive sidebar build requires Rust 1.99.1 and the `libcap-dev` and `libssl-dev` development packages. After installation, the Tabby `codex` wrapper picks up the build automatically. Sidebar images scale proportionally to the available width and height, up to 768 pixels on the longest edge.
+The responsive sidebar build requires Rust 1.99.1 and the `libcap-dev` and `libssl-dev` development packages. The commands below build and launch the preview manually. Sidebar images scale proportionally to the available width and height, up to 768 pixels on the longest edge.
 
 ```bash
 rustup toolchain install 1.99.1 --profile minimal
 ./vendor/codex/build.sh
 ./install.sh
+python3 "${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/codex-tabby-preview.py"
 ```
 
 [Codex configuration, status line, and preview wrapper](config/codex/)
