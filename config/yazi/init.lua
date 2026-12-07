@@ -64,35 +64,20 @@ function Tabs:redraw()
   local count, active = #cx.tabs, cx.tabs.idx
   local inner, outer = th.tabs.sep_inner, th.tabs.sep_outer
   local style = self:style()
-  local inactive_bg = style.inactive:bg()
-  local cap_width = ui.Line {
-    outer.open,
-    active > 1 and inner.open or "",
-    active < count and inner.close or "",
-    outer.close,
-  }:width()
-  local max = math.floor(math.max(0, self._area.w - cap_width) / count)
+  local separators_width = ui.Line(inner.close):width() * (count - 1) + ui.Line(outer.close):width()
+  local max = math.floor(math.max(0, self._area.w - separators_width) / count)
   local lines, pos = {}, 0
 
   for i = 1, count do
     local selected = i == active
     local tab_style = selected and style.active or style.inactive
-    local bg = tab_style:bg()
-    local spans = {}
-    if i == 1 then
-      spans[#spans + 1] = ui.Span(outer.open):fg(bg):bg(App.bg())
-    elseif selected then
-      spans[#spans + 1] = ui.Span(inner.open):fg(bg):bg(inactive_bg)
-    end
-
     local name = ui.truncate(string.format(" %d %s ", i, cx.tabs[i].name), { max = max })
-    spans[#spans + 1] = ui.Span(name):style(tab_style)
-
-    if i == count then
-      spans[#spans + 1] = ui.Span(outer.close):fg(bg):bg(App.bg())
-    elseif selected then
-      spans[#spans + 1] = ui.Span(inner.close):fg(bg):bg(inactive_bg)
-    end
+    local next_bg = i == count and App.bg() or (i + 1 == active and style.active or style.inactive):bg()
+    local separator = i == count and outer.close or inner.close
+    local spans = {
+      ui.Span(name):style(tab_style),
+      ui.Span(separator):fg(tab_style:bg()):bg(next_bg),
+    }
 
     local line = ui.Line(spans)
     lines[#lines + 1] = line

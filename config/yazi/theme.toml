@@ -15,11 +15,14 @@ count_selected = { fg = "#17210f", bg = "#d7c183" }
 [tabs]
 active = { fg = "#17210f", bg = "#b1e969", bold = true }
 inactive = { fg = "#a5bb8b", bg = "#293322" }
+sep_inner = { open = "", close = "" }
+sep_outer = { open = "", close = "" }
 
 [indicator]
 parent = { fg = "#dce5d3", bg = "#293322", reversed = false }
 current = { fg = "#dce5d3", bg = "#3b452c", reversed = false }
 preview = { fg = "#b1e969", underline = true }
+padding = { open = "▐", close = "▌" }
 
 [mode]
 normal_main = { fg = "#17210f", bg = "#b1e969", bold = true }
