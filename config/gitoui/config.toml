@@ -1,6 +1,7 @@
 [core.option]
 theme = "kael-tmux"
 graph_renderer = "auto"
+check_updates = false
 
 [ui.common]
 diff_mode = "side-by-side-enhanced"

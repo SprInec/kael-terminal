@@ -4,8 +4,8 @@ set -eu
 src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 data=${XDG_DATA_HOME:-"$HOME/.local/share"}
 destination=${1:-"$data/kael-terminal/bin/gitoui"}
-version=0.5.0
-expected=55d66be11bd00f5c50d5727cc94fc9f67e6c61b28dafacd92646d5944143743f
+version=0.5.5
+expected=c7d8851b6d0df7cc64fdd1a67cbeceb989c38e17490b5513dfbb9abd3aa8e937
 url="https://static.crates.io/crates/gitoui/gitoui-$version.crate"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/kael-gitoui.XXXXXX")

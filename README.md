@@ -22,9 +22,10 @@
 | --- | --- |
 | 系统与架构 | 使用 APT 的 Ubuntu 或 Debian，`x86_64` 或 `aarch64` |
 | 安装入口 | Git、Bash 和 Python 3.10 或更新版本。用日常账户运行，脚本会在安装系统软件包时调用 `sudo` |
-| 网络 | 完整安装需要访问 APT 软件源、GitHub、Node.js 下载站和 npm |
+| 网络 | 完整安装需要访问 APT 软件源、GitHub、Node.js 下载站、npm 和 Cargo 软件包源 |
 | 桌面环境 | 默认安装 Tabby 和字体。部署前退出正在运行的 Tabby |
-| 可选组件 | 自行安装 Neovim 和 Tree-sitter CLI。Gitoui、Tudo 和 SSHub 提供独立的 Rust 构建脚本。已有 `~/anaconda3` 时可使用 Conda |
+| Rust 工具链 | 默认构建 Gitoui 和 SSHub，需预装 Rust 与 Cargo。Gitoui 要求 Rust 1.88+；两者已用 1.97.1 验证 |
+| 可选组件 | 自行安装 Neovim 和 Tree-sitter CLI。已有 `~/anaconda3` 时可使用 Conda |
 
 ### 首次安装
 
@@ -43,10 +44,9 @@ exec zsh -l
 
 | 场景 | 命令 | 结果 |
 | --- | --- | --- |
-| 完整桌面安装 | `./bootstrap.sh` | 安装系统依赖、固定版本工具、Tabby 和插件，构建 tmux 并部署配置与字体 |
-| 无桌面安装 | `./bootstrap.sh --headless` | 安装命令行工具并部署配置，跳过 Tabby、桌面字体和 Yazi 字形插件 |
-| 安装 SSHub | `./bootstrap.sh --with-sshub` | 增加 SSHub 源码构建，可与 `--headless` 一起使用。提前准备 Rust 和 Cargo |
-| 系统依赖已备齐 | `./bootstrap.sh --skip-apt` | 跳过 APT，继续下载、构建和部署。提前准备 Python 3.10+ 和 `zsh`，桌面模式还需要 `tabby` |
+| 完整桌面安装 | `./bootstrap.sh` | 安装系统依赖和固定版本工具，构建 tmux、Gitoui、SSHub，部署 Tabby、配置与字体 |
+| 无桌面安装 | `./bootstrap.sh --headless` | 同样安装命令行工具并构建 Gitoui、SSHub，跳过 Tabby、桌面字体和 Yazi 字形插件 |
+| 系统依赖已备齐 | `./bootstrap.sh --skip-apt` | 跳过 APT，继续下载、构建和部署。提前准备 Python 3.10+、`zsh`、`libdbus-1-dev` 和 Rust/Cargo，桌面模式还需要 `tabby` |
 | 仅部署配置 | `./install.sh` 或 `./install.sh --headless` | 写入配置。桌面模式部署本地 Tabby 插件，第三方 npm 插件由完整安装提供 |
 | 检查安装 | `./install.sh doctor` 或 `./install.sh doctor --headless` | 列出主要可执行文件的位置，并按模式检查定制 tmux 和 Tabby 插件 |
 
@@ -54,15 +54,14 @@ exec zsh -l
 
 ### 组件版本
 
-版本来自仓库中的安装清单。APT 软件包版本由系统软件源决定。
+版本来自仓库中的下载清单和构建脚本。APT 软件包版本由系统软件源决定。
 
 | 来源 | 组件 |
 | --- | --- |
-| 固定下载包 | Starship 1.26.0、Yazi 和 `ya` 26.9.1、zoxide 0.10.0、fzf 0.75.0、eza 0.23.5、dust 1.2.6、btop 1.4.8、Atuin 18.24.3、bat 0.26.1、Glow 3.0.0、Node.js 22.23.5（含 npm） |
+| 固定下载包 | Starship 1.26.0、Yazi 和 `ya` 26.9.1、ouch 0.8.3、Tudo 1.1.0、zoxide 0.10.0、fzf 0.75.0、eza 0.23.5、dust 1.2.6、btop 1.4.8、Atuin 18.24.3、bat 0.26.1、Glow 3.0.0、Node.js 22.23.5（含 npm） |
 | npm | Codex CLI 0.171.0 |
-| 本地构建 | tmux 使用随仓库分发的独立边框源码快照和 Kael 补丁 |
+| 本地构建 | tmux 使用随仓库分发的独立边框源码快照和 Kael 补丁；Gitoui 0.5.5 和 SSHub 0.22.3 使用固定源码与本地补丁 |
 | 桌面组件 | Tabby 1.0.238、4 个锁定版本的 npm 插件、2 个本地插件、2 套字体 |
-| 可选构建 | Gitoui 0.5.0、Tudo 1.1.0、SSHub 0.22.3 |
 
 安装器校验下载包的 SHA-256。可在 [下载清单](libexec/releases.tsv)和 [Tabby 插件锁文件](config/tabby/plugins/package-lock.json)中查询版本。
 
@@ -102,9 +101,11 @@ Kael 主题将 tmux 的绿系配色应用到文件列表、快捷键提示、输
 
 可选插件由 `ya pkg` 管理。运行 `ya pkg add yazi-rs/plugins:git yazi-rs/plugins:piper yazi-rs/plugins:toggle-pane MasouShizuka/projects ndtoan96/ouch` 后，运行 `./install.sh` 写入已安装插件的配置。Markdown 和 CSV 分别用 Glow 和 bat 预览，`C` 使用 ouch 打包，`T` 最大化或恢复预览栏，`t p` 显示或隐藏预览栏。`t s` 保存项目，`t l` 选择项目，`t L` 恢复最近的项目。[Yazi 插件配置](config/yazi/plugin-settings/)
 
+Bootstrap 安装 ouch 0.8.3，并部署 Zsh 补全和手册页。命令行可用 `ouch compress file1 file2 archive.zip` 打包，用 `ouch decompress archive.zip` 解压，用 `ouch list archive.zip` 查看内容。ouch 没有独立的用户配置文件；Yazi 的预览参数和 `C` 按键位于[插件配置](config/yazi/plugin-settings/ouch/)。
+
 ### SSHub 远程文件传输
 
-SSHub 读取 `~/.ssh/config` 中的主机，可用本地／远程双栏浏览及传输文件。先准备 Rust 和 Cargo（已用 1.97.1 验证），然后运行 `./bootstrap.sh --with-sshub`。只补装 SSHub 时，备齐 `libdbus-1-dev`、`pkg-config`、`build-essential`、`patch`、`perl` 和 `openssh-client`，再运行 `./vendor/sshub/build.sh`。构建会校验上游源码的 SHA-256、应用 Kael 界面补丁，并使用锁定依赖将程序安装到 Kael 的工具目录。桌面和无桌面部署都会写入默认配置和主题。
+SSHub 读取 `~/.ssh/config` 中的主机，可用本地／远程双栏浏览及传输文件。`./bootstrap.sh` 和 `./bootstrap.sh --headless` 都会默认构建 SSHub。只重建 SSHub 时，备齐 Rust/Cargo、`libdbus-1-dev`、`pkg-config`、`build-essential`、`patch`、`perl` 和 `openssh-client`，再运行 `./vendor/sshub/build.sh`。构建会校验上游源码的 SHA-256、应用 Kael 界面补丁，并使用锁定依赖将程序安装到 Kael 的工具目录。桌面和无桌面部署都会写入默认配置和主题。
 
 运行 `sshub` 后，按 `F6` 搜索主机，或按 `2` 打开 SFTP。选中主机后按 `Enter` 连接，用 `Tab` 切换面板，用 `←` 或 `→` 将文件加入队列，再按 `c` 开始传输。Kael 主题用深灰绿作为底色，浅绿突出当前标签、选中行和焦点面板。默认关闭启动动画、主动 Ping 和启动更新检查。 [构建脚本](vendor/sshub/build.sh) · [配置与主题](config/sshub/) · [SSHub 按键指南](https://github.com/Petyok/SSHub/blob/v0.22.3/README.md#keybindings)
 
@@ -321,15 +322,14 @@ git log --oneline --graph --decorate -15
 
 ### 安装和使用 Gitoui
 
-Gitoui 是终端 Git 客户端，适合查看分支与提交图、比较文件改动和处理冲突。配置默认使用 `kael-tmux` 主题、自动选择图形后端、增强并排差异与三栏冲突视图。准备好 Rust 和 Cargo **1.88+**，从仓库根目录运行以下命令。
+Gitoui 是终端 Git 客户端，适合查看分支与提交图、比较文件改动和处理冲突。配置默认使用 `kael-tmux` 主题、自动选择图形后端、增强并排差异与三栏冲突视图。Bootstrap 默认构建 0.5.5 版本；安装后可运行：
 
 ```sh
-./vendor/gitoui/build.sh
 gitoui --version
 gitoui --graph-renderer ascii -n 100
 ```
 
-安装路径为 `${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/gitoui`。支持 Sixel 的客户端可运行 `gitoui --graph-renderer sixel`。LazyVim 的 Gitoui 快捷键会在兼容的 Sixel tmux 会话中打开新窗口，其他会话使用 Snacks 终端与文本图。
+安装路径为 `${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/gitoui`。Kael Zsh 会优先使用这个带补丁的版本；可用 `type -a gitoui` 检查实际执行路径。配置关闭 Gitoui 的自动更新检查，因为官方更新会安装未带本地补丁的二进制文件。只重建 Gitoui 时运行 `./vendor/gitoui/build.sh`。支持 Sixel 的客户端可运行 `gitoui --graph-renderer sixel`。LazyVim 的 Gitoui 快捷键会在兼容的 Sixel tmux 会话中打开新窗口，其他会话使用 Snacks 终端与文本图。
 
 | 要做什么 | 操作 |
 | --- | --- |
@@ -339,7 +339,7 @@ gitoui --graph-renderer ascii -n 100
 | 编辑提交消息 | 核对已暂存的文件后，按 `w` 打开提交消息编辑器，`Ctrl+Enter` 或 `Ctrl+S` 提交 |
 | 查看帮助或返回 | `?` 查看当前按键，`Esc` 返回，`q` 退出主视图 |
 
-构建脚本校验 Gitoui 0.5.0 源码包、固定 Cargo 依赖并应用本地补丁。`sixel-node-aspect` 校正节点比例，`tabby-sixel-and-smooth-graph` 调整 Tabby 的 Sixel 与平滑连线，`terminal-graph-antialiasing` 改善绘图边缘，`compact-footer` 缩短底栏，`utf8-dialog-input` 修复标签名和其他对话框输入的 UTF‑8 光标处理。[Gitoui 配置](config/gitoui/) · [构建脚本与补丁](vendor/gitoui/)
+构建脚本校验 Gitoui 0.5.5 源码包、固定 Cargo 依赖并应用本地补丁。`sixel-node-aspect` 校正节点比例，`tabby-sixel-and-smooth-graph` 调整 Tabby 的 Sixel 与平滑连线，`terminal-graph-antialiasing` 改善绘图边缘，`compact-footer` 缩短底栏，`utf8-dialog-input` 修复标签名和其他对话框输入的 UTF‑8 光标处理。[Gitoui 配置](config/gitoui/) · [构建脚本与补丁](vendor/gitoui/)
 
 ## Codex CLI
 
@@ -375,12 +375,11 @@ python3 "${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/codex-tabby-preview.
 
 ### Tudo
 
-Tudo 提供多列表待办和独立的 Markdown 笔记本。使用 Rust 和 Cargo **1.95+** 构建 Kael 版本。首次运行时选择本机数据目录。
+Tudo 提供多列表待办和独立的 Markdown 笔记本。Bootstrap 默认下载并校验官方 1.1.0 预编译包，安装到 Kael 的 `bin/tudo`。已有配置若使用 `kael-tmux` 主题，Bootstrap 会在部署时先备份，再改为官方支持的 `catppuccin-mocha`。`./install.sh rollback` 可恢复旧配置；旧主题需要配套的补丁构建版。首次运行时选择本机数据目录。
 
 ```sh
-./vendor/tudo/build.sh
 tudo --version
-TUDO_THEME=kael-tmux tudo
+tudo
 ```
 
 | 按键 | 操作 |
@@ -393,7 +392,7 @@ TUDO_THEME=kael-tmux tudo
 | `T`、`S` | 选择主题、查看应用设置与数据位置 |
 | `?`、`q` | 查看当前标签页帮助、退出 |
 
-构建脚本校验 Tudo 1.1.0 源码并安装至 `~/.local/bin/tudo`。`kael-tmux-theme.patch` 添加可通过主题选择器启用的配色，`input-cursor.patch` 改善单行、多行及宽字符的光标定位。Tudo 将列表和笔记分别保存为 JSON 和 Markdown，通过 `S` 可查看配置与存储路径。[构建脚本与补丁](vendor/tudo/) · [Tudo 使用指南](https://github.com/jolleyDesign/tudo)
+官方预编译包不含仓库的 Kael 主题和光标补丁。需要这些改动时，可用 Rust 和 Cargo **1.95+** 运行 `./vendor/tudo/build.sh "${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/tudo"` 覆盖默认程序，然后使用 `TUDO_THEME=kael-tmux tudo`。再次运行 Bootstrap 会恢复官方包。Tudo 将列表和笔记分别保存为 JSON 和 Markdown，通过 `S` 可查看配置与存储路径。[构建脚本与补丁](vendor/tudo/) · [Tudo 使用指南](https://github.com/jolleyDesign/tudo)
 
 ## 系统工具与运行时
 
@@ -424,6 +423,7 @@ TUDO_THEME=kael-tmux tudo
 | Tabby | [config/tabby/](config/tabby/) | `~/.config/tabby/config.yaml` 和 `~/.config/tabby/plugins/`，包含插件链接 |
 | Vim / Neovim | [vim](config/vim/) · [nvim](config/nvim/) | `~/.vimrc`、`~/.config/nvim/` |
 | Yazi / Glow / btop | [yazi](config/yazi/) · [glow](config/glow/) · [btop](config/btop/) | `~/.config/` 下各自的应用目录 |
+| ouch | [下载清单](libexec/releases.tsv) · [Yazi 插件配置](config/yazi/plugin-settings/ouch/) | `~/.local/share/kael-terminal/bin/ouch`，补全和手册位于同一 Kael 数据目录的 `share/` 下 |
 | Codex | [config/codex/](config/codex/) | `~/.codex/config.toml`、`~/.codex/statusline/ada-usage-statusline/statusline.py`、`~/.local/share/kael-terminal/codex-tabby-preview.py` |
 | Gitoui | [config/gitoui/](config/gitoui/) | `~/.config/gitoui/` |
 | SSHub | [config/sshub/](config/sshub/) | `~/.local/share/sshub/profiles/default/`，设置 `SSHUB_CONFIG_DIR` 可指定配置目录 |
@@ -455,7 +455,7 @@ TUDO_THEME=kael-tmux tudo
 
 | 现象 | 检查方法 |
 | --- | --- |
-| 新命令找不到 | 用 `./install.sh doctor` 查看安装路径，执行 `exec zsh -l` 后用 `command -v 工具名` 确认。Neovim、Gitoui 和 Tudo 需单独检查版本 |
+| 新命令找不到 | 用 `./install.sh doctor` 查看安装路径，执行 `exec zsh -l` 后用 `command -v 工具名` 确认。Neovim 需单独检查版本 |
 | 找不到 tmux 会话 | 从启动会话时的终端运行 `kael-tmux list-sessions`，或在 tmux 外用原来的 `KAEL_TMUX_MODE` 选择对应套接字。可用 `KAEL_TMUX_BIN` 指向兼容构建 |
 | 图标缺失或边框错位 | 用 `fc-match 'Kael Starship Prompt Icons'` 确认字体。Tabby 设置应使用 xterm Canvas、Kael 字体和本地边框插件。修改后重启 Tabby |
 | Gitoui 或 Codex 图片只显示文本或不可用 | 在 Tabby 中启用 Sixel，并在 tmux 中查询 `#{sixel_support}` 和 `#{client_termfeatures}`。Gitoui 可用 `--graph-renderer ascii` 查看文本提交图 |

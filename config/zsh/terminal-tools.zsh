@@ -20,6 +20,18 @@ autoload -Uz compinit
 compinit
 zstyle ':completion:*' menu select
 
+# Prefer the pinned ouch completion; also support a user-installed copy.
+if [[ -r "$_kael_data/kael-terminal/share/zsh/site-functions/_ouch" ]]; then
+  autoload -Uz "$_kael_data/kael-terminal/share/zsh/site-functions/_ouch"
+  compdef _ouch ouch
+elif [[ -r "$_kael_data/zsh/site-functions/_ouch" ]]; then
+  autoload -Uz "$_kael_data/zsh/site-functions/_ouch"
+  compdef _ouch ouch
+fi
+if [[ -d "$_kael_data/kael-terminal/share/man/man1" ]]; then
+  export MANPATH="$_kael_data/kael-terminal/share/man:${MANPATH-}"
+fi
+
 alias ll='ls -alF'
 alias la='ls -A'
 alias l='ls -CF'

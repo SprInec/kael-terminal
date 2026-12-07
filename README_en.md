@@ -22,9 +22,10 @@ A terminal workspace for Ubuntu and Debian. Navigate projects with Zsh and Stars
 | --- | --- |
 | OS and architecture | Ubuntu or Debian with APT, on `x86_64` or `aarch64` |
 | Installer | Git, Bash, and Python 3.10 or later. Run as your regular user. The script calls `sudo` for system package installation |
-| Network | Full installation needs access to APT repositories, GitHub, Node.js downloads, and npm |
+| Network | Full installation needs access to APT repositories, GitHub, Node.js downloads, npm, and the Cargo registry |
 | Desktop environment | The default installer sets up Tabby and fonts. Quit Tabby before deployment |
-| Optional components | Install Neovim and the Tree-sitter CLI separately. Gitoui, Tudo, and SSHub have standalone Rust build scripts. Conda integration uses an existing `~/anaconda3` installation |
+| Rust toolchain | The default installation builds Gitoui and SSHub. Install Rust and Cargo first. Gitoui requires Rust 1.88+; both builds were tested with 1.97.1 |
+| Optional components | Install Neovim and the Tree-sitter CLI separately. Conda integration uses an existing `~/anaconda3` installation |
 
 ### First installation
 
@@ -43,10 +44,9 @@ On an SSH host or a system without a desktop, preview with `./bootstrap.sh --hea
 
 | Scenario | Command | Result |
 | --- | --- | --- |
-| Full desktop installation | `./bootstrap.sh` | Installs system dependencies, pinned tools, Tabby, and plugins, builds tmux, and deploys configuration and fonts |
-| Headless installation | `./bootstrap.sh --headless` | Installs command-line tools and deploys configuration, skipping Tabby, desktop fonts, and the Yazi glyph plugin |
-| Install SSHub | `./bootstrap.sh --with-sshub` | Builds SSHub from source and works with `--headless`. Install Rust and Cargo first |
-| System dependencies already installed | `./bootstrap.sh --skip-apt` | Skips APT and continues with downloads, builds, and deployment. Requires Python 3.10+ and `zsh`. Desktop mode also requires `tabby` on your PATH |
+| Full desktop installation | `./bootstrap.sh` | Installs system dependencies and pinned tools, builds tmux, Gitoui, and SSHub, then deploys Tabby, configuration, and fonts |
+| Headless installation | `./bootstrap.sh --headless` | Also installs command-line tools and builds Gitoui and SSHub, skipping Tabby, desktop fonts, and the Yazi glyph plugin |
+| System dependencies already installed | `./bootstrap.sh --skip-apt` | Skips APT and continues with downloads, builds, and deployment. Requires Python 3.10+, `zsh`, `libdbus-1-dev`, and Rust/Cargo. Desktop mode also requires `tabby` |
 | Configuration only | `./install.sh` or `./install.sh --headless` | Deploys configuration. Desktop mode deploys the local Tabby plugins. The full installer supplies third-party npm plugins |
 | Check installation | `./install.sh doctor` or `./install.sh doctor --headless` | Reports the locations of the main executables and checks the custom tmux build and applicable Tabby plugins |
 
@@ -54,15 +54,14 @@ Use `--dry-run` to preview installation or configuration deployment. Deployment 
 
 ### Component versions
 
-These versions come from the repository's installation manifests. System repositories supply the APT package versions.
+These versions come from the repository's download manifest and build scripts. System repositories supply the APT package versions.
 
 | Source | Components |
 | --- | --- |
-| Pinned downloads | Starship 1.26.0, Yazi and `ya` 26.9.1, zoxide 0.10.0, fzf 0.75.0, eza 0.23.5, dust 1.2.6, btop 1.4.8, Atuin 18.24.3, bat 0.26.1, Glow 3.0.0, Node.js 22.23.5 with npm |
+| Pinned downloads | Starship 1.26.0, Yazi and `ya` 26.9.1, ouch 0.8.3, Tudo 1.1.0, zoxide 0.10.0, fzf 0.75.0, eza 0.23.5, dust 1.2.6, btop 1.4.8, Atuin 18.24.3, bat 0.26.1, Glow 3.0.0, Node.js 22.23.5 with npm |
 | npm | Codex CLI 0.171.0 |
-| Local build | tmux built from the bundled independent-borders source snapshot and Kael patch |
+| Local build | tmux from the bundled independent-borders source and Kael patch; Gitoui 0.5.5 and SSHub 0.22.3 from pinned sources and local patches |
 | Desktop components | Tabby 1.0.238, four pinned npm plugins, two local plugins, and two bundled font families |
-| Optional builds | Gitoui 0.5.0, Tudo 1.1.0, and SSHub 0.22.3 |
 
 The installer checks the SHA-256 of download archives. See the [download manifest](libexec/releases.tsv) and [Tabby plugin lockfile](config/tabby/plugins/package-lock.json).
 
@@ -102,9 +101,11 @@ The Kael theme applies tmux's green palette to the file list, key hints, inputs,
 
 Install the optional plugins with `ya pkg add yazi-rs/plugins:git yazi-rs/plugins:piper yazi-rs/plugins:toggle-pane MasouShizuka/projects ndtoan96/ouch`, then run `./install.sh` to apply their settings. Glow previews Markdown and bat previews CSV. Use `C` to create an archive with ouch, `T` to maximize or restore the preview, and `t p` to show or hide it. Use `t s` to save a project, `t l` to choose a project, or `t L` to restore the last one. [Yazi plugin settings](config/yazi/plugin-settings/)
 
+Bootstrap installs ouch 0.8.3 along with Zsh completion and manual pages. Run `ouch compress file1 file2 archive.zip` to create an archive, `ouch decompress archive.zip` to extract it, or `ouch list archive.zip` to inspect it. Ouch has no separate user configuration file; the Yazi preview options and `C` binding are in the [plugin settings](config/yazi/plugin-settings/ouch/).
+
 ### SSHub remote file transfer
 
-SSHub reads hosts from `~/.ssh/config` and provides local and remote panes for browsing and transferring files. Install Rust and Cargo (tested with 1.97.1), then run `./bootstrap.sh --with-sshub`. To build SSHub on its own, install `libdbus-1-dev`, `pkg-config`, `build-essential`, `patch`, `perl`, and `openssh-client`, then run `./vendor/sshub/build.sh`. The build checks the upstream archive's SHA-256, applies the Kael UI patch, and installs to Kael's command directory using locked dependencies. Desktop and headless deployments both install the default profile configuration and theme.
+SSHub reads hosts from `~/.ssh/config` and provides local and remote panes for browsing and transferring files. Both `./bootstrap.sh` and `./bootstrap.sh --headless` build SSHub by default. To rebuild SSHub alone, install Rust/Cargo, `libdbus-1-dev`, `pkg-config`, `build-essential`, `patch`, `perl`, and `openssh-client`, then run `./vendor/sshub/build.sh`. The build checks the upstream archive's SHA-256, applies the Kael UI patch, and installs to Kael's command directory using locked dependencies. Desktop and headless deployments both install the default profile configuration and theme.
 
 Run `sshub` and press `F6` to find a host or `2` to open SFTP. Select a host and press `Enter` to connect. Press `Tab` to switch panes, `←` or `→` to queue a file, and `c` to start the transfer. The Kael theme uses dark graphite-green surfaces and lime accents for the active tab, selected row, and focused pane. Animations, automatic pings, and startup update checks are disabled by default. [Build script](vendor/sshub/build.sh) · [Configuration and theme](config/sshub/) · [SSHub key guide](https://github.com/Petyok/SSHub/blob/v0.22.3/README.md#keybindings)
 
@@ -321,15 +322,14 @@ After editing, use `git add -- README.md README_en.md` to stage the two manuals,
 
 ### Install and use Gitoui
 
-Gitoui is a Git TUI for browsing branches and commit graphs, comparing changes, and resolving conflicts. The configuration selects the `kael-tmux` theme, automatic graph rendering, enhanced side-by-side diffs, and a three-pane conflict view. Install Rust and Cargo **1.88+**, then run these commands from the repository root.
+Gitoui is a Git TUI for browsing branches and commit graphs, comparing changes, and resolving conflicts. The configuration selects the `kael-tmux` theme, automatic graph rendering, enhanced side-by-side diffs, and a three-pane conflict view. Bootstrap builds version 0.5.5 by default. After installation, run:
 
 ```sh
-./vendor/gitoui/build.sh
 gitoui --version
 gitoui --graph-renderer ascii -n 100
 ```
 
-The build installs to `${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/gitoui`. In a Sixel-capable client, run `gitoui --graph-renderer sixel`. The LazyVim shortcuts open a separate window in a compatible Sixel tmux session. Other sessions use a Snacks terminal with a text graph.
+The build installs to `${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/gitoui`. Kael Zsh prioritizes this patched binary; use `type -a gitoui` to check the resolved path. The configuration disables Gitoui's automatic update check because upstream updates install a binary without the local patches. Run `./vendor/gitoui/build.sh` to rebuild Gitoui alone. In a Sixel-capable client, run `gitoui --graph-renderer sixel`. The LazyVim shortcuts open a separate window in a compatible Sixel tmux session. Other sessions use a Snacks terminal with a text graph.
 
 | Task | Action |
 | --- | --- |
@@ -339,7 +339,7 @@ The build installs to `${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/gi
 | Write a commit message | Review staged files, then press `w` to open the message editor and `Ctrl+Enter` or `Ctrl+S` to commit |
 | Get help or go back | Press `?` for active shortcuts, `Esc` to go back, and `q` to quit from the main view |
 
-The build checks the Gitoui 0.5.0 archive, uses locked Cargo dependencies, and applies local patches. `sixel-node-aspect` adjusts node proportions, `tabby-sixel-and-smooth-graph` adjusts Sixel sizing and smooth edges for Tabby, `terminal-graph-antialiasing` smooths drawing edges, `compact-footer` shortens the footer, and `utf8-dialog-input` fixes UTF-8 cursor handling in tag names and other dialog inputs. [Gitoui configuration](config/gitoui/) · [Build script and patches](vendor/gitoui/)
+The build checks the Gitoui 0.5.5 archive, uses locked Cargo dependencies, and applies local patches. `sixel-node-aspect` adjusts node proportions, `tabby-sixel-and-smooth-graph` adjusts Sixel sizing and smooth edges for Tabby, `terminal-graph-antialiasing` smooths drawing edges, `compact-footer` shortens the footer, and `utf8-dialog-input` fixes UTF-8 cursor handling in tag names and other dialog inputs. [Gitoui configuration](config/gitoui/) · [Build script and patches](vendor/gitoui/)
 
 ## Codex CLI
 
@@ -375,12 +375,11 @@ python3 "${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/codex-tabby-preview.
 
 ### Tudo
 
-Tudo provides multiple task lists and a separate Markdown notebook. Use Rust and Cargo **1.95+** to build Kael's version. Choose a local data directory on first launch.
+Tudo provides multiple task lists and a separate Markdown notebook. Bootstrap downloads and checks the official 1.1.0 binary by default and installs it to Kael's `bin/tudo`. If an existing configuration uses the `kael-tmux` theme, Bootstrap backs it up and changes the theme to the supported `catppuccin-mocha`. `./install.sh rollback` can restore the old configuration; that theme requires the patched build. Choose a local data directory on first launch.
 
 ```sh
-./vendor/tudo/build.sh
 tudo --version
-TUDO_THEME=kael-tmux tudo
+tudo
 ```
 
 | Key | Action |
@@ -393,7 +392,7 @@ TUDO_THEME=kael-tmux tudo
 | `T` and `S` | Choose a theme or view application settings and data paths |
 | `?` and `q` | Show help for the active tab or quit |
 
-The build checks the Tudo 1.1.0 source archive and installs to `~/.local/bin/tudo`. `kael-tmux-theme.patch` adds a palette to the theme picker. `input-cursor.patch` improves cursor placement in single-line, multiline, and wide-character input. Tudo stores lists as JSON and notes as Markdown. Press `S` to find the configuration and storage paths. [Build script and patches](vendor/tudo/) · [Tudo usage guide](https://github.com/jolleyDesign/tudo)
+The official binary does not include the repository's Kael theme or cursor patches. To use those changes, build with Rust and Cargo **1.95+** using `./vendor/tudo/build.sh "${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/tudo"`, then run `TUDO_THEME=kael-tmux tudo`. Running Bootstrap again restores the official binary. Tudo stores lists as JSON and notes as Markdown. Press `S` to find the configuration and storage paths. [Build script and patches](vendor/tudo/) · [Tudo usage guide](https://github.com/jolleyDesign/tudo)
 
 ## System tools and runtimes
 
@@ -424,6 +423,7 @@ The table uses default paths. Deployment recognizes `XDG_CONFIG_HOME`, `XDG_DATA
 | Tabby | [config/tabby/](config/tabby/) | `~/.config/tabby/config.yaml` and `~/.config/tabby/plugins/`, including plugin links |
 | Vim / Neovim | [vim](config/vim/) · [nvim](config/nvim/) | `~/.vimrc`, `~/.config/nvim/` |
 | Yazi / Glow / btop | [yazi](config/yazi/) · [glow](config/glow/) · [btop](config/btop/) | Each application's directory under `~/.config/` |
+| ouch | [Download manifest](libexec/releases.tsv) · [Yazi plugin settings](config/yazi/plugin-settings/ouch/) | `~/.local/share/kael-terminal/bin/ouch`, with completion and manuals under `share/` in the same Kael data directory |
 | Codex | [config/codex/](config/codex/) | `~/.codex/config.toml`, `~/.codex/statusline/ada-usage-statusline/statusline.py`, `~/.local/share/kael-terminal/codex-tabby-preview.py` |
 | Gitoui | [config/gitoui/](config/gitoui/) | `~/.config/gitoui/` |
 | SSHub | [config/sshub/](config/sshub/) | `~/.local/share/sshub/profiles/default/`. Set `SSHUB_CONFIG_DIR` to choose the configuration directory |
@@ -455,7 +455,7 @@ The [Starship icon manifest](config/starship/icon-sources.json) records the sour
 
 | Symptom | What to check |
 | --- | --- |
-| A new command is missing | Use `./install.sh doctor` to check installation paths, run `exec zsh -l`, then confirm with `command -v TOOL`. Check Neovim, Gitoui, and Tudo versions separately |
+| A new command is missing | Use `./install.sh doctor` to check installation paths, run `exec zsh -l`, then confirm with `command -v TOOL`. Check the Neovim version separately |
 | A tmux session is missing | Run `kael-tmux list-sessions` from the client used to start it, or select the original `KAEL_TMUX_MODE` from outside tmux. Use `KAEL_TMUX_BIN` to select a compatible build |
 | Glyphs are missing or borders are misaligned | Run `fc-match 'Kael Starship Prompt Icons'`. In Tabby, check xterm Canvas, the Kael font, and the local border plugin. Restart Tabby after changing these settings |
 | Gitoui or Codex image rendering is unavailable | Enable Sixel in Tabby and check `#{sixel_support}` and `#{client_termfeatures}` in tmux. Gitoui supports `--graph-renderer ascii` for a text graph |

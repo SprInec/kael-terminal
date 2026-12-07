@@ -1,9 +1,9 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -231,7 +231,7 @@
+@@ -240,7 +240,7 @@
  
  [target."cfg(unix)".dependencies.nix]
- version = "0.29"
+ version = "0.31"
 -features = ["signal"]
 +features = ["signal", "poll"]
  default-features = false
@@ -84,7 +84,7 @@
 +    use nix::unistd::read;
 +    use std::{
 +        io::{self, Write},
-+        os::fd::{AsFd, AsRawFd},
++        os::fd::AsFd,
 +        time::Instant,
 +    };
 +
@@ -103,7 +103,7 @@
 +        if timeout_ms == 0 || poll(&mut descriptors, timeout_ms).ok()? == 0 {
 +            break;
 +        }
-+        let count = read(input.as_raw_fd(), &mut buffer).ok()?;
++        let count = read(&input, &mut buffer).ok()?;
 +        if count == 0 {
 +            break;
 +        }

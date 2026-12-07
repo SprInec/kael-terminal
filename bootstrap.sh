@@ -4,15 +4,14 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 desktop=1
 dry_run=0
 use_apt=1
-with_sshub=0
 for argument in "$@"; do
     case "$argument" in
         --headless) desktop=0 ;;
         --dry-run) dry_run=1 ;;
         --skip-apt) use_apt=0 ;;
-        --with-sshub) with_sshub=1 ;;
+        --with-sshub) : ;; # SSHub is now built by default; keep old commands working.
         -h|--help)
-            echo '用法：./bootstrap.sh [--headless] [--dry-run] [--skip-apt] [--with-sshub]'
+            echo '用法：./bootstrap.sh [--headless] [--dry-run] [--skip-apt]'
             exit 0
             ;;
         *) echo "未知参数：$argument" >&2; exit 2 ;;
@@ -36,17 +35,15 @@ fi
 packages=(ca-certificates curl git zsh zsh-autosuggestions zsh-syntax-highlighting vim
           python3 build-essential autoconf automake bison pkg-config patch
           libevent-dev libncurses-dev zlib1g-dev libpng-dev ncurses-bin ncurses-term
-          file fd-find ripgrep jq tree unzip xz-utils util-linux)
+          file fd-find ripgrep jq tree unzip xz-utils util-linux
+          libdbus-1-dev openssh-client perl)
 if (( desktop )); then
     packages+=(fontconfig fonts-liberation xclip wl-clipboard chafa)
-fi
-if (( with_sshub )); then
-    packages+=(libdbus-1-dev openssh-client perl)
 fi
 tabby_version=1.0.238
 codex_version=0.171.0
 release_manifest="$root/libexec/releases.tsv"
-deploy_args=()
+deploy_args=(--tudo-official)
 if (( !desktop )); then
     deploy_args+=(--headless)
 fi
@@ -56,15 +53,12 @@ if (( dry_run )); then
     fi
     awk -v machine="$machine" -v desktop="$desktop" \
         '$2 == machine && ($1 != "tabby" || desktop) { print $1, $4 }' "$release_manifest"
-    printf '构建定制 tmux，安装 Codex %s。\n' "$codex_version"
-    if (( with_sshub )); then
-        printf '使用 Cargo 构建 SSHub。\n'
-    fi
+    printf '构建定制 tmux、Gitoui 和 SSHub，安装 Codex %s。\n' "$codex_version"
     exec "$root/install.sh" --dry-run "${deploy_args[@]}"
 fi
 
-if (( with_sshub )) && ! command -v cargo >/dev/null; then
-    echo '请先安装 Rust 和 Cargo，再使用 --with-sshub。' >&2
+if ! command -v cargo >/dev/null || ! command -v rustc >/dev/null; then
+    echo '构建 Gitoui 和 SSHub 需要 Rust 与 Cargo。请先安装 Rust 工具链。' >&2
     exit 1
 fi
 
@@ -77,6 +71,10 @@ if (( use_apt )); then
     fi
     "${sudo_cmd[@]}" apt-get update
     "${sudo_cmd[@]}" apt-get install -y "${packages[@]}"
+fi
+if ! command -v pkg-config >/dev/null || ! pkg-config --exists dbus-1; then
+    echo '构建 SSHub 需要 pkg-config 和 libdbus-1-dev。' >&2
+    exit 1
 fi
 
 stage='检查部署环境'
@@ -167,6 +165,14 @@ while read -r tool architecture checksum url; do
                 install_binary yazi "$staged/yazi" "$extraction"
                 install_binary ya "$staged/ya" "$extraction"
                 ;;
+            ouch)
+                install_binary ouch "$staged/ouch" "$extraction"
+                source_dir="$extraction/ouch-$machine-unknown-linux-musl"
+                install -Dm 644 "$source_dir/completions/_ouch" "$staged/completions/_ouch"
+                for page in ouch ouch-compress ouch-decompress ouch-list; do
+                    install -Dm 644 "$source_dir/man/$page.1" "$staged/man/man1/$page.1"
+                done
+                ;;
             *) install_binary "$tool" "$staged/$tool" "$extraction" ;;
         esac
         mv -T -- "$staged" "$release"
@@ -179,6 +185,14 @@ while read -r tool architecture checksum url; do
         yazi)
             link_command "$release/yazi" yazi
             link_command "$release/ya" ya
+            ;;
+        ouch)
+            link_command "$release/ouch" ouch
+            mkdir -p "$data/share/zsh/site-functions" "$data/share/man/man1"
+            ln -sfnT -- "$release/completions/_ouch" "$data/share/zsh/site-functions/_ouch"
+            for page in ouch ouch-compress ouch-decompress ouch-list; do
+                ln -sfnT -- "$release/man/man1/$page.1" "$data/share/man/man1/$page.1"
+            done
             ;;
         *) link_command "$release/$tool" "$tool" ;;
     esac
@@ -196,10 +210,10 @@ fi
 
 stage='构建定制 tmux'
 "$root/vendor/tmux/build.sh" "$data/bin/tmux"
-if (( with_sshub )); then
-    stage='构建 SSHub'
-    "$root/vendor/sshub/build.sh" "$data/bin/sshub"
-fi
+stage='构建 Gitoui'
+"$root/vendor/gitoui/build.sh" "$data/bin/gitoui"
+stage='构建 SSHub'
+"$root/vendor/sshub/build.sh" "$data/bin/sshub"
 if (( desktop )); then
     stage='安装 Tabby 插件'
     plugins="$root/config/tabby/plugins"

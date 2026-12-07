@@ -168,7 +168,7 @@ def yazi_plugin_settings(directory):
     return settings
 
 
-def config_files(headless, tabby_modules):
+def config_files(headless, tabby_modules, tudo_official=False):
     zsh = os.path.abspath(shutil.which("zsh") or "/usr/bin/zsh")
     tokens = {
         "@@TMUX_STATUS@@": tmux_quote(XDG_CONFIG / "tmux/status.conf"),
@@ -183,6 +183,19 @@ def config_files(headless, tabby_modules):
         File(ZSHRC, managed_zshrc(), 0o600),
         File(DATA / "bin/kael-tmux", (ROOT / "bin/kael-tmux").read_bytes(), 0o755),
     ]
+    if tudo_official:
+        tudo_config = location("TUDO_CONFIG", XDG_CONFIG / "tudo/config.json")
+        current = read_file(tudo_config)
+        if current is not None:
+            config = json.loads(tudo_config.read_bytes())
+            if config.get("theme") == "kael-tmux":
+                if current.link is not None:
+                    raise ValueError(f"Tudo 配置是链接，请先手动调整主题：{tudo_config}")
+                config["theme"] = "catppuccin-mocha"
+                content = json.dumps(config, ensure_ascii=False, indent=2).encode()
+                if current.content.endswith(b"\n"):
+                    content += b"\n"
+                files.append(File(tudo_config, content, current.mode))
     for relative in ("config.toml", "themes/kael.toml"):
         files.append(File(SSHUB / relative, (CONFIG / "sshub" / relative).read_bytes(), 0o600))
     yazi = XDG_CONFIG / "yazi"
@@ -261,7 +274,7 @@ def journal():
 
 def apply(args):
     changes = []
-    for new in config_files(args.headless, args.tabby_modules):
+    for new in config_files(args.headless, args.tabby_modules, args.tudo_official):
         before = read_file(new.target)
         if file_fingerprint(before) != new.fingerprint():
             changes.append((new, before))
@@ -340,7 +353,7 @@ def refresh_fonts(manifest):
 
 def doctor(headless):
     paths = os.pathsep.join((str(DATA / "bin"), str(HOME / ".local/bin"), os.environ.get("PATH", "")))
-    commands = "zsh tmux codex starship yazi ya zoxide vim fzf eza tree dust btop atuin bat glow kael-tmux"
+    commands = "zsh tmux codex starship yazi ya ouch tudo zoxide vim fzf eza tree dust btop atuin bat glow gitoui sshub kael-tmux"
     if not headless:
         commands += " tabby"
     missing = []
@@ -368,6 +381,7 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="预览将变更的文件")
     parser.add_argument("--force", action="store_true", help="回滚时允许覆盖后来修改过的配置")
     parser.add_argument("--tabby-modules", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--tudo-official", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.action == "doctor":
         return doctor(args.headless)
