@@ -60,7 +60,9 @@ function glide(a, b, t) {
 // Sweep the actual cursor silhouette between the slower tail and faster
 // head. The two supporting corners depend on the direction of travel.
 function trailGeometry(start, dest, rect, t, cw) {
-    const lag = response(t, 8) - response(t, 4);
+    // A damped spring on the tail only. Keep the insertion point exact.
+    const lag = (response(t, 8) - response(t, 4)) *
+        (1 + 0.35 * Math.sin(t * Math.PI * 3) * (1 - t));
     const dx = dest.x - start.x + (dest.w - start.w) / 2;
     const dy = dest.y - start.y + (dest.h - start.h) / 2;
     const distance = Math.hypot(dx, dy);
@@ -216,7 +218,7 @@ function attachLiquidCursor(term, renderer, settings = {}) {
         const distance = start ? Math.hypot((start.x - dest.x) / cw, (start.y - dest.y) / ch) : 0;
         // Threshold by logical cells so fast typing cannot amplify a one-cell move.
         const far = crossing || (sameGrid && last.style === style &&
-            Math.hypot(col - last.col, row - last.row) > 2);
+            (row !== last.row || Math.abs(col - last.col) > 2));
         fade?.cancel();
         if (!far && (!sameGrid || (alternate && block && last.style === style))) {
             paint(dest);

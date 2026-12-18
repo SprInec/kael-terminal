@@ -229,7 +229,7 @@ kael-tmux -V
 | `Alt+W`、`Alt+A`、`Alt+S`、`Alt+D` | 在 Tabby 窗格间切换焦点 |
 | `Ctrl+Alt+Enter` | 最大化或恢复当前 Tabby 窗格 |
 
-Tabby Canvas 默认启用液态光标。下划线两端平直。移动一两格时光标轻微伸缩。远距离移动和跨 tmux 分屏时，光标快速接近落点，拖影沿光标轮廓收拢，抵达目标后恢复窗格裁剪。程序可以请求下划线、竖线或方块，启用光标闪烁时采用 1.8 秒呼吸周期。失焦、系统开启减少动态效果、独立全屏编辑器或识别到 Vim 标题时使用原生光标。将 `config.yaml` 中的 `kaelEffects.liquidCursor` 设为 `false` 并重启 Tabby 可单独关闭。
+Tabby Canvas 默认启用液态光标。下划线两端平直。移动一两格时光标轻微伸缩。跨行、远距离移动和跨 tmux 分屏时，光标快速接近落点，拖影沿光标轮廓弹性收拢，抵达目标后恢复窗格裁剪。程序可以请求下划线、竖线或方块，启用光标闪烁时采用 1.8 秒呼吸周期。失焦、系统开启减少动态效果、独立全屏编辑器或识别到 Vim 标题时使用原生光标。将 `config.yaml` 中的 `kaelEffects.liquidCursor` 设为 `false` 并重启 Tabby 可单独关闭。
 
 输入文字后，新上屏的字形会泛起约 245 毫秒的微光。中文输入法在选字提交后触发。粘贴和无回显输入不会主动触发，跨行或回显超过 350 毫秒时会跳过。将 `kaelEffects.typingGlow` 设为 `false` 并重启 Tabby 可单独关闭。
 
@@ -263,7 +263,7 @@ Kael tmux 新建活动窗格时，微光从共享分割线的中点向两端展�
 
 ## kitty 桌面终端
 
-运行 `kitty` 打开 Zsh 登录 Shell。`./bootstrap.sh --terminal=kitty` 可在新机器安装固定版本；本机已安装 kitty 时，用 `./install.sh --only kitty --dry-run` 预览，再运行 `./install.sh --only kitty`，最后用 `./install.sh doctor --terminal kitty` 检查。配置沿用 Tabby 的明暗调色板，以 Liberation Mono 显示 12.5 pt 正文，并增加行高、减轻深色背景下的笔画粗细。Kael 字体显示普通与多色图标；Starship 的彩色图标统一保留一个文字间隔。默认使用下划线光标，关闭拖尾。GNOME 的普通浅色外观使用 `no-preference-theme.auto.conf`。
+运行 `kitty` 打开 Zsh 登录 Shell。`./bootstrap.sh --terminal=kitty` 可在新机器安装固定版本；本机已安装 kitty 时，用 `./install.sh --only kitty --dry-run` 预览，再运行 `./install.sh --only kitty`，最后用 `./install.sh doctor --terminal kitty` 检查。配置沿用 Tabby 的明暗调色板，以 Liberation Mono 显示 12.5 pt 正文，并增加行高、减轻深色背景下的笔画粗细。Kael 字体显示普通与多色图标；Starship 的彩色图标统一保留一个文字间隔。默认使用下划线光标，启用原生短拖尾。GNOME 的普通浅色外观使用 `no-preference-theme.auto.conf`。
 
 | 按键 | 操作 |
 | --- | --- |

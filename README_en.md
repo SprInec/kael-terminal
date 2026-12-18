@@ -229,7 +229,7 @@ Run `tabby` to open the default `/usr/bin/zsh -l` profile. It uses xterm Canvas,
 | `Alt+W`, `Alt+A`, `Alt+S`, `Alt+D` | Move focus among Tabby panes |
 | `Ctrl+Alt+Enter` | Maximize or restore the current Tabby pane |
 
-Tabby Canvas enables a liquid cursor by default. The underline has square ends. One or two cells of movement produce a slight stretch. On longer moves and tmux pane switches, the cursor approaches its target quickly while a trail follows its shape and fades. Pane clipping resumes on arrival. Applications can request an underline, bar or block. Blinking uses a 1.8-second breathing cycle. Unfocused terminals, reduced motion, standalone alternate screens and detected Vim pane titles use the native cursor. Set `kaelEffects.liquidCursor` to `false` in `config.yaml` and restart Tabby to disable it.
+Tabby Canvas enables a liquid cursor by default. The underline has square ends. One or two cells of movement produce a slight stretch. On line changes, longer moves and tmux pane switches, the cursor approaches its target quickly while a trail follows its shape and fades. Pane clipping resumes on arrival. Applications can request an underline, bar or block. Blinking uses a 1.8-second breathing cycle. Unfocused terminals, reduced motion, standalone alternate screens and detected Vim pane titles use the native cursor. Set `kaelEffects.liquidCursor` to `false` in `config.yaml` and restart Tabby to disable it.
 
 Newly typed glyphs glow for 245 ms after they appear. IME text triggers the glow on commit. Pasting and input without echo do not trigger it. Line wraps and echoes delayed by more than 350 ms are skipped. Set `kaelEffects.typingGlow` to `false` and restart Tabby to disable it.
 
@@ -263,7 +263,7 @@ The local plugin sources include the synchronized output adapter and frame buffe
 
 ## kitty desktop terminal
 
-Run `kitty` for a Zsh login shell. On a new machine, `./bootstrap.sh --terminal=kitty` installs the pinned release. If kitty is already installed, preview with `./install.sh --only kitty --dry-run`, run `./install.sh --only kitty`, and check it with `./install.sh doctor --terminal kitty`. The configuration carries over Tabby's light and dark palettes, uses Liberation Mono for 12.5 pt text, increases line height, and makes strokes lighter on dark backgrounds. Kael fonts provide ordinary and multicolor icons; Starship color icons use one consistent text gap. It uses an underline cursor with trails disabled. GNOME's ordinary light appearance uses `no-preference-theme.auto.conf`.
+Run `kitty` for a Zsh login shell. On a new machine, `./bootstrap.sh --terminal=kitty` installs the pinned release. If kitty is already installed, preview with `./install.sh --only kitty --dry-run`, run `./install.sh --only kitty`, and check it with `./install.sh doctor --terminal kitty`. The configuration carries over Tabby's light and dark palettes, uses Liberation Mono for 12.5 pt text, increases line height, and makes strokes lighter on dark backgrounds. Kael fonts provide ordinary and multicolor icons; Starship color icons use one consistent text gap. It uses an underline cursor with a short native trail. GNOME's ordinary light appearance uses `no-preference-theme.auto.conf`.
 
 | Key | Action |
 | --- | --- |
