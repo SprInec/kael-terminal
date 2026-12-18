@@ -2186,7 +2186,7 @@ index 3e9d56d..17f0ac7 100644
  
  #ifdef ENABLE_IMAGES
 diff --git a/screen-write.c b/screen-write.c
-index 2ec40fa..11983d7 100644
+index 2ec40fa..149203e 100644
 --- a/screen-write.c
 +++ b/screen-write.c
 @@ -161,6 +161,13 @@ screen_write_set_client_cb(struct tty_ctx *ttyctx, struct client *c)
@@ -2203,6 +2203,27 @@ index 2ec40fa..11983d7 100644
  	if (wp->flags & (PANE_REDRAW|PANE_DROP))
  		return (-1);
  	if (c->flags & CLIENT_REDRAWWINDOW) {
+@@ -1264,6 +1271,20 @@ screen_write_redraw_line(struct screen_write_ctx *ctx, struct tty_ctx *ttyctx,
+ 	struct visible_ranges	*r;
+ 	struct visible_range	*ri;
+ 
++#ifdef ENABLE_IMAGES
++	/*
++	 * A synchronized text update repaints the whole visible line, even
++	 * when the changed cells are beside an image. A text-only repaint
++	 * would erase SIXEL pixels without invalidating their grid spans.
++	 * Queue this row for the scene's text and image passes together.
++	 */
++	if (image_grid_area_has_images(s->grid, 0, s->grid->hsize + yy,
++	    sx, 1)) {
++		redraw_damage_window(wp->window, xoff, yoff + yy, sx, 1);
++		return;
++	}
++#endif
++
+ 	r = window_visible_ranges(wp, xoff, yoff + yy, sx, NULL);
+ 	for (i = 0; i < r->used; i++) {
+ 		ri = &r->ranges[i];
 diff --git a/server-client.c b/server-client.c
 index 462cd4e..e7b16fd 100644
 --- a/server-client.c
