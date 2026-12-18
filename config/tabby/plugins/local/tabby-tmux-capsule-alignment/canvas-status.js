@@ -20,6 +20,7 @@ function readCells(line, cell, columns) {
             text,
             icon: largerIcons.has(text) || logos.has(text) || gitSymbols.has(text),
             bold: Boolean(cell.isBold()),
+            inverse: Boolean(cell.isInverse?.()),
             background: cell.isBgRGB() ? cell.getBgColor() : undefined,
             foreground: cell.isFgRGB() ? cell.getFgColor() : undefined,
         });
@@ -39,7 +40,7 @@ function markArrows(cells, barBackground, segmentColors) {
     });
 }
 
-function findTmuxStatus(line, cell, columns, buffer, row) {
+function findTmuxStatus(line, cell, columns, buffer, row, defaultRGB) {
     if (!line.getCell(0, cell)?.isBgRGB()) return null;
     const cells = readCells(line, cell, columns);
     const sessionBackground = cells[0].background;
@@ -48,16 +49,28 @@ function findTmuxStatus(line, cell, columns, buffer, row) {
     if (boundary?.text !== rightArrow || boundary.foreground !== sessionBackground ||
         !cells.slice(0, sessionEnd).some(({ text }) => text === '')) return null;
 
-    // The bar fills the right edge. The session, prefix and active window use other backgrounds.
-    const barBackground = cells.at(-1).background;
+    // Resolve default cells for geometry and glyph extraction only. The
+    // terminal owns the shared background, including its alpha channel.
+    const nativeBackground = cells.at(-1).background === undefined;
+    const barBackground = cells.at(-1).background ?? defaultRGB;
     if (barBackground === undefined) return null;
+    if (nativeBackground) {
+        for (const c of cells) {
+            if (c.background !== undefined) continue;
+            c.background = barBackground;
+            // The leading notch uses SGR reverse to borrow the default background.
+            if (c.inverse && c.text === rightArrow && c.foreground !== undefined) {
+                [c.background, c.foreground] = [c.foreground, barBackground];
+            }
+        }
+    }
     const segmentColors = new Set();
     for (const { background } of cells) {
         if (background !== undefined && background !== barBackground) segmentColors.add(background);
     }
     markArrows(cells, barBackground, segmentColors);
     const paneCell = buffer.getLine(buffer.viewportY + row - 1)?.getCell(0, cell);
-    return { cells, sessionEnd, barBackground, segmentColors, alignToPane: paneEdges.has(paneCell?.getChars()) };
+    return { cells, sessionEnd, barBackground, nativeBackground, segmentColors, alignToPane: paneEdges.has(paneCell?.getChars()) };
 }
 
 function findYaziStatus(line, cell, columns) {
@@ -91,11 +104,13 @@ function findStatuses(terminal, first, last) {
     const buffer = terminal.buffer.active;
     if (terminal.hasSelection() || buffer.viewportY !== buffer.baseY) return statuses;
     const cell = buffer.getNullCell();
+    const rgba = terminal._core?._themeService?.colors?.background?.rgba;
+    const defaultRGB = rgba === undefined ? undefined : rgba >>> 8;
     for (let row = first; row <= last; row++) {
         const line = buffer.getLine(buffer.viewportY + row);
         if (!line) continue;
         const yazi = findYaziStatus(line, cell, terminal.cols);
-        const status = yazi ?? (row === terminal.rows - 1 ? findTmuxStatus(line, cell, terminal.cols, buffer, row) : null);
+        const status = yazi ?? (row === terminal.rows - 1 ? findTmuxStatus(line, cell, terminal.cols, buffer, row, defaultRGB) : null);
         if (status) statuses.set(row, status);
     }
     return statuses;
@@ -105,7 +120,7 @@ function color(rgb) {
     return `#${rgb.toString(16).padStart(6, '0')}`;
 }
 
-function drawSegments(context, { cells, barBackground, segmentColors, geometry }) {
+function drawSegments(context, { cells, barBackground, segmentColors, geometry, transparent }) {
     const { width, height, top, centerY, inset, left, scale } = geometry;
     context.save();
     for (const [column, cell] of cells.entries()) {
@@ -115,8 +130,11 @@ function drawSegments(context, { cells, barBackground, segmentColors, geometry }
         const bottom = top + height - inset;
         if (segmentColors.has(cell.background)) {
             const start = column === 0 ? left : 0;
-            context.fillStyle = color(barBackground);
-            context.fillRect(x, top, width, height);
+            if (transparent) context.clearRect(x, top, width, height);
+            else {
+                context.fillStyle = color(barBackground);
+                context.fillRect(x, top, width, height);
+            }
             context.fillStyle = color(cell.background);
             context.fillRect(x + start, y, width - start, bottom - y);
         }
@@ -134,8 +152,10 @@ function drawSegments(context, { cells, barBackground, segmentColors, geometry }
                 context.lineWidth = Math.max(1, scale);
                 context.stroke();
             } else {
+                if (transparent && cell.inverse) context.globalCompositeOperation = 'destination-out';
                 context.fillStyle = color(cell.foreground);
                 context.fill();
+                if (transparent && cell.inverse) context.globalCompositeOperation = 'source-over';
             }
         }
     }
@@ -248,6 +268,7 @@ function withCanvasStatuses(renderer, layer, statuses, draw) {
             continue;
         }
         const inset = Math.min(Math.round(scale), Math.floor((rowHeight - 1) / 2));
+        status.transparent = Boolean(status.nativeBackground && layer._alpha);
         status.geometry = { width, height: rowHeight, inset, scale, top, centerY: top + rowHeight / 2,
             left: status.alignToPane ? Math.floor(width / 2) : 0,
             textShift: Math.round(rowHeight / 2 - nativeTextCenter) };

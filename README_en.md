@@ -153,7 +153,17 @@ Press `Ctrl+B`, then `Shift+O` to open the SessionX popup and fuzzy-search sessi
 | `d` | Detach |
 | `?` | Show the active key bindings |
 
+### Kael Command Palette
+
+Press `Ctrl+B`, then `Space` to open the bottom-right command palette immediately. The prefix guide, palette and resource previews inherit the terminal background. Search with Chinese labels, tool names, or English keywords such as `layout` and `monitor`. Use the arrow keys to select, `Enter` to run, and `Esc` to cancel. The palette uses fzf and needs a workspace of at least 26 columns by 8 rows.
+
+The palette uses the default tmux green accent `#b1e969`. Filter tools, monitors or panes with `Alt+1`, `Alt+2` or `Alt+3`. Reset with `Alt+0` or `Ctrl+U`. Move with `Tab` and `Shift+Tab`. Wide panels show groups, aliases and shortcuts, with a description of the selected action below.
+
+The palette reuses tmux bindings for panes, windows, sessions, and copy mode. Cycle layouts with `Ctrl+B`, then `Alt+Space`, or search for `layout`. Yazi, Neovim, Gitoui, Codex, SSHub, btop, and Tudo open in a new window in the current pane’s directory.
+
 ### Pane borders, status line, and images
+
+Pause for 400 ms after pressing `Ctrl+B` to open a shortcut guide in the bottom-right corner of the workspace. It groups pane, window, and session shortcuts into columns and drops columns on narrow screens. Only the requesting client sees the guide. The status line stays visible and focus stays in the pane. Press the next key directly, `Esc` to cancel, or `?` for the actual bindings. Disable the guide with `kael-tmux set -gu @kael-prefix-hint`. Upgrades require rebuilding tmux and deploying the configuration. Existing servers gain the feature on their next start.
 
 Tiled and floating panes have independent borders. Press `Ctrl+B`, then uppercase `F`, or choose Float from the context menu to center the pane at 80% of the workspace width and height. These dimensions include the frame, exclude the status bar and round down to whole cells. The pane remains movable and resizable. Right-click a pane to split, swap, mark, or move and resize floating panes. When more than one state applies to the active pane, the first matching row determines its base border color.
 
@@ -172,9 +182,17 @@ When tmux detects transfer progress, the border fills clockwise. Run `kael-tmux 
 
 The bottom status line takes its accent from the active pane's base border. It shows the session, windows, prefix state, and current path, and reads local Git status, CPU, memory, disk, hostname, and time. The layout contracts in narrow terminals and shows a Codex or Claude icon when it recognizes the foreground process.
 
-In Tabby Canvas, window labels expand and contract over 235 ms. The active tab follows the same Powerline contour as the session and Prefix badges. Small, tapered chevrons between inactive tabs fade as the highlight passes. A soft diagonal sheen occasionally crosses the full active label behind its text and icons. The session badge and icons interpolate to the active pane palette over 300 ms, and the background gradient follows over 620 ms. Tapered separators divide the resource fields. Changed digits in CPU, GPU, memory and disk usage roll upward on increases and downward on decreases, keeping the percent sign stationary.
+In Tabby Canvas, window labels expand and contract over 235 ms. The active tab follows the same Powerline contour as the session and Prefix badges. Small, tapered chevrons between inactive tabs fade as the highlight passes. A soft diagonal sheen occasionally crosses the full active label behind its text and icons. The session badge and icons interpolate to the active pane palette over 300 ms. The status line uses the terminal background except for the session, active window and Prefix segments. Tapered separators divide the resource fields. Changed digits in CPU, GPU, memory and disk usage roll upward on increases and downward on decreases, keeping the percent sign stationary.
 
-The active window highlight stretches and slides for 320 ms. The Prefix badge expands and retracts in 165 ms. CPU and NVIDIA GPU pixel graphs update about once a second. One-, two- and three-digit percentages leave room for 20, 18 and 16 samples respectively, with one separating space and a fixed right edge. The GPU percentage uses the busiest device. No GPU reading means no GPU segment. Narrow terminals hide graphs first. Other renderers use Braille dot patterns.
+The active window highlight stretches and slides for 320 ms. The Prefix badge expands and retracts in 165 ms. CPU and GPU pixel graphs update about once a second. One-, two- and three-digit percentages leave room for 20, 18 and 16 samples respectively, with one separating space and a fixed right edge. The GPU percentage uses the busiest device. No GPU reading means no GPU segment. Narrow terminals hide graphs first. Other renderers use Braille dot patterns.
+
+Hover over an inactive window label for 350 ms to preview a text snapshot of its active pane. Move away or press a key to dismiss it. This requires mouse motion reporting. Disable previews with `kael-tmux set -g @kael-window-preview off`.
+
+Hover over CPU or GPU for 350 ms to see a grass-green preview of load history, capacity, temperature and power. Move away to dismiss. Load samples, core readings and memory bars use a blue-to-green-to-red percentage scale. Temperature uses its own 30–90°C colour scale for comparison. On multi-NVIDIA systems, the preview shows the busiest device alongside the status bar history. Use `kael-tmux set -g @kael-window-preview off` to disable both window and resource previews.
+
+The CPU preview shows a numbered bar and percentage for each logical CPU, rotating pages every three seconds if needed. The detail panel uses the same heat scale for individual history samples and memory shares. Process CPU usage is relative to one core. The bar and colour saturate at 100%, while the numeric reading can exceed it. The panel keeps live readings at the top and adds a separate history for each logical CPU when space permits. In the CPU view, press `Tab` to collapse the cores and `s` to sort by CPU or resident memory. In the GPU view, use `←` and `→` to switch devices. Set `KAEL_REDUCED_MOTION=1` to disable the monitor sweep and value highlights.
+
+Click a CPU or GPU graph or percentage, or search for `CPU` or `GPU` in the palette. The CPU view shows per-core load, memory, peak sensor temperature and processes using the system Python package `python3-psutil`, with package power from Linux powercap. The GPU view shows VRAM, temperature, power and visible NVIDIA compute or AMD DRM processes by device. The status graph prefers NVIDIA and falls back to AMD. Local readings refresh about once a second. A dash indicates unavailable data. Scroll with arrows or Page Up / Page Down and close with `q` or `Esc`.
 
 Inactive windows show an amber dot for activity, salmon for a bell, mint for successful Kael tasks and red for failures. Task results come from `kael-tmux task run` or explicit `done` and `fail` events. Visiting the window clears its notification. Set `kaelEffects.statusMotion` to `false` and restart Tabby for native static status rendering.
 

@@ -20,6 +20,7 @@ class StatusTest(unittest.TestCase):
                 patch.object(status.time, 'sleep'), \
                 patch.object(status, 'sample_cpu', side_effect=[
                     (100, 10), (200, 90), (300, 170), (400, 225), (500, 250), (600, 300)]), \
+                patch.object(status, 'amd_usage', return_value=None), \
                 patch.object(status, 'gpu_usage', side_effect=[0, 32, None, 15]):
             self.assertEqual(status.telemetry(), ([20], [0]))
             self.assertEqual(status.telemetry(), ([20], [0]))

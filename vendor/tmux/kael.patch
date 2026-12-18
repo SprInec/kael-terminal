@@ -1980,3 +1980,499 @@
  	if (layout_floating_args_parse(item, args, lines, w, fg, &cause) != 0) {
  		cmdq_error(item, "failed to float pane: %s", cause);
  		free(cause);
+diff --git a/screen-redraw.c b/screen-redraw.c
+index 3e9d56d..17f0ac7 100644
+--- a/screen-redraw.c
++++ b/screen-redraw.c
+@@ -217,6 +217,10 @@ struct redraw_line {
+ 
+ /* A scene representing all the spans on the client. */
+ struct redraw_scene {
++	u_int			 resource_generation;
++	u_int			 preview;
++	int			 prefix_hint;
++	struct screen		*hint;
+ 	struct client		*c;
+ 	struct window		*w;
+ 	struct redraw_line	*lines;
+@@ -1087,7 +1091,145 @@ redraw_build_cells(struct redraw_build_ctx *bctx)
+ 	TAILQ_FOREACH_REVERSE(wp, &w->z_index, window_panes_zindex, zentry)
+ 		redraw_mark_pane(bctx, wp);
+ 	redraw_mark_two_pane_colours(bctx);
+-	redraw_mark_menu(bctx);
++}
++
++/* A client-local, noninteractive menu. The prefix key table owns input. */
++static void
++redraw_client_hint(struct redraw_build_ctx *bctx, struct redraw_scene *scene)
++{
++	struct client		 *c = bctx->c;
++	struct options		 *oo = c->session->options;
++	struct screen_write_ctx	  ctx;
++	struct redraw_build_cell *bc;
++	struct grid_cell	  gc = grid_default_cell;
++	struct format_tree	 *ft;
++	char			  name[64], *label;
++	u_int			  cols, rows, sx, sy, x, y, px, py, i, j;
++
++	struct winlink		 *wl = NULL;
++	struct screen		 *src;
++	char			 *copy, *next, *row;
++
++	scene->resource_generation = c->resource_generation;
++	scene->preview = c->preview_visible;
++	scene->prefix_hint = c->prefix_hint_visible;
++	if (scene->preview && !scene->prefix_hint && bctx->sx >= 22 &&
++	    bctx->sy >= 6 && bctx->w->modal == NULL) {
++		if (scene->preview >= PREVIEW_GPU) {
++			sx = scene->preview == PREVIEW_CPU ? 64 : 44;
++			sy = scene->preview == PREVIEW_CPU && c->resource_lines > 6 ?
++			    c->resource_lines + 2 : 8;
++			if (sx > bctx->sx - 2)
++				sx = bctx->sx - 2;
++			if (sy > bctx->sy - 1)
++				sy = bctx->sy - 1;
++		} else {
++			wl = winlink_find_by_window_id(&c->session->windows,
++			    scene->preview - 1);
++			if (wl == NULL || wl->window == bctx->w || wl->window->active == NULL)
++				return;
++			sx = bctx->sx > 54 ? 52 : bctx->sx - 2;
++			sy = bctx->sy > 15 ? 13 : bctx->sy - 2;
++		}
++		x = c->preview_x > sx / 2 ? c->preview_x - sx / 2 : 1;
++		if (x + sx >= bctx->sx)
++			x = bctx->sx - sx - 1;
++		y = status_at_line(c) == 0 ? 0 : bctx->sy - sy;
++		goto draw;
++	}
++	if (!scene->prefix_hint || bctx->sx < 16 || bctx->sy < 4 ||
++	    options_get(oo, "@kael-prefix-hint") == NULL)
++		return;
++
++	cols = bctx->sx >= 68 ? 3 : bctx->sx >= 48 ? 2 : 1;
++	rows = bctx->sy >= 10 ? 6 : bctx->sy - 4;
++	sx = 4 + 20 * cols;
++	if (sx >= bctx->sx)
++		sx = bctx->sx - 1;
++	sy = rows + 3;
++	x = bctx->sx - sx - 1;
++	y = bctx->sy - sy - 1;
++
++	draw:
++	scene->hint = xcalloc(1, sizeof *scene->hint);
++	screen_init(scene->hint, sx, sy, 0);
++	screen_write_start(&ctx, scene->hint);
++	ft = format_create(c, NULL, FORMAT_NONE, 0);
++	format_defaults(ft, c, c->session, wl,
++	    wl == NULL ? NULL : wl->window->active);
++	/* Use grid_default_cell.bg for the entire overlay, including its border. */
++	gc.fg = colour_fromstring("#dce5d3");
++	for (j = 0; j < sy; j++) {
++		screen_write_cursormove(&ctx, 0, j, 0);
++		screen_write_puts(&ctx, &gc, "%*s", (int)sx, "");
++	}
++	screen_write_cursormove(&ctx, 0, 0, 0);
++	if (scene->preview >= PREVIEW_GPU)
++		label = xstrdup(scene->preview == PREVIEW_CPU ?
++		    " CPU  ·  核心概览 " : " GPU  ·  训练概览 ");
++	else if (wl != NULL) {
++		label = format_expand(ft, " #I  #{qh;=/24/…:window_name}  ·  "
++		    "窗格 #{window_panes} ");
++	} else
++		label = format_expand(ft, options_get_string(oo, "@kael-prefix-hint"));
++	gc.fg = colour_fromstring(wl == NULL ? "#b1e969" : "#85e6bd");
++	screen_write_box(&ctx, sx, sy, BOX_LINES_ROUNDED, &gc, label);
++	free(label);
++	gc.fg = colour_fromstring("#dce5d3");
++	if (scene->preview >= PREVIEW_GPU) {
++		copy = next = xstrdup(c->resource_text == NULL ?
++		    "正在采样…" : c->resource_text);
++		for (j = 1; j + 1 < sy; j++) {
++			row = strsep(&next, "|");
++			if (row == NULL)
++				break;
++			screen_write_cursormove(&ctx, 2, j, 0);
++			format_draw(&ctx, &gc, sx - 4, row, NULL, 0);
++		}
++		free(copy);
++		goto finish;
++	}
++	if (wl != NULL) {
++		src = &wl->window->active->base;
++		screen_write_cursormove(&ctx, 1, 1, 0);
++		screen_write_preview(&ctx, src,
++		    screen_size_x(src) < sx - 2 ? screen_size_x(src) : sx - 2,
++		    screen_size_y(src) < sy - 2 ? screen_size_y(src) : sy - 2);
++		goto finish;
++	}
++	for (j = 0; j <= rows; j++) {
++		for (i = 0; i < cols; i++) {
++			if (j == rows) {
++				if (i != 0)
++					break;
++				xsnprintf(name, sizeof name, "@kael-prefix-footer");
++			} else
++				xsnprintf(name, sizeof name,
++				    "@kael-prefix-%u-%u", i, j);
++			if (options_get(oo, name) == NULL)
++				continue;
++			label = format_expand(ft, options_get_string(oo, name));
++			screen_write_cursormove(&ctx, 2 + 20 * i, j + 1, 0);
++			format_draw(&ctx, &gc, j == rows ? sx - 4 :
++			    (sx - 4) / cols, label, NULL, 0);
++			free(label);
++		}
++	}
++finish:
++	format_free(ft);
++	screen_write_stop(&ctx);
++
++	/* Reserve spans before merging cells, so damage and border redraws
++	 * cannot paint through the hint. Real menus take precedence. */
++	for (py = 0; py < sy; py++) {
++		for (px = 0; px < sx; px++) {
++			bc = redraw_get_build_cell(bctx, x + px, y + py);
++			memset(bc, 0, sizeof *bc);
++			bc->data.type = REDRAW_SPAN_MENU;
++			bc->data.m.px = px;
++			bc->data.m.py = py;
++		}
++	}
+ }
+ 
+ /*
+@@ -1119,6 +1261,8 @@ redraw_make_scene(struct client *c)
+ 	redraw_build_cells(&bctx);
+ 
+ 	scene = xcalloc(1, sizeof *scene);
++	redraw_client_hint(&bctx, scene);
++	redraw_mark_menu(&bctx);
+ 	scene->c = c;
+ 	scene->w = w;
+ 	scene->lines = xcalloc(bctx.sy, sizeof *scene->lines);
+@@ -1182,6 +1326,10 @@ redraw_free_scene(struct redraw_scene *scene)
+ 			}
+ 		}
+ 	}
++	if (scene->hint != NULL) {
++		screen_free(scene->hint);
++		free(scene->hint);
++	}
+ 	free(scene->lines);
+ 	free(scene);
+ }
+@@ -1371,6 +1519,12 @@ redraw_get_scene(struct client *c)
+ 	redraw_get_window_offset(c, &ox, &oy, &sx, &sy);
+ 	if (scene == NULL)
+ 		reason = "missing";
++	else if (scene->resource_generation != c->resource_generation)
++		reason = "resource sample changed";
++	else if (scene->preview != c->preview_visible)
++		reason = "window preview changed";
++	else if (scene->prefix_hint != c->prefix_hint_visible)
++		reason = "prefix hint changed";
+ 	else if (scene->w != w)
+ 		reason = "window changed";
+ 	else if (scene->generation != w->redraw_scene_generation)
+@@ -1716,7 +1870,8 @@ redraw_draw_menu_span(struct redraw_draw_ctx *dctx,
+ {
+ 	struct redraw_scene	*scene = dctx->scene;
+ 	struct tty		*tty = &scene->c->tty;
+-	struct screen		*s = menu_screen(span->data.m.md);
++	struct screen		*s = span->data.m.md == NULL ? scene->hint :
++			  menu_screen(span->data.m.md);
+ 	u_int			 px;
+ 
+ #ifdef ENABLE_IMAGES
+diff --git a/screen-write.c b/screen-write.c
+index 2ec40fa..11983d7 100644
+--- a/screen-write.c
++++ b/screen-write.c
+@@ -161,6 +161,13 @@ screen_write_set_client_cb(struct tty_ctx *ttyctx, struct client *c)
+ 	if (wp->layout_cell == NULL)
+ 		return (0);
+ 
++	/* Direct tty writes and terminal scrolling bypass per-client spans.
++	 * Coalesce them into one scene redraw for this client only. */
++	if (c->prefix_hint_visible || c->preview_visible) {
++		c->flags |= CLIENT_REDRAWWINDOW;
++		return (0);
++	}
++
+ 	if (wp->flags & (PANE_REDRAW|PANE_DROP))
+ 		return (-1);
+ 	if (c->flags & CLIENT_REDRAWWINDOW) {
+diff --git a/server-client.c b/server-client.c
+index 462cd4e..e7b16fd 100644
+--- a/server-client.c
++++ b/server-client.c
+@@ -111,6 +111,122 @@ server_client_check_nested(struct client *c)
+ 	return (0);
+ }
+ 
++static int
++server_client_previews_enabled(struct options *oo)
++{
++	return (options_get(oo, "@kael-window-preview") != NULL &&
++	    strcmp(options_get_string(oo, "@kael-window-preview"), "on") == 0);
++}
++
++/* Reuse tmux's asynchronous format jobs only while a graph is hovered.
++ * The formatted rows carry a timestamp so reopening cannot flash stale data. */
++static void
++server_client_resource_update(struct client *c)
++{
++	struct format_tree	*ft;
++	struct options		*oo = c->session->options;
++	const char		*option;
++	char			*result, *rows, *cp;
++	u_int			 lines;
++	long long		 stamp;
++
++	option = c->preview_visible == PREVIEW_CPU ?
++	    "@kael-cpu-preview" : "@kael-gpu-preview";
++	if (options_get(oo, option) == NULL)
++		return;
++	ft = format_create(c, NULL, FORMAT_NONE, FORMAT_STATUS);
++	format_defaults(ft, c, NULL, NULL, NULL);
++	result = format_expand(ft, options_get_string(oo, option));
++	format_free(ft);
++	stamp = strtoll(result, &rows, 10);
++	if (*rows == '|' && stamp >= (long long)time(NULL) - 2)
++		rows++;
++	else
++		rows = "正在采样…";
++	if (c->resource_text == NULL || strcmp(rows, c->resource_text) != 0) {
++		free(c->resource_text);
++		c->resource_text = xstrdup(rows);
++		c->resource_generation++;
++		/* A height change also exposes or covers underlying pane cells. */
++		lines = 1;
++		for (cp = rows; *cp != '\0'; cp++) {
++			if (*cp == '|')
++				lines++;
++		}
++		if (lines != c->resource_lines) {
++			c->resource_lines = lines;
++			server_redraw_client(c);
++		} else
++			c->flags |= CLIENT_REDRAWMENU;
++	}
++	free(result);
++}
++
++/* Hold IDs, never pointers into another window, across the dwell timer. */
++static void
++server_client_preview_timer(__unused int fd, __unused short events, void *data)
++{
++	struct client	*c = data;
++	struct session	*s = c->session;
++	struct winlink	*wl;
++
++	if (s == NULL || c->preview_target == 0 || s->curw == NULL)
++		return;
++	if (c->preview_target < PREVIEW_GPU) {
++		wl = winlink_find_by_window_id(&s->windows, c->preview_target - 1);
++		if (wl == NULL || wl == s->curw)
++			return;
++	}
++	if (s->curw->window->modal != NULL ||
++	    c->prompt != NULL || strcmp(c->keytable->name, "root") != 0)
++		return;
++	c->preview_visible = c->preview_target;
++	server_redraw_client(c);
++}
++
++static void
++server_client_preview(struct client *c, u_int target, u_int x)
++{
++	struct timeval tv = { .tv_usec = 350000 };
++
++	if (target == c->preview_target)
++		return;
++	evtimer_del(&c->preview_timer);
++	c->preview_target = target;
++	if (c->preview_visible) {
++		free(c->resource_text);
++		c->resource_text = NULL;
++		c->preview_visible = 0;
++		server_redraw_client(c);
++	}
++	if (target != 0) {
++		c->preview_x = x;
++		evtimer_add(&c->preview_timer, &tv);
++	}
++}
++
++static void
++server_client_clear_hint(struct client *c)
++{
++	evtimer_del(&c->prefix_hint_timer);
++	if (c->prefix_hint_visible) {
++		c->prefix_hint_visible = 0;
++		server_redraw_client(c);
++	}
++}
++
++static void
++server_client_prefix_hint(__unused int fd, __unused short events, void *data)
++{
++	struct client *c = data;
++
++	if (c->session != NULL && !(c->flags & CLIENT_REPEAT) &&
++	    strcmp(c->keytable->name, "prefix") == 0) {
++		c->prefix_hint_visible = 1;
++		server_redraw_client(c);
++	}
++}
++
+ /* Set client key table. */
+ void
+ server_client_set_key_table(struct client *c, const char *name)
+@@ -118,6 +234,7 @@ server_client_set_key_table(struct client *c, const char *name)
+ 	if (name == NULL)
+ 		name = server_client_get_key_table(c);
+ 
++	server_client_clear_hint(c);
+ 	key_bindings_unref_table(c->keytable);
+ 	c->keytable = key_bindings_get_table(name, 1);
+ 	c->keytable->references++;
+@@ -196,6 +313,8 @@ server_client_create(int fd)
+ 	c->keytable = key_bindings_get_table("root", 1);
+ 	c->keytable->references++;
+ 
++	evtimer_set(&c->preview_timer, server_client_preview_timer, c);
++	evtimer_set(&c->prefix_hint_timer, server_client_prefix_hint, c);
+ 	evtimer_set(&c->repeat_timer, server_client_repeat_timer, c);
+ 	evtimer_set(&c->click_timer, server_client_click_timer, c);
+ 	evtimer_set(&c->exit_timer, server_client_exit_timer, c);
+@@ -428,6 +547,10 @@ server_client_lost(struct client *c)
+ 	free(c->exit_session);
+ 	free(c->exit_message);
+ 
++	evtimer_del(&c->prefix_hint_timer);
++	free(c->resource_text);
++	c->resource_text = NULL;
++	evtimer_del(&c->preview_timer);
+ 	evtimer_del(&c->repeat_timer);
+ 	evtimer_del(&c->click_timer);
+ 	evtimer_del(&c->exit_timer);
+@@ -976,6 +1099,18 @@ have_event:
+ 
+ 	if (server_client_check_mouse_status(c, m, type, x, y, &loc) != 0)
+ 		return (KEYC_UNKNOWN);
++	if (type == KEYC_TYPE_MOUSEMOVE && w->modal == NULL &&
++	    server_client_previews_enabled(s->options) && m->statusat >= 0 &&
++	    y == (u_int)m->statusat && (loc == KEYC_MOUSE_LOCATION_CONTROL0 ||
++	    loc == KEYC_MOUSE_LOCATION_CONTROL1))
++		server_client_preview(c, loc == KEYC_MOUSE_LOCATION_CONTROL0 ?
++		    PREVIEW_CPU : PREVIEW_GPU, x);
++	else if (type == KEYC_TYPE_MOUSEMOVE && m->w != -1 &&
++	    loc == KEYC_MOUSE_LOCATION_STATUS && (u_int)m->w != w->id &&
++	    w->modal == NULL && server_client_previews_enabled(s->options))
++		server_client_preview(c, (u_int)m->w + 1, x);
++	else if (c->preview_target)
++		server_client_preview(c, 0, 0);
+ 	if (w->modal != NULL && loc != KEYC_MOUSE_LOCATION_NOWHERE)
+ 		return (KEYC_UNKNOWN);
+ 
+@@ -1425,6 +1560,9 @@ server_client_key_callback(struct cmdq_item *item, void *data)
+ 		fatal("gettimeofday failed");
+ 	session_update_activity(s, &c->activity_time);
+ 
++	if (c->preview_target && key != KEYC_MOUSE)
++		server_client_preview(c, 0, 0);
++
+ 	/* Check for mouse keys. */
+ 	m->valid = 0;
+ 	if (key == KEYC_MOUSE || key == KEYC_DOUBLECLICK) {
+@@ -1507,6 +1645,11 @@ table_changed:
+ 	    key0 == (prefix2 & (KEYC_MASK_KEY|KEYC_MASK_MODIFIERS))) &&
+ 	    strcmp(table->name, "prefix") != 0) {
+ 		server_client_set_key_table(c, "prefix");
++		if (options_get(s->options, "@kael-prefix-hint") != NULL) {
++			tv.tv_sec = 0;
++			tv.tv_usec = 400000;
++			evtimer_add(&c->prefix_hint_timer, &tv);
++		}
+ 		server_status_client(c);
+ 		goto out;
+ 	}
+@@ -1579,6 +1722,7 @@ try_again:
+ 		 */
+ 		repeat = server_client_repeat_time(c, bd);
+ 		if (repeat != 0) {
++			server_client_clear_hint(c);
+ 			c->flags |= CLIENT_REPEAT;
+ 			c->last_key = bd->key;
+ 
+@@ -1609,7 +1753,9 @@ try_again:
+ 	 * Binding movement keys is useless since we only turn them on when the
+ 	 * application requests, so don't let them exit the prefix table.
+ 	 */
+-	if (key == KEYC_MOUSEMOVE_PANE ||
++	if (key == KEYC_MOUSEMOVE_CONTROL0 ||
++	    key == KEYC_MOUSEMOVE_CONTROL1 ||
++	    key == KEYC_MOUSEMOVE_PANE ||
+ 	    key == KEYC_MOUSEMOVE_STATUS ||
+ 	    key == KEYC_MOUSEMOVE_STATUS_LEFT ||
+ 	    key == KEYC_MOUSEMOVE_STATUS_RIGHT ||
+@@ -2264,7 +2410,8 @@ server_client_reset_state(struct client *c)
+ 					mode |= MODE_MOUSE_ALL;
+ 			}
+ 		}
+-		if (options_get_number(oo, "focus-follows-mouse") ||
++		if (server_client_previews_enabled(oo) ||
++		    options_get_number(oo, "focus-follows-mouse") ||
+ 		    w->sb == PANE_SCROLLBARS_MODAL ||
+ 		    w->sb == PANE_SCROLLBARS_AUTOHIDE)
+ 			mode |= MODE_MOUSE_ALL;
+@@ -2276,6 +2423,9 @@ server_client_reset_state(struct client *c)
+ 	if (prompt)
+ 		mode &= ~MODE_BRACKETPASTE;
+ 
++	if (c->prefix_hint_visible)
++		mode &= ~MODE_CURSOR;
++
+ 	/* Set the terminal mode and reset attributes. */
+ 	tty_update_mode(tty, mode, s);
+ 	tty_reset(tty);
+@@ -2478,6 +2628,14 @@ server_client_check_redraw(struct client *c)
+ 
+ 	if (c->flags & (CLIENT_CONTROL|CLIENT_SUSPENDED))
+ 		return;
++	if (c->preview_visible && (!server_client_previews_enabled(s->options) ||
++	    w->modal != NULL || (c->preview_visible < PREVIEW_GPU &&
++	    (w->id + 1 == c->preview_visible || winlink_find_by_window_id(
++	    &s->windows, c->preview_visible - 1) == NULL))))
++		server_client_preview(c, 0, 0);
++	if (c->preview_visible >= PREVIEW_GPU &&
++	    (c->flags & (CLIENT_REDRAWSTATUS|CLIENT_REDRAWSTATUSALWAYS)))
++		server_client_resource_update(c);
+ 	if (c->flags & CLIENT_ALLREDRAWFLAGS) {
+ 		log_debug("%s: redraw%s%s%s%s", c->name,
+ 		    (c->flags & CLIENT_REDRAWWINDOW) ? " window" : "",
+diff --git a/tmux.h b/tmux.h
+index 0333894..873d88d 100644
+--- a/tmux.h
++++ b/tmux.h
+@@ -2298,6 +2298,18 @@ struct client {
+ 	struct redraw_scene	*redraw_scene;
+ 
+ 	struct event		 repeat_timer;
++	struct event		 preview_timer;
++	/* Reserved targets above the window ID range. */
++#define PREVIEW_CPU UINT_MAX
++#define PREVIEW_GPU (UINT_MAX - 1)
++	char			*resource_text;
++	u_int			 resource_generation;
++	u_int			 resource_lines;
++	u_int			 preview_target;
++	u_int			 preview_visible;
++	u_int			 preview_x;
++	struct event		 prefix_hint_timer;
++	int			 prefix_hint_visible;
+ 
+ 	struct event		 click_timer;
+ 	int			 click_loc;

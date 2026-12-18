@@ -17,3 +17,5 @@ Starship 的提示符因命令失败变红时，分屏边框以珊瑚红整圈�
 `tail -F build.log | kael-tmux task watch` 转发日志，并在带 `WARN`、`WARNING`、`ERROR` 或 `CRITICAL` 级别的日志行出现时提示失焦窗格。也可以用 `kael-tmux task warn` 显式上报。琥珀色顶部细线先短亮再转为低亮度，聚焦后清除。Mark 优先显示，任务状态优先于日志告警。
 
 `build.sh` 先校验源码快照，再应用补丁并为目标架构编译。可以通过 `KAEL_BUILD_JOBS` 设置并行任务数。
+
+配置了 `@kael-prefix-hint` 时，客户端在进入 prefix 键表 400 毫秒后在工作区右下角绘制只读浮层。切换键表时取消计时，重复按键期间隐藏提示。运行 `python3 tests/tmux-interaction.py /path/to/built/tmux` 可通过嵌套的临时 tmux 服务验证多客户端隔离、滚动输出、快捷键与窗口缩放。

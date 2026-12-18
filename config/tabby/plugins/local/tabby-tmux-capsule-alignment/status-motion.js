@@ -72,7 +72,8 @@ function statusParts(status) {
         values[values.length - 1] = clamp(Number(match[2]) / 100);
         graphs.push({ icon, col, columns: match[1].length, values, color: gpu ? 0x62d6ce : 0xa5db78 });
     }
-    const parts = { start, prefix, tabs, end, active, dots, graphs, separators, barBackground };
+    const parts = { start, prefix, tabs, end, active, dots, graphs, separators, barBackground,
+        nativeBackground: status.nativeBackground, transparent: status.transparent };
     return Object.assign(parts, details(cells, parts));
 }
 
@@ -252,6 +253,11 @@ function readInk(doc, source, top, g, parts, cells, previous) {
                 const i = 4 * (y * image.width + x);
                 if (hide || margin || x < g.left) {
                     data[i+3] = 0;
+                    continue;
+                }
+                if (parts.transparent && cell.background === parts.barBackground) {
+                    // xterm already supplied glyph coverage on the transparent layer.
+                    if (data[i+3] && tween) indices.push(i);
                     continue;
                 }
                 if (fg === undefined) {
@@ -506,12 +512,12 @@ function drawMetrics(ctx, state, now) {
 function drawBase(ctx, state, theme) {
     const { g, parts } = state;
     const width = ctx.canvas.width;
-    const field = ctx.createLinearGradient(0, 0, width, 0);
-    field.addColorStop(0, rgbCss(theme.bar, theme.accent, 0.095));
-    field.addColorStop(0.48, css(theme.bar));
-    field.addColorStop(1, rgbCss(theme.bar, theme.accent, 0.052));
-    ctx.fillStyle = field;
-    ctx.fillRect(0, 0, width, g.height);
+    ctx.clearRect(0, 0, width, g.height);
+    if (!parts.nativeBackground) {
+        // Backwards compatibility for sessions with an explicit status colour.
+        ctx.fillStyle = css(theme.bar);
+        ctx.fillRect(0, 0, width, g.height);
+    }
     for (const col of parts.dividers) {
         const line = ctx.createLinearGradient(0, 0, 0, g.height);
         const tint = rgbCss(theme.bar, theme.accent, 0.55);
@@ -540,8 +546,16 @@ function attachStatusMotion(term, settings = {}) {
         win.clearTimeout(timer);
         frame = timer = undefined;
     }
+    // The animated row replaces the native glyphs. Clip only that strip,
+    // keeping the unmodified raster available to readInk and pane animations.
+    let clippedSource, originalClip;
+    function restoreSource() {
+        if (clippedSource) clippedSource.style.clipPath = originalClip;
+        clippedSource = undefined;
+    }
     function reset() {
         cancel();
+        restoreSource();
         canvas?.remove();
         canvas = state = key = undefined;
         shineAt = Infinity;
@@ -601,9 +615,9 @@ function attachStatusMotion(term, settings = {}) {
         const g = status?.geometry;
         if (!g || status.sessionEnd === undefined || doc.hidden || !source.parentElement) return reset();
         const top = g.top - shift;
-        const signature = [source.width, source.height, top, g.width, g.height,
+        const signature = [source.width, source.height, top, g.width, g.height, status.nativeBackground, status.transparent,
             ...status.cells.map(c => c.text + ':' + c.background + ':' + c.foreground + ':' + Number(c.bold))].join('|');
-        if (signature === key && canvas?.parentElement === source.parentElement) {
+        if (signature === key && canvas?.parentElement === source.parentElement && (!status.nativeBackground || clippedSource === source)) {
             if (frame === undefined && timer === undefined && !media.matches) redraw();
             return;
         }
@@ -676,6 +690,14 @@ function attachStatusMotion(term, settings = {}) {
                 from: prev?.values.length === graph.values.length ? prev.values : null, start: now };
         });
         if (!animated || last.active?.id !== parts.active?.id || next.change || next.prefix) shineAt = now + 4800;
+        restoreSource();
+        if (parts.nativeBackground) {
+            clippedSource = source;
+            originalClip = source.style.clipPath;
+            source.style.clipPath = 'inset(0 0 ' + (100 * (source.height - top) / source.height) + '% 0)';
+        }
+        canvas.style.backgroundColor = parts.nativeBackground && !parts.transparent ?
+            css(parts.barBackground) : 'transparent';
         state = next;
         cancel();
         draw(now);

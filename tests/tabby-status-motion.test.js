@@ -201,3 +201,35 @@ test('Powerline tabs nest around the session or Prefix arrow with equal gaps at 
         }
     }
 });
+
+test('default tmux background keeps native arrows, active labels, notifications and meters', () => {
+    const { findStatuses } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/canvas-status');
+    const row = fixture(false);
+    for (const c of row.cells) if (c.background === 1) c.background = undefined;
+    const notch = row.cells.find(c => c.text === '' && c.background === 8);
+    Object.assign(notch, { inverse: true, foreground: 8, background: undefined });
+    const line = {
+        translateToString: () => row.cells.map(c => c.text).join(''),
+        getCell(i, cell) {
+            const c = row.cells[i];
+            return Object.assign(cell, {
+                getChars: () => c.text, isBold: () => c.bold, isInverse: () => c.inverse,
+                getBgColor: () => c.background, isBgRGB: () => c.background !== undefined,
+                getFgColor: () => c.foreground, isFgRGB: () => c.foreground !== undefined,
+            });
+        },
+    };
+    const term = { rows: 2, cols: row.cells.length, hasSelection: () => false,
+        _core: { _themeService: { colors: { background: { rgba: 0x18202a80 } } } },
+        buffer: { active: { baseY: 0, viewportY: 0, getNullCell: () => ({}),
+            getLine: i => i === 1 ? line : null } },
+    };
+    const status = findStatuses(term, 1, 1).get(1);
+    assert.equal(status.nativeBackground, true);
+    assert.equal(status.barBackground, 0x18202a);
+    const parts = statusParts(status);
+    assert.equal(parts.active.id, '12');
+    assert.equal(parts.dots.length, 1);
+    assert.equal(parts.graphs.length, 2);
+    assert.equal(status.cells[row.cells.indexOf(notch)].solid, true);
+});

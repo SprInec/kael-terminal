@@ -35,7 +35,7 @@ if (( EUID != 0 )); then
     sudo_cmd=(sudo)
 fi
 packages=(ca-certificates curl git zsh zsh-autosuggestions zsh-syntax-highlighting vim
-          python3 build-essential autoconf automake bison pkg-config patch
+          python3 python3-psutil build-essential autoconf automake bison pkg-config patch
           libevent-dev libncurses-dev zlib1g-dev libpng-dev ncurses-bin ncurses-term
           file fd-find ripgrep jq tree unzip xz-utils util-linux
           libdbus-1-dev openssh-client perl)

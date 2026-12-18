@@ -228,6 +228,8 @@ def config_files(headless, tabby_modules, tudo_official=False, terminal="tabby")
         "tmux/independent-borders.conf": XDG_CONFIG / "tmux/independent-borders.conf",
         "tmux/kitty.conf": XDG_CONFIG / "tmux/kitty.conf",
         "tmux/status.py": XDG_CONFIG / "tmux/status.py",
+        "tmux/monitor.py": XDG_CONFIG / "tmux/monitor.py",
+        "tmux/palette.py": XDG_CONFIG / "tmux/palette.py",
         "tmux/pane-task.py": XDG_CONFIG / "tmux/pane-task.py",
         "starship/starship.toml": XDG_CONFIG / "starship.toml",
         "starship/git-host.py": XDG_CONFIG / "starship/git-host.py",
@@ -306,6 +308,7 @@ def apply(args):
     if args.only == "tmux-sessionx":
         plugin_dir = DATA / "plugins/tmux-sessionx"
         files = [file for file in files if file.target == HOME / ".tmux.conf" or
+                 file.target in (XDG_CONFIG / "tmux/palette.py", XDG_CONFIG / "tmux/monitor.py") or
                  plugin_dir in file.target.parents]
         if not args.headless and args.terminal in ("tabby", "both"):
             tabby_config = TABBY / "config.yaml"

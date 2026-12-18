@@ -84,6 +84,8 @@ def telemetry():
         load = 100 * (1 - (idle - previous['idle']) / elapsed) if elapsed > 0 else 0
         cpu = previous.get('cpu', [])[-19:] + [max(0, min(100, round(load)))]
         usage = gpu_usage()
+        if usage is None:
+            usage = amd_usage()
         gpu = [] if usage is None else previous.get('gpu', [])[-19:] + [usage]
         state.seek(0)
         state.truncate()
@@ -113,6 +115,18 @@ def sparkline(history, gpu=False):
         text += bar
         styled += f'#[fg={tint}]{bar}'
     return text + ' ', styled + ' '
+
+
+def amd_usage():
+    loads = []
+    for path in Path('/sys/class/drm').glob('card[0-9]*/device/gpu_busy_percent'):
+        try:
+            load = int(path.read_text())
+            if 0 <= load <= 100:
+                loads.append(load)
+        except (ValueError, OSError):
+            continue
+    return max(loads, default=None)
 
 
 def gpu_usage():
@@ -407,8 +421,11 @@ def render(path_string, columns, disk, session='', accent=''):
             colour = red if percent >= 90 else amber if percent >= 75 else foreground
         title = icon + ' ' + (label + ' ' if columns >= 160 else '')
         chart, styled = sparkline(history, label == 'GPU') if history else ('', '')
+        target = {'CPU': 0, 'GPU': 1}.get(label)
+        start = '' if target is None else f'#[range=control|{target}]'
+        end = '' if target is None else '#[range=right]'
         return (title + chart + value,
-                f'#[fg={muted},nobold]{title}{styled}#[fg={colour}]{value}#[default]')
+                f'{start}#[fg={muted},nobold]{title}{styled}#[fg={colour}]{value}#[default]{end}')
 
     hostname = trim(safe(os.uname().nodename.split('.')[0]), 22)
     clock = time.strftime(' %m-%d   %H:%M' if columns >= 140 else ' %H:%M')
