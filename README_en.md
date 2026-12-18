@@ -419,7 +419,7 @@ Try “List this repository's installation entry points and explain how desktop 
 | Integration | Purpose and usage |
 | --- | --- |
 | Codex configuration | Deploys to `${CODEX_HOME:-$HOME/.codex}/config.toml`. It selects the Ada theme, `gpt-6.2-sol`, and `xhigh` reasoning. Model availability depends on the signed-in account |
-| Ada status line provider | A Python MCP provider displays model and reasoning details, available weekly quota and context, and Git changes. Open an interactive session in a repository to see it |
+| Ada status line provider | The background follows the terminal. A Python MCP provider displays model and reasoning details, available weekly quota and context, and Git changes. Open an interactive session in a repository to see it |
 | Terminal image preview | The Zsh wrapper prefers the preview build for fullscreen images in Tabby/Sixel or kitty/Kitty graphics environments. Use `codex --no-alt-screen` to keep terminal scrollback |
 
 The responsive sidebar build requires Rust 1.99.1 and the `libcap-dev` and `libssl-dev` development packages. The commands below build and launch the preview manually. Sidebar images scale proportionally to the available width and height, up to 768 pixels on the longest edge.

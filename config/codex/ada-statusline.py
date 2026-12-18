@@ -22,8 +22,7 @@ TOOL = {
 }
 
 
-# Charcoal surfaces and muted accents sampled from the shell prompt reference.
-PANEL = "#1D1D1D"
+# Foreground accents over the terminal default background.
 BORDER = "#5D5D5D"
 MODEL_GOLD = "#EFCC88"
 FAST_GOLD = "#C5A267"
@@ -200,7 +199,7 @@ def meter(label, left, accent):
 def badge(*spans):
     return {
         "type": "row",
-        "props": {"gap": 0, "background": PANEL, "wrap": "nowrap"},
+        "props": {"gap": 0, "wrap": "nowrap"},
         "children": [
             {
                 "type": "text",

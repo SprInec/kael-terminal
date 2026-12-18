@@ -49,10 +49,10 @@ diff --git a/src/theme.rs b/src/theme.rs
      Color::Rgb(r, g, b)
  }
  
-+/// Match the Kael tmux status line and the Tabby pane background.
++/// Inherit the terminal background while preserving Kael accents.
 +const KAEL_TMUX: Theme = Theme {
-+    bg: rgb(0x17, 0x17, 0x17),
-+    surface: rgb(0x17, 0x1b, 0x16),
++    bg: Color::Reset,
++    surface: Color::Reset,
 +    sel: rgb(0x29, 0x33, 0x22),
 +    sel_dim: rgb(0x20, 0x27, 0x1d),
 +    fg: rgb(0xdc, 0xe5, 0xd3),
