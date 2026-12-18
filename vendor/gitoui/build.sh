@@ -32,10 +32,13 @@ for patch in \
     terminal-graph-antialiasing.patch \
     compact-footer.patch \
     utf8-dialog-input.patch \
-    kitty-rendering.patch
+    kitty-rendering.patch \
+    kael-workspace.patch
 do
     patch --directory "$work/source" --strip=1 --batch --forward --fuzz=0 --input "$src/$patch"
 done
+mkdir "$work/source/src/kael"
+cp "$src"/kael/*.rs "$work/source/src/kael/"
 cargo install --path "$work/source" --locked --root "$work/install" --bin gitoui
 "$work/install/bin/gitoui" --version
 

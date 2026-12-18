@@ -1,0 +1,130 @@
+"""Exercise both popup edges over wide text and image lanes in an isolated tmux."""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+
+
+def cells(row):
+    for ch in row:
+        if unicodedata.category(ch).startswith("M"):
+            continue
+        yield ch
+        if unicodedata.east_asian_width(ch) in "WF":
+            yield ""
+
+
+binary = str(Path(sys.argv[1]).resolve())
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    repo = root / "repo"
+    repo.mkdir()
+    shutil.copytree(
+        Path(__file__).resolve().parents[1] / "config/gitoui", root / "config/gitoui"
+    )
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("GIT_", "TMUX", "GITHUB_", "GH_"))
+    }
+    env.update(
+        HOME=tmp,
+        XDG_CONFIG_HOME=str(root / "config"),
+        XDG_CACHE_HOME=tmp,
+        GIT_CONFIG_GLOBAL="/dev/null",
+        GIT_CONFIG_NOSYSTEM="1",
+        LC_ALL="C.UTF-8",
+    )
+    env.pop("TERM_PROGRAM", None)
+
+    def run(*args):
+        return subprocess.check_output(args, cwd=repo, env=env, text=True)
+
+    def tm(*args):
+        return run("tmux", "-S", tmp + "/socket", "-f", "/dev/null", *args)
+
+    run("git", "init", "-b", "main")
+    run("git", "config", "user.name", "River")
+    run("git", "config", "user.email", "river@example.org")
+    for i in range(32):
+        (repo / "中文.txt").write_text(str(i))
+        run("git", "add", ".")
+        run("git", "commit", "-qm", ("a" if i % 2 else "") + "边框测试" * 18)
+
+    def capture():
+        return [list(cells(line)) for line in tm("capture-pane", "-p").splitlines()]
+
+    def check(title, width, height, size):
+        w, h = min(width, size[0]), min(height - 3, size[1])
+        x, y = (width - w) // 2, 1 + (height - 3 - h) // 2
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            frame = capture()
+            if len(frame) == height and title in "".join(frame[y]):
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError((width, title, ["".join(r)[:70] for r in frame[:8]]))
+        time.sleep(0.35)
+        frame = capture()
+        ansi = tm("capture-pane", "-p", "-e").splitlines()
+        assert all("48;2;23;27;22" not in row for row in ansi[y : y + h])
+        for col, expected in [
+            (x, "╭" + "│" * (h - 2) + "╰"),
+            (x + w - 1, "╮" + "│" * (h - 2) + "╯"),
+        ]:
+            actual = "".join(
+                (r[col] or "!") if col < len(r) else " " for r in frame[y : y + h]
+            )
+            assert actual == expected, (renderer, title, width, col, actual, expected)
+        print(renderer, width, title, "OK")
+
+    def text_under_popup():
+        # The central slice is within the long Chinese subject, outside the
+        # image columns and any dates or live status text.
+        return [row[17:42] for row in capture()[5:20]]
+
+    for renderer in sys.argv[2:] or ("ascii", "sixel", "kitty-unicode", "kitty"):
+        try:
+            tm(
+                "new",
+                "-d",
+                "-x",
+                "135",
+                "-y",
+                "34",
+                binary,
+                "--graph-renderer",
+                renderer,
+                "--no-update-check",
+            )
+            time.sleep(1)
+            original = text_under_popup()
+            assert any("边" in row for row in original), renderer
+            for key, title, size in [
+                ("F8", "Repository Insights", (98, 32)),
+                ("F5", "Commit inspector", (72, 24)),
+                ("C-p", "Kael  /  Gitoui", (68, 18)),
+                ("F6", "Timeline", (94, 28)),
+            ]:
+                tm("send-keys", key)
+                for width in (135, size[0] + 2, size[0] - 6, 134, 135):
+                    tm("resize-window", "-x", str(width))
+                    check(title, width, 34, size)
+                tm("send-keys", "Escape")
+                deadline = time.monotonic() + 3
+                while text_under_popup() != original:
+                    if time.monotonic() >= deadline:
+                        raise AssertionError((renderer, title, "content not restored"))
+                    time.sleep(0.05)
+        finally:
+            subprocess.run(
+                ["tmux", "-S", tmp + "/socket", "kill-server"],
+                env=env,
+                stderr=subprocess.DEVNULL,
+            )

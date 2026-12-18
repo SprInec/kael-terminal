@@ -1,0 +1,2706 @@
+diff --git a/src/app.rs b/src/app.rs
+index 6a4c0ef..7b7c5d4 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -285,6 +285,8 @@ struct AppStatus {
+ 
+ #[derive(Debug)]
+ pub struct App<'a> {
++    pending_clear: bool,
++    desk: crate::kael::Desk,
+     repository: &'a Repository,
+     view: View<'a>,
+     app_status: AppStatus,
+@@ -346,21 +348,6 @@ pub struct App<'a> {
+     /// always perceptible. Only set on iter 0 (no animation on
+     /// `Ret::Refresh` iterations - bg doesn't re-spawn anyway).
+     spinner_visible_until: Option<std::time::Instant>,
+-    brand_logo: Option<crate::protocol::PreparedImage>,
+-    brand_wordmark: Option<crate::protocol::PreparedImage>,
+-    brand_pending_uploads: Vec<String>,
+-    spinner_frames: Vec<crate::protocol::PreparedImage>,
+-    spinner_pending_uploads: Vec<String>,
+-    /// Theme bg the brand PNGs were last baked against. Compared to
+-    /// the current theme bg in `rebake_brand_with_theme_bg` so a
+-    /// no-op keystroke in the Config view doesn't trigger a useless
+-    /// re-render + re-upload (which was causing a visible double
+-    /// blink when exiting the Config view).
+-    last_brand_bg: Option<(u8, u8, u8)>,
+-    // Header image skip-optimisation: None = unrendered/dirty; Some(id) = last uploaded.
+-    // id = None means static G logo; Some(fidx) means animation frame fidx.
+-    header_logo_last: Option<Option<usize>>,
+-    header_wordmark_rendered: bool,
+     /// Global `d`-overlay state, when active, the header pwd becomes a text
+     /// input and a dropdown appears below. Hijacks key input until Esc/Enter.
+     dir_input: crate::dir_input::DirInputState,
+@@ -619,64 +606,6 @@ impl<'a> App<'a> {
+         }
+         let view = View::of_list(commit_list_state, ctx.clone(), ec.sender());
+ 
+-        let mut brand_pending_uploads = Vec::new();
+-        let mut prepare_brand = |png: Option<Vec<u8>>, cell_width: usize, image_id: u32| {
+-            png.map(|bytes| {
+-                let mut prepared = ctx
+-                    .image_protocol
+-                    .prepare_image(&bytes, cell_width, image_id);
+-                if let Some(upload) = prepared.take_upload_data() {
+-                    brand_pending_uploads.push(upload);
+-                }
+-                prepared
+-            })
+-        };
+-        // Bake the active theme's bg into the brand PNGs so transparent
+-        // pixels show the theme bg (light themes) instead of the
+-        // terminal's own default (usually dark) via Kitty's image
+-        // compositor. Only Rgb-colored themes get the treatment; other
+-        // Color variants (Reset, Named, Indexed) fall back to a
+-        // transparent PNG, same as before this change.
+-        let brand_bg = match ctx.color_theme.bg {
+-            ratatui::style::Color::Rgb(r, g, b) => Some((r, g, b)),
+-            _ => None,
+-        };
+-        let brand_cell_px = ctx.image_protocol.brand_cell_pixels();
+-        let (brand_logo, brand_wordmark) = if ctx.core_config.graph_renderer().is_ascii() {
+-            (None, None)
+-        } else {
+-            (
+-                prepare_brand(
+-                    crate::brand::render_logo_png(brand_cell_px, brand_bg),
+-                    crate::brand::LOGO_CELL_WIDTH,
+-                    0x0B_2A_1D,
+-                ),
+-                prepare_brand(
+-                    crate::brand::render_wordmark_png(brand_cell_px, brand_bg),
+-                    crate::brand::WORDMARK_CELL_WIDTH,
+-                    0x0B_2A_1E,
+-                ),
+-            )
+-        };
+-
+-        // Pre-render the 28-frame G spinner animation.
+-        let (spinner_frames, spinner_pending_uploads) = {
+-            let pngs = crate::brand::render_spinner_frames(brand_cell_px, brand_bg);
+-            let mut frames = Vec::with_capacity(pngs.len());
+-            let mut uploads = Vec::new();
+-            for (i, png) in pngs.iter().enumerate() {
+-                let id = 0x0B_2B_00 + i as u32;
+-                let mut prepared =
+-                    ctx.image_protocol
+-                        .prepare_image(png, crate::brand::SPINNER_CELL_WIDTH, id);
+-                if let Some(upload) = prepared.take_upload_data() {
+-                    uploads.push(upload);
+-                }
+-                frames.push(prepared);
+-            }
+-            (frames, uploads)
+-        };
+-
+         let spinner_visible_until = if ctx
+             .bg_full_load_in_progress
+             .load(std::sync::atomic::Ordering::Acquire)
+@@ -687,6 +616,8 @@ impl<'a> App<'a> {
+         };
+ 
+         let mut app = Self {
++            pending_clear: false,
++            desk: crate::kael::Desk::new(repository.path()),
+             repository,
+             view,
+             app_status: AppStatus::default(),
+@@ -701,14 +632,6 @@ impl<'a> App<'a> {
+             last_status_fingerprint: None,
+             deferred_auto_refresh: false,
+             spinner_visible_until,
+-            brand_logo,
+-            brand_wordmark,
+-            brand_pending_uploads,
+-            spinner_frames,
+-            spinner_pending_uploads,
+-            last_brand_bg: brand_bg,
+-            header_logo_last: None,
+-            header_wordmark_rendered: false,
+             dir_input: crate::dir_input::DirInputState::default(),
+             dir_dropdown_area: None,
+             dir_input_cursor_anchor: None,
+@@ -772,8 +695,48 @@ impl App<'_> {
+         // view transitions still call clear_image / clear_terminal
+         // themselves at the right moments (CloseDetail, OpenConfig,
+         // etc.).
++        // tmux synchronizes its own client output. Older servers turn
++        // nested DEC 2026 text updates into whole-line erases, including
++        // unchanged SIXEL placements in otherwise untouched columns.
++        let tmux_sixel = self.ctx.image_protocol.paints_into_cells()
++            && !self.ctx.core_config.graph_renderer().is_ascii()
++            && crate::protocol::detect_tmux();
+         let mut needs_draw = true;
++        let mut covered = false;
++        let mut settle_graph: Option<std::time::Instant> = None;
+         'main_loop: loop {
++            // After a burst of zoom/resize events, replace only the graph
++            // once the multiplexer has finished rearranging its image grid.
++            if settle_graph.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
++                settle_graph = None;
++                if let View::List(v) = &mut self.view {
++                    v.as_mut_list_state().reset_graph_viewport();
++                    needs_draw = true;
++                }
++            }
++            if self.desk.force_clear {
++                self.desk.force_clear = false;
++                self.clear_image(Some(terminal))?;
++                self.clear_terminal(terminal)?;
++                needs_draw = true;
++            } else if covered && !self.desk.covering() {
++                // Ratatui restores text by diff. Only image cells under the
++                // popup need to be placed again; do not blank the terminal.
++                let overlay = self.desk.take_overlay();
++                if !overlay.is_empty() && !self.ctx.core_config.graph_renderer().is_ascii() {
++                    if let View::List(v) = &mut self.view {
++                        v.as_mut_list_state().uncover(overlay);
++                    } else {
++                        self.view.clear_graph_images();
++                    }
++                }
++                needs_draw = true;
++            }
++            covered = self.desk.covering();
++            if let Some((target, action)) = self.desk.approved.take() {
++                self.execute_git_action(target, action);
++                needs_draw = true;
++            }
+             // Clear notifications after 3 seconds
+             if let Some(timestamp) = self.app_status.notification_timestamp {
+                 if timestamp.elapsed() >= std::time::Duration::from_secs(2) {
+@@ -807,8 +770,9 @@ impl App<'_> {
+             if self.deferred_auto_refresh {
+                 let is_dialog = matches!(self.view, View::Dialog(_));
+                 let is_input = matches!(self.app_status.status_line, StatusLine::Input(_, _, _));
+-                let is_view_input =
+-                    self.view.is_input_active() || matches!(self.view, View::Terminal(_));
++                let is_view_input = self.desk.modal()
++                    || self.view.is_input_active()
++                    || matches!(self.view, View::Terminal(_));
+                 let throttled = self
+                     .app_status
+                     .last_auto_refresh
+@@ -843,7 +807,9 @@ impl App<'_> {
+                 }
+             }
+ 
+-            if needs_draw {
++            // A mouse release in the same batch can report no visual change,
++            // but a queued view switch still requires its replacement frame.
++            if needs_draw || self.pending_clear {
+                 // Catch any queued bg-stream batches that arrived
+                 // while a non-list view was active: they'll only
+                 // become visible to the user if we extend the list
+@@ -854,22 +820,59 @@ impl App<'_> {
+                 // was in Detail / PR / etc., apply it now so the
+                 // next render rebakes lanes against the full topology.
+                 self.drain_pending_replace_graph();
+-                self.prepare_render(terminal)?;
+-                self.flush_pending_graph_uploads()?;
+-                let completed = terminal.draw(|f| {
+-                    self.render(f);
+-                    if let Some(selection) = &self.text_selection {
+-                        crate::selection::highlight(f.buffer_mut(), selection);
+-                    }
+-                })?;
+-                self.last_frame = Some(completed.buffer.clone());
+-                self.flush_pending_avatar_deletes()?;
+-                if let Some(dialog_area) = self.view.dialog_area() {
+-                    if !dialog_area.is_empty() {
+-                        for y in dialog_area.top()..dialog_area.bottom() {
+-                            let _ = self.ctx.image_protocol.delete_row(y);
++                let moved = self.prepare_render(terminal)?;
++                use ratatui::crossterm::SynchronizedUpdate;
++                let mut draw_frame = || -> io::Result<()> {
++                    if std::mem::take(&mut self.pending_clear) || moved {
++                        terminal.clear()?;
++                    }
++                    self.flush_pending_graph_uploads()?;
++                    let mut sixel_rows = Vec::new();
++                    let completed = terminal.draw(|f| {
++                        self.render(f);
++                        if let Some(selection) = &self.text_selection {
++                            crate::selection::highlight(f.buffer_mut(), selection);
++                        }
++                        if self.ctx.image_protocol.paints_into_cells() {
++                            if let View::List(v) = &self.view {
++                                v.as_list_state()
++                                    .take_sixel_rows(f.buffer_mut(), &mut sixel_rows);
++                            }
++                        }
++                    })?;
++                    if !sixel_rows.is_empty() {
++                        let mut out = io::stdout().lock();
++                        out.write_all(b"\x1b7")?;
++                        out.write_all(&sixel_rows)?;
++                        out.write_all(b"\x1b8")?;
++                    }
++                    if self.ctx.image_protocol.paints_into_cells()
++                        && matches!(self.view, View::List(_))
++                        && self
++                            .last_frame
++                            .as_ref()
++                            .is_some_and(|b| b.area != completed.buffer.area)
++                    {
++                        settle_graph =
++                            Some(std::time::Instant::now() + std::time::Duration::from_millis(240));
++                    }
++                    self.last_frame = Some(completed.buffer.clone());
++                    self.flush_pending_avatar_deletes()?;
++                    covered = self.desk.covering();
++                    if let Some(dialog_area) = self.view.dialog_area() {
++                        if !dialog_area.is_empty() {
++                            for y in dialog_area.top()..dialog_area.bottom() {
++                                let _ = self.ctx.image_protocol.delete_row(y);
++                            }
+                         }
+                     }
++                    Ok(())
++                };
++                if tmux_sixel {
++                    draw_frame()?;
++                    io::stdout().flush()?;
++                } else {
++                    io::stdout().sync_update(|_| draw_frame())??;
+                 }
+                 // Popup resize → graph re-sync. The Kitty Unicode-placeholder
+                 // protocol creates a placement when a placeholder cell is
+@@ -925,11 +928,7 @@ impl App<'_> {
+                     .map(|t| t.elapsed().as_millis() >= FRAME_INTERVAL_MS)
+                     .unwrap_or(true);
+                 if should_tick {
+-                    let total = if self.spinner_frames.is_empty() {
+-                        10
+-                    } else {
+-                        crate::brand::SPINNER_FRAME_COUNT
+-                    };
++                    let total = 10;
+                     self.app_status.spinner_frame = (self.app_status.spinner_frame + 1) % total;
+                     self.app_status.last_spinner_tick = Some(std::time::Instant::now());
+                     needs_draw = true;
+@@ -943,7 +942,7 @@ impl App<'_> {
+             // file streaming, or debounce window) we need to wake up on a
+             // regular cadence even with no user input. Otherwise we block
+             // indefinitely, no spurious 50 ms wakeups while browsing.
+-            let animated = self.spinner_should_show()
++            let animated = settle_graph.is_some() || self.desk.animating(&self.view) || self.desk.ticking() || self.spinner_should_show()
+                 || self.app_status.notification_timestamp.is_some()
+                 || !self.file_stream.is_empty()
+                 || self.dir_input.active
+@@ -960,7 +959,10 @@ impl App<'_> {
+                 || self.deferred_auto_refresh;
+ 
+             let event = if animated {
+-                match self.ec.recv_timeout(std::time::Duration::from_millis(50)) {
++                match self
++                    .ec
++                    .recv_timeout(std::time::Duration::from_millis(self.desk.frame_ms()))
++                {
+                     Ok(ev) => {
+                         needs_draw = true;
+                         Some(ev)
+@@ -989,6 +991,8 @@ impl App<'_> {
+                         // loading is still in flight, the next iter
+                         // will tick on the elapsed-time check.
+                         needs_draw = needs_draw
++                            || self.desk.animating(&self.view)
++                            || self.desk.ticking()
+                             || notif_expiring
+                             || streaming
+                             || self
+@@ -1003,7 +1007,31 @@ impl App<'_> {
+                 }
+             } else {
+                 needs_draw = true;
+-                Some(self.ec.recv())
++                if !self.ctx.image_protocol.paints_into_cells()
++                    || !matches!(self.view, View::List(_))
++                {
++                    Some(self.ec.recv())
++                } else {
++                    // Some PTYs coalesce or lose the final SIGWINCH on zoom.
++                    // Check geometry while idle without redrawing stable frames.
++                    loop {
++                        match self.ec.recv_timeout(std::time::Duration::from_millis(180)) {
++                            Ok(ev) => break Some(ev),
++                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
++                                let area: Rect = terminal.size()?.into();
++                                if self.last_frame.as_ref().is_some_and(|b| b.area != area) {
++                                    break Some(AppEvent::Resize(
++                                        area.width.into(),
++                                        area.height.into(),
++                                    ));
++                                }
++                            }
++                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
++                                panic!("event channel disconnected")
++                            }
++                        }
++                    }
++                }
+             };
+ 
+             let Some(event) = event else { continue };
+@@ -1029,6 +1057,20 @@ impl App<'_> {
+             let mut appended_this_cycle = 0usize;
+             const APPEND_YIELD_THRESHOLD: usize = 1500;
+             'dispatch: loop {
++                // Ignore passive motion before either Kael or the native
++                // list can turn it into a preview or a selection change.
++                if !self.desk.focused
++                    && matches!(&current_event, AppEvent::Mouse(m)
++                    if m.kind == ratatui::crossterm::event::MouseEventKind::Moved)
++                {
++                    continue 'main_loop;
++                }
++                if !self.dir_input.active
++                    && self.desk.input(&mut self.view, &current_event, self.ec)
++                {
++                    needs_draw = true;
++                    continue 'main_loop;
++                }
+                 match current_event {
+                     AppEvent::Key(key) => {
+                         // A key ends a selection in progress.
+@@ -1373,20 +1415,27 @@ impl App<'_> {
+                             }
+                         }
+                     }
++                    AppEvent::Focus(focused) => {
++                        self.desk.set_focus(focused);
++                        if !focused {
++                            self.mouse_press = None;
++                            self.ci_dot_hovered = false;
++                            if let View::List(v) = &mut self.view {
++                                v.handle_mouse_move(0, 0);
++                            }
++                        }
++                        needs_draw = true;
++                    }
+                     AppEvent::Resize(w, h) => {
+                         let _ = (w, h);
+                         self.text_selection = None;
+                         self.mouse_press = None;
+-                        self.invalidate_header();
+-                        // A resize clears the terminal, and with it every
+-                        // Sixel pixel. The graph column keeps the same
+-                        // (offset, height, area) key when only the width
+-                        // of the window changes, so its cache would write
+-                        // skip cells and leave the column black. Drop it
+-                        // so the rows are written again.
+-                        if self.ctx.image_protocol.paints_into_cells() {
+-                            self.view.clear_graph_images();
++                        if let View::List(v) = &mut self.view {
++                            v.as_mut_list_state().reset_graph_viewport();
+                         }
++                        // Do not let a coalesced mouse move suppress this redraw.
++                        needs_draw = true;
++                        continue 'main_loop;
+                     }
+                     AppEvent::Mouse(mouse) => {
+                         let selection_before = self.text_selection;
+@@ -1663,8 +1712,9 @@ impl App<'_> {
+                         let is_dialog = matches!(self.view, View::Dialog(_));
+                         let is_input =
+                             matches!(self.app_status.status_line, StatusLine::Input(_, _, _));
+-                        let is_view_input =
+-                            self.view.is_input_active() || matches!(self.view, View::Terminal(_));
++                        let is_view_input = self.desk.modal()
++                            || self.view.is_input_active()
++                            || matches!(self.view, View::Terminal(_));
+                         let throttled = self
+                             .app_status
+                             .last_auto_refresh
+@@ -1836,7 +1886,9 @@ impl App<'_> {
+                     AppEvent::DialogConfirm => self.dialog_confirm(),
+                     AppEvent::DialogInput(_input) => {}
+                     AppEvent::ExecuteGitAction { target, action } => {
+-                        self.execute_git_action(target, action);
++                        if !self.desk.guard(&target, &action) {
++                            self.execute_git_action(target, action);
++                        }
+                     }
+                     AppEvent::OpenBranchDetail { branch_name } => {
+                         self.clear_image(Some(terminal))?;
+@@ -1894,11 +1946,7 @@ impl App<'_> {
+                             .bg_full_load_in_progress
+                             .load(std::sync::atomic::Ordering::Acquire)
+                         {
+-                            let total = if self.spinner_frames.is_empty() {
+-                                10
+-                            } else {
+-                                crate::brand::SPINNER_FRAME_COUNT
+-                            };
++                            let total = 10;
+                             self.app_status.spinner_frame =
+                                 (self.app_status.spinner_frame + 1) % total;
+                             needs_draw = true;
+@@ -2432,8 +2480,30 @@ impl App<'_> {
+         }
+     }
+ 
+-    fn prepare_render(&mut self, terminal: &mut DefaultTerminal) -> Result<(), std::io::Error> {
++    fn prepare_render(&mut self, terminal: &mut DefaultTerminal) -> Result<bool, std::io::Error> {
+         let area: Rect = terminal.size()?.into();
++        let resized = self.last_frame.as_ref().is_some_and(|b| b.area != area);
++        if resized || self.pending_clear {
++            if let View::List(v) = &mut self.view {
++                v.as_mut_list_state().reset_graph_viewport();
++            }
++        }
++        if resized && self.ctx.image_protocol.paints_into_cells() {
++            if let Ok(size) = ratatui::crossterm::terminal::window_size() {
++                let w = size.width.checked_div(size.columns).unwrap_or(0);
++                let h = size.height.checked_div(size.rows).unwrap_or(0);
++                if w > 0 && h > 0 && (u32::from(w), u32::from(h)) != crate::protocol::cell_pixels()
++                {
++                    crate::protocol::set_cell_pixels(Some((w, h)));
++                    if let View::List(v) = &mut self.view {
++                        v.as_mut_list_state()
++                            .refresh_graph_metrics(&self.ctx.graph_color_set);
++                    } else {
++                        self.view.clear_graph_images();
++                    }
++                }
++            }
++        }
+         let status_rows = self.notification_rows(area.width).len().max(1) as u16;
+         let [_, view_area, _, _] = split_app_areas_with_header(area, status_rows);
+         self.update_state(view_area);
+@@ -2442,7 +2512,18 @@ impl App<'_> {
+                 session.resize(view_area.height, view_area.width);
+             }
+         }
+-        self.view.update_layout(view_area);
++        let previous = self.desk.content();
++        let content = self.desk.layout(&self.view, view_area);
++        // Image renderers skip covered text cells. Invalidate the old layout
++        // before an image is placed over a former text or avatar column.
++        let moved = !previous.is_empty()
++            && (content.x != previous.x || content.width != previous.width)
++            && !self.ctx.core_config.graph_renderer().is_ascii();
++        if moved && self.ctx.image_protocol.is_kitty() {
++            self.clear_image(Some(terminal))?;
++        }
++        self.view.update_layout(content);
++        self.desk.prepare(&mut self.view);
+         // Skip graph image generation while the cd popup is open.
+         // Kitty's persistent placements sit on top of buffer cells,
+         // so any graph image under the dropdown bleeds through. The
+@@ -2454,7 +2535,7 @@ impl App<'_> {
+         if !self.dir_input.active || self.ctx.image_protocol.paints_into_cells() {
+             self.view.prepare_graph_uploads();
+         }
+-        Ok(())
++        Ok(moved)
+     }
+ 
+     /// Route a key to the dir-input overlay. Returns `Some(target)` when the
+@@ -2710,78 +2791,10 @@ impl App<'_> {
+                 ctx.graph_color_set =
+                     crate::color::build_graph_color_set(&color_theme, &ctx.graph_config.color);
+                 self.view.update_color_theme(color_theme);
+-                // The brand logo / wordmark / spinner PNGs bake the
+-                // theme bg into the pixmap (see `brand::render_logo_png`),
+-                // so a live theme switch must re-render and re-upload
+-                // them, otherwise the header keeps painting the logo
+-                // over the previous theme's bg.
+-                self.rebake_brand_with_theme_bg();
+             }
+         }
+     }
+ 
+-    /// Re-render the brand PNGs (logo + wordmark + spinner frames) with
+-    /// the current theme bg pre-filled into the pixmap, then queue the
+-    /// new upload bytes and dirty the header skip-state so the next
+-    /// frame re-emits the cells. Same image_ids are reused, Kitty
+-    /// replaces the storage on `a=T` for an existing id.
+-    fn rebake_brand_with_theme_bg(&mut self) {
+-        let brand_bg = match self.ctx.color_theme.bg {
+-            ratatui::style::Color::Rgb(r, g, b) => Some((r, g, b)),
+-            _ => None,
+-        };
+-        // Guard: don't re-render + re-upload the brand PNGs when the
+-        // theme hasn't actually changed. Without this, every keystroke
+-        // in the Config view triggered a fresh upload, visible as a
+-        // double blink on exit because two consecutive frames each
+-        // pushed a full image refresh.
+-        if self.last_brand_bg == brand_bg {
+-            return;
+-        }
+-        self.last_brand_bg = brand_bg;
+-
+-        if self.ctx.core_config.graph_renderer().is_ascii() {
+-            return;
+-        }
+-
+-        let protocol = &self.ctx.image_protocol;
+-        let brand_cell_px = protocol.brand_cell_pixels();
+-
+-        if let Some(bytes) = crate::brand::render_logo_png(brand_cell_px, brand_bg) {
+-            let mut prepared =
+-                protocol.prepare_image(&bytes, crate::brand::LOGO_CELL_WIDTH, 0x0B_2A_1D);
+-            if let Some(upload) = prepared.take_upload_data() {
+-                self.brand_pending_uploads.push(upload);
+-            }
+-            self.brand_logo = Some(prepared);
+-        }
+-        if let Some(bytes) = crate::brand::render_wordmark_png(brand_cell_px, brand_bg) {
+-            let mut prepared =
+-                protocol.prepare_image(&bytes, crate::brand::WORDMARK_CELL_WIDTH, 0x0B_2A_1E);
+-            if let Some(upload) = prepared.take_upload_data() {
+-                self.brand_pending_uploads.push(upload);
+-            }
+-            self.brand_wordmark = Some(prepared);
+-        }
+-
+-        let pngs = crate::brand::render_spinner_frames(brand_cell_px, brand_bg);
+-        let mut new_frames = Vec::with_capacity(pngs.len());
+-        for (i, png) in pngs.iter().enumerate() {
+-            let id = 0x0B_2B_00 + i as u32;
+-            let mut prepared = protocol.prepare_image(png, crate::brand::SPINNER_CELL_WIDTH, id);
+-            if let Some(upload) = prepared.take_upload_data() {
+-                self.spinner_pending_uploads.push(upload);
+-            }
+-            new_frames.push(prepared);
+-        }
+-        self.spinner_frames = new_frames;
+-
+-        // Mark the header cells dirty so the next render writes the
+-        // new image bytes + cell attrs (skip=false on this frame).
+-        self.header_logo_last = None;
+-        self.header_wordmark_rendered = false;
+-    }
+-
+     fn flush_pending_graph_uploads(&mut self) -> Result<(), std::io::Error> {
+         let mut uploads = self.view.drain_pending_graph_uploads();
+         uploads.extend(
+@@ -2791,8 +2804,6 @@ impl App<'_> {
+                 .unwrap()
+                 .drain_pending_uploads(),
+         );
+-        uploads.append(&mut self.brand_pending_uploads);
+-        uploads.append(&mut self.spinner_pending_uploads);
+         if uploads.is_empty() {
+             return Ok(());
+         }
+@@ -2993,7 +3004,9 @@ impl App<'_> {
+         self.update_state(view_area);
+ 
+         self.render_header(f, header_area);
+-        self.view.render(f, view_area);
++        let content = self.desk.content().intersection(view_area);
++        self.view.render(f, content);
++        self.desk.draw(f, &self.view);
+ 
+         // Dir-input dropdown overlays the top of the view content while the
+         // overlay is active. Drawn AFTER the view so it paints on top.
+@@ -3051,8 +3064,10 @@ impl App<'_> {
+         if self.dir_input.active {
+             if let Some((anchor_x, anchor_y)) = self.dir_input_cursor_anchor.take() {
+                 let before_count =
+-                    self.dir_input.text[..self.dir_input.cursor].chars().count() as u16;
+-                let cursor_x = anchor_x + 5 + before_count;
++                    crate::text_fit::width(&self.dir_input.text[..self.dir_input.cursor]);
++                let cursor_x = anchor_x
++                    .saturating_add(5)
++                    .saturating_add(before_count.min(u16::MAX as usize) as u16);
+                 // Char to highlight: the one to the right of the cursor, or
+                 // a space when the cursor is past the end of the input.
+                 let cursor_char: String = self.dir_input.text[self.dir_input.cursor..]
+@@ -3061,7 +3076,7 @@ impl App<'_> {
+                     .map(|c| c.to_string())
+                     .unwrap_or_else(|| " ".to_string());
+                 let blink_on = (self.app_status.spinner_frame % 12) < 6;
+-                if blink_on {
++                if blink_on && cursor_x < f.area().right() && anchor_y < f.area().bottom() {
+                     // `virtual_cursor_fg` is `Color::Reset` in every shipped
+                     // theme, using it as bg produces a transparent block
+                     // Inverted cursor, bg = theme.fg, fg = theme.bg.
+@@ -3290,14 +3305,14 @@ impl App<'_> {
+                 String::new()
+             };
+ 
+-        // Right icon area: [logo] [gap] [wordmark] , or text fallback (9 cols).
+-        let has_brand = self.brand_logo.is_some() && self.brand_wordmark.is_some();
+-        let icon_cell_width = if has_brand {
+-            crate::brand::LOGO_CELL_WIDTH as u16
+-                + crate::brand::GAP_COLS
+-                + crate::brand::WORDMARK_CELL_WIDTH as u16
++        // Cell-based branding is always redrawn with the header. No persistent
++        // image placements survive a resize, zoom or a cell-size change.
++        let icon_width = if self.dir_input.active || area.width < 28 {
++            0
++        } else if area.width < 52 {
++            7
+         } else {
+-            9u16
++            10
+         };
+ 
+         // Numeric prefix (vim-style count, e.g. "10" before `j` to skip 10
+@@ -3311,27 +3326,13 @@ impl App<'_> {
+             // <digits> + " │ " (3 cells: space, bar, space)
+             prefix_str.chars().count() as u16 + 3
+         };
+-        let [content_row, separator_row] = ratatui::layout::Layout::vertical([
+-            ratatui::layout::Constraint::Length(1),
+-            ratatui::layout::Constraint::Length(1),
++        let [left_area, prefix_area, right_area] = Layout::horizontal([
++            Constraint::Min(0),
++            Constraint::Length(prefix_block_width),
++            Constraint::Length(icon_width),
+         ])
+         .areas(area);
+ 
+-        // Content row: path left, [optional prefix block | icon] right.
+-        let [left_area, right_area] = ratatui::layout::Layout::horizontal([
+-            ratatui::layout::Constraint::Min(0),
+-            ratatui::layout::Constraint::Length(icon_cell_width + 2 + prefix_block_width),
+-        ])
+-        .areas(content_row);
+-
+-        // Sub-split the right side into [prefix_area, icon_area] so the icon
+-        // rendering below keeps using its own dedicated rectangle.
+-        let [prefix_area, right_area] = ratatui::layout::Layout::horizontal([
+-            ratatui::layout::Constraint::Length(prefix_block_width),
+-            ratatui::layout::Constraint::Length(icon_cell_width + 2),
+-        ])
+-        .areas(right_area);
+-
+         // Header text uses theme-aware colors so the path stays readable
+         // on light themes too. Hardcoded white/Rgb(160,160,160) here
+         // would render invisible on Catppuccin Latte / Solarized Light
+@@ -3426,6 +3427,47 @@ impl App<'_> {
+                 }
+             }
+ 
++            if let View::List(view) = &self.view {
++                let list = view.as_list_state();
++                let total = list.commits_len();
++                let mut remaining = (left_area.width as usize)
++                    .saturating_sub(path_spans.iter().map(|span| span.width()).sum::<usize>() + 1);
++                let mut add = |text: String, colour: Color| {
++                    let w = crate::text_fit::width(&text) + 5;
++                    if w <= remaining {
++                        path_spans.push(Span::styled(
++                            "  ·  ",
++                            Style::default().fg(self.ctx.color_theme.divider_fg),
++                        ));
++                        path_spans.push(Span::styled(text, Style::default().fg(colour)));
++                        remaining -= w;
++                    }
++                };
++                if total > 0 {
++                    add(
++                        format!("{} / {}", (list.selected_abs + 1).min(total), total),
++                        self.ctx.color_theme.list_head_fg,
++                    );
++                }
++                if let Some(c) = list.commits.first().filter(|c| c.is_uncommitted) {
++                    add(
++                        format!(
++                            "{} staged  {} unstaged  {} new",
++                            c.uncommitted_staged, c.uncommitted_unstaged, c.uncommitted_untracked
++                        ),
++                        self.ctx.color_theme.status_warn_fg,
++                    );
++                } else if !self
++                    .ctx
++                    .bg_full_load_in_progress
++                    .load(std::sync::atomic::Ordering::Acquire)
++                {
++                    add("clean".into(), path_prefix_fg);
++                }
++                if left_area.width >= 78 {
++                    add("F5 details  F8 insights".into(), path_prefix_fg);
++                }
++            }
+             f.render_widget(Paragraph::new(Line::from(path_spans)), left_area);
+         }
+ 
+@@ -3451,144 +3493,30 @@ impl App<'_> {
+             );
+         }
+ 
+-        // Fill the icon area with the theme bg BEFORE writing the logo
+-        // cells. The right_area sits to the right of the path; its cells
+-        // would otherwise stay at the buffer default (Color::Reset) and
+-        // the terminal would render them with its own configured bg
+-        // typically dark, even on light themes. That dark band leaked
+-        // through the brand SVG's transparent pixels and showed up as a
+-        // dark rectangle behind the logo. Painting the area with the
+-        // theme bg first ensures Kitty's alpha-composite reveals the
+-        // theme background.
+-        f.render_widget(
+-            ratatui::widgets::Block::default().bg(self.ctx.color_theme.bg),
+-            right_area,
+-        );
+-
+-        // Icon: [G logo OR spinner frame] + gap + wordmark, or text fallback.
+-        // The spinner animation lives here in the header (safe zone, not the last row).
+-        if has_brand {
+-            // Determine current logo "identity": None = static G, Some(idx) = animation frame.
+-            let logo_id: Option<usize> =
+-                if self.spinner_should_show() && !self.spinner_frames.is_empty() {
+-                    Some(self.app_status.spinner_frame % self.spinner_frames.len())
+-                } else {
+-                    None
+-                };
+-
+-            // skip=true → ratatui never writes the cell, terminal keeps the existing image.
+-            // skip=false → cell is written (uploaded/placed) when content differs from prev buffer.
+-            let logo_skip = Some(logo_id) == self.header_logo_last;
+-            let wordmark_skip = self.header_wordmark_rendered;
+-
+-            let y = content_row.top();
+-
+-            // Compute layout positions (must be done before taking image refs due to borrow rules).
+-            let logo_cell_w = crate::brand::LOGO_CELL_WIDTH as u16;
+-            let wordmark_cell_w = crate::brand::WORDMARK_CELL_WIDTH as u16;
+-            let total = logo_cell_w + crate::brand::GAP_COLS + wordmark_cell_w;
+-            let x_logo = right_area.right().saturating_sub(total + 1);
+-            let x_wordmark = x_logo + logo_cell_w + crate::brand::GAP_COLS;
+-
+-            // Brand SVGs are transparent (`nobg`), and the Kitty image
+-            // protocol composites over the cell BACKGROUND. With
+-            // `Style::default()`, the cell bg falls through to the
+-            // terminal's own default, usually dark, so on light
+-            // themes a dark rectangle bleeds through behind the logo.
+-            // Anchor the cells' bg to the active theme so the alpha
+-            // composite reveals the theme bg instead. The bg has to be
+-            // set on EVERY frame (regardless of `skip`) so a live
+-            // theme switch propagates without a re-upload.
+-            let theme_bg = self.ctx.color_theme.bg;
+-            // Write logo cells (or just set skip=true to preserve the existing Kitty image).
+-            {
+-                let logo_img: &crate::protocol::PreparedImage = if let Some(fidx) = logo_id {
+-                    &self.spinner_frames[fidx]
++        if !right_area.is_empty() {
++            const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
++            let accent = Style::default()
++                .fg(self.ctx.color_theme.list_head_fg)
++                .add_modifier(Modifier::BOLD);
++            let mut spans = Vec::new();
++            if right_area.width >= 9 {
++                let glyph = if self.spinner_should_show() {
++                    SPINNER[self.app_status.spinner_frame % SPINNER.len()]
+                 } else {
+-                    self.brand_logo.as_ref().unwrap()
++                    '◆'
+                 };
+-                let buf = f.buffer_mut();
+-                for (dx, ic) in logo_img.cells().iter().enumerate() {
+-                    let x = x_logo + dx as u16;
+-                    if x >= right_area.left() && x < right_area.right() {
+-                        let cell = &mut buf[(x, y)];
+-                        if !logo_skip {
+-                            cell.set_symbol(ic.symbol());
+-                            cell.set_style(ic.style());
+-                        }
+-                        cell.set_bg(theme_bg);
+-                        cell.set_skip(logo_skip || ic.skip());
+-                    }
+-                }
+-            }
+-            // Write wordmark cells.
+-            {
+-                let wordmark_img = self.brand_wordmark.as_ref().unwrap();
+-                let buf = f.buffer_mut();
+-                for (dx, ic) in wordmark_img.cells().iter().enumerate() {
+-                    let x = x_wordmark + dx as u16;
+-                    if x >= right_area.left() && x < right_area.right() {
+-                        let cell = &mut buf[(x, y)];
+-                        if !wordmark_skip {
+-                            cell.set_symbol(ic.symbol());
+-                            cell.set_style(ic.style());
+-                        }
+-                        cell.set_bg(theme_bg);
+-                        cell.set_skip(wordmark_skip || ic.skip());
+-                    }
+-                }
+-            }
+-            // Persist the rendered state so the next render can skip re-uploading.
+-            if !logo_skip {
+-                self.header_logo_last = Some(logo_id);
+-            }
+-            if !wordmark_skip {
+-                self.header_wordmark_rendered = true;
++                spans.push(Span::styled(format!("{glyph} "), accent));
+             }
+-        } else {
+-            const BRAILLE_SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+-            let primary = ratatui::style::Color::Rgb(0xF0, 0x51, 0x33);
+-            let off_white = ratatui::style::Color::Rgb(0xF1, 0xEC, 0xEC);
+-            let g_char = if self.spinner_should_show() {
+-                let idx = self.app_status.spinner_frame % BRAILLE_SPINNER.len();
+-                BRAILLE_SPINNER[idx]
+-            } else {
+-                '\u{1D5DA}'
+-            };
+-            let icon_line = Line::from(vec![
+-                Span::styled(
+-                    format!("{g_char}"),
+-                    ratatui::style::Style::default()
+-                        .fg(primary)
+-                        .add_modifier(ratatui::style::Modifier::BOLD),
+-                ),
+-                Span::styled(
+-                    " git",
+-                    ratatui::style::Style::default()
+-                        .fg(primary)
+-                        .add_modifier(ratatui::style::Modifier::BOLD),
+-                ),
+-                Span::styled(
+-                    "oui ",
+-                    ratatui::style::Style::default()
+-                        .fg(off_white)
+-                        .add_modifier(ratatui::style::Modifier::BOLD),
+-                ),
+-            ]);
++            spans.push(Span::styled("git", accent));
++            spans.push(Span::styled(
++                "oui ",
++                Style::default().fg(path_fg).add_modifier(Modifier::BOLD),
++            ));
+             f.render_widget(
+-                Paragraph::new(icon_line).alignment(ratatui::layout::Alignment::Right),
++                Paragraph::new(Line::from(spans)).alignment(ratatui::layout::Alignment::Right),
+                 right_area,
+             );
+         }
+-
+-        // Separator row: full-width line. Uses the theme's divider
+-        // token so it stays visible on light backgrounds too.
+-        let sep = Line::from(
+-            "─"
+-                .repeat(area.width as usize)
+-                .fg(self.ctx.color_theme.divider_fg),
+-        );
+-        f.render_widget(Paragraph::new(sep), separator_row);
+     }
+ 
+     fn render_status_line(&self, f: &mut Frame, area: Rect) {
+@@ -3827,6 +3755,7 @@ impl App<'_> {
+                         // user is logged in to GitHub AND the repo has a
+                         // GitHub-hosted remote.
+                         let mut parts = vec![
++                            "^P:palette".into(),
+                             g(UserEvent::Search, "search"),
+                             g(UserEvent::RefList, "refs"),
+                             g(UserEvent::Refresh, "fetch"),
+@@ -4414,6 +4343,20 @@ impl<'a> App<'a> {
+                         }
+                         _ => None,
+                     };
++                if let View::Diff(d) = &self.view {
++                    if let Some(bounds) = d.code_bounds(mouse.column, mouse.row) {
++                        self.selection_bounds = Some(bounds);
++                    }
++                }
++                if let View::Compare(v) = &self.view {
++                    if let Some(bounds) = v
++                        .diff_pane
++                        .as_ref()
++                        .and_then(|d| d.code_bounds(mouse.column, mouse.row))
++                    {
++                        self.selection_bounds = Some(bounds);
++                    }
++                }
+                 MouseSelection::Handled(false)
+             }
+             MouseEventKind::Drag(MouseButton::Left) => {
+@@ -4472,7 +4415,7 @@ enum MouseSelection {
+     Click(ratatui::crossterm::event::MouseEvent),
+ }
+ 
+-const HEADER_HEIGHT: u16 = 2;
++pub(crate) const HEADER_HEIGHT: u16 = 1;
+ 
+ /// Where the path text and the CI dot go in the left part of the header.
+ #[derive(Debug, PartialEq, Eq)]
+@@ -4585,16 +4528,10 @@ impl<'a> App<'a> {
+         self.app_status.view_area = view_area;
+     }
+ 
+-    /// Mark header images as needing re-upload on next render.
+-    fn invalidate_header(&mut self) {
+-        self.header_logo_last = None;
+-        self.header_wordmark_rendered = false;
+-    }
+-
+-    /// Clear the terminal display and mark header images dirty for re-upload.
+-    fn clear_terminal(&mut self, terminal: &mut DefaultTerminal) -> Result<(), std::io::Error> {
+-        terminal.clear()?;
+-        self.invalidate_header();
++    // A view change can involve slow Git reads. Leave the old frame visible
++    // until the replacement is ready and coalesce clears from the event batch.
++    fn clear_terminal(&mut self, _terminal: &mut DefaultTerminal) -> Result<(), std::io::Error> {
++        self.pending_clear = true;
+         Ok(())
+     }
+ 
+@@ -4822,7 +4759,10 @@ impl<'a> App<'a> {
+                 // doesn't carry the committer trio (that's in the on-
+                 // demand full `Commit`), and author_date is what the
+                 // list view already sorts on anyway.
+-                (Some(f), Some(t)) if t.author_date >= f.author_date => {
++                (Some(f), Some(t))
++                    if t.parent_commit_hashes.contains(&f.commit_hash)
++                        || t.author_date >= f.author_date =>
++                {
+                     (from_hash.clone(), to_hash.clone())
+                 }
+                 (Some(_), Some(_)) => (to_hash.clone(), from_hash.clone()),
+diff --git a/src/event.rs b/src/event.rs
+index 0da447e..981d7d0 100644
+--- a/src/event.rs
++++ b/src/event.rs
+@@ -19,6 +19,7 @@ use crate::{github_auth::GithubAuthState, view::RefreshViewContext};
+ pub enum AppEvent {
+     Key(KeyEvent),
+     Mouse(MouseEvent),
++    Focus(bool),
+     Resize(usize, usize),
+     Quit,
+     OpenDetail,
+@@ -1062,6 +1063,12 @@ impl EventController {
+                             }
+                             tx.send(AppEvent::Key(key));
+                         }
++                        ratatui::crossterm::event::Event::FocusGained => {
++                            tx.send(AppEvent::Focus(true));
++                        }
++                        ratatui::crossterm::event::Event::FocusLost => {
++                            tx.send(AppEvent::Focus(false));
++                        }
+                         ratatui::crossterm::event::Event::Mouse(mouse) => {
+                             tx.send(AppEvent::Mouse(mouse));
+                         }
+diff --git a/src/git/status.rs b/src/git/status.rs
+index e91a13a..c9c886c 100644
+--- a/src/git/status.rs
++++ b/src/git/status.rs
+@@ -34,7 +34,7 @@ pub enum StatusType {
+ impl UncommittedChanges {
+     pub fn load(repo_path: &Path) -> Result<Self, String> {
+         let output = Command::new("git")
+-            .args(["status", "--porcelain=v2", "--branch"])
++            .args(["--no-optional-locks", "status", "--porcelain=v2", "--branch"])
+             .current_dir(repo_path)
+             .output()
+             .map_err(|e| format!("Failed to run git status: {}", e))?;
+diff --git a/src/graph/calc.rs b/src/graph/calc.rs
+index 6ef9e2f..8efbc96 100644
+--- a/src/graph/calc.rs
++++ b/src/graph/calc.rs
+@@ -561,6 +561,31 @@ fn calc_graph_inner(repository: &Repository, with_legacy_edges: bool) -> Graph {
+         }
+     }
+ 
++    // Keep named paths stable when a fetch changes the lane allocation.
++    // Resolve aliases deterministically; main has precedence over topic names.
++    let mut named = vec![None; branches.len()];
++    for (vertex, commit) in vertices.iter().zip(&commits) {
++        let Some(id) = vertex.branch_id else { continue };
++        for reference in repository.refs(&commit.commit_hash) {
++            let name = match reference {
++                crate::git::Ref::Branch { name, .. } => name.as_str(),
++                crate::git::Ref::RemoteBranch { name, .. } => {
++                    name.split_once('/').map_or(name.as_str(), |(_, b)| b)
++                }
++                _ => continue,
++            };
++            let colour = crate::kael::branch_index(name);
++            if named[id].is_none() || colour == 0 {
++                named[id] = Some(colour)
++            }
++        }
++    }
++    for (branch, colour) in branches.iter_mut().zip(named) {
++        if let Some(c) = colour {
++            branch.colour = c;
++        }
++    }
++
+     // 3. Build commit_pos_map (one (x, y) per commit). Owned hash keys
+     // so the resulting Graph isn't tied to the borrow of `commits`.
+     let mut commit_pos_map: CommitPosMap = FxHashMap::default();
+diff --git a/src/graph/image.rs b/src/graph/image.rs
+index cff202c..a37dff1 100644
+--- a/src/graph/image.rs
++++ b/src/graph/image.rs
+@@ -34,6 +34,7 @@ pub enum GraphImageWidthMode {
+ 
+ #[derive(Debug)]
+ pub struct GraphImageManager {
++    accents: FxHashMap<CommitHash, RowAccent>,
+     prepared_image_map: FxHashMap<CommitHash, PreparedImage>,
+     // Raw PNG bytes per commit, retained so the horizontal-scroll path
+     // (Kitty source-rect crop) can re-encode the same image with new x/w
+@@ -68,6 +69,7 @@ impl GraphImageManager {
+         let drawing_pixels = DrawingPixels::new(&image_params);
+ 
+         GraphImageManager {
++            accents: FxHashMap::default(),
+             prepared_image_map: FxHashMap::default(),
+             graph_row_bytes: FxHashMap::default(),
+             image_ids: FxHashSet::default(),
+@@ -92,6 +94,7 @@ impl GraphImageManager {
+     /// colours for commits the initial 500-commit slice never reached.
+     pub fn replace_graph(&mut self, new_graph: Graph) {
+         self.graph = new_graph;
++        self.graph_row_bytes.clear();
+         self.prepared_image_map.clear();
+         self.image_ids.clear();
+         self.pending_uploads.clear();
+@@ -193,8 +196,12 @@ impl GraphImageManager {
+             return;
+         }
+         self.cell_width_type = cell_width_type;
++        self.refresh_metrics(graph_color_set);
++    }
++
++    pub(crate) fn refresh_metrics(&mut self, graph_color_set: &GraphColorSet) {
+         self.image_params =
+-            ImageParams::for_protocol(graph_color_set, cell_width_type, self.image_protocol);
++            ImageParams::for_protocol(graph_color_set, self.cell_width_type, self.image_protocol);
+         self.drawing_pixels = DrawingPixels::new(&self.image_params);
+         self.clear_prepared_images();
+     }
+@@ -215,8 +222,23 @@ impl GraphImageManager {
+         self.clear_prepared_images();
+     }
+ 
++    pub fn set_accent(&mut self, hash: &CommitHash, accent: RowAccent) -> bool {
++        if self.accents.get(hash).copied().unwrap_or_default() == accent {
++            return false;
++        }
++        self.invalidate(hash);
++        if accent == RowAccent::default() {
++            self.accents.remove(hash);
++        } else {
++            self.accents.insert(hash.clone(), accent);
++        }
++        true
++    }
++
+     pub fn ensure_uploaded(&mut self, commit_hash: &CommitHash) {
+-        if self.prepared_image_map.contains_key(commit_hash) {
++        if !self.graph.commit_pos_map.contains_key(commit_hash)
++            || self.prepared_image_map.contains_key(commit_hash)
++        {
+             return;
+         }
+         let is_head = self.head_commit_hash.as_ref() == Some(commit_hash);
+@@ -224,6 +246,7 @@ impl GraphImageManager {
+         let head = is_head;
+         let image_id = graph_image_id(self.session_nonce, commit_hash, head);
+ 
++        self.image_params.accent = self.accents.get(commit_hash).copied().unwrap_or_default();
+         let graph_row_image = build_single_graph_row_image(
+             &self.graph,
+             &self.image_params,
+@@ -322,6 +345,7 @@ fn graph_image_id(session_nonce: u32, commit_hash: &CommitHash, head: bool) -> u
+ 
+ #[derive(Debug)]
+ pub struct ImageParams {
++    accent: RowAccent,
+     width: u16,
+     height: u16,
+     line_width: u16,
+@@ -390,6 +414,7 @@ impl ImageParams {
+             width,
+             height,
+             line_width,
++            accent: RowAccent::default(),
+             circle_inner_radius,
+             circle_outer_radius,
+             edge_colors,
+@@ -452,7 +477,11 @@ pub fn build_single_graph_row_image(
+     // commits also aren't in `graph.commits` so the find() can
+     // miss; fall back to "normal commit" defaults rather than
+     // unwrapping a None.
+-    let commit_opt = graph.commits.iter().find(|c| c.commit_hash == *commit_hash);
++    let commit_opt = graph
++        .commits
++        .get(pos_y)
++        .filter(|c| c.commit_hash == *commit_hash)
++        .or_else(|| graph.commits.iter().find(|c| c.commit_hash == *commit_hash));
+     let is_stash = commit_opt
+         .map(|c| matches!(c.commit_type, crate::git::CommitType::Stash))
+         .unwrap_or(false);
+@@ -496,9 +525,14 @@ pub fn build_single_graph_row_image(
+         (GraphImageWidthMode::Compact, GraphStyle::Smooth) => {
+             // Legacy edges take different routes from the Bézier curves and
+             // may leave out a right-hand lane that a curve crosses in this row.
+-            smooth_segments_at_row(&graph.branch_segments, pos_y).fold(pos_x, |rightmost, segment| {
+-                rightmost.max(segment.source_pos_x).max(segment.target_pos_x)
+-            })
++            smooth_segments_at_row(&graph.branch_segments, pos_y).fold(
++                pos_x,
++                |rightmost, segment| {
++                    rightmost
++                        .max(segment.source_pos_x)
++                        .max(segment.target_pos_x)
++                },
++            )
+         }
+         (GraphImageWidthMode::Compact, _) => edges.iter().map(|e| e.pos_x).fold(pos_x, usize::max),
+         (GraphImageWidthMode::Fixed, _) => graph.max_pos_x,
+@@ -1015,7 +1049,9 @@ pub fn calc_graph_row_image(
+             });
+ 
+             for seg in segs {
+-                let color_override = if is_uncommitted {
++                let color_override = if image_params.accent.lane == Some(seg.color_index) {
++                    Some(image::Rgba([177, 233, 105, 255]))
++                } else if is_uncommitted {
+                     Some(commit_color)
+                 } else if let Some(color) = uncommitted_continuation_color(seg) {
+                     Some(color)
+@@ -1051,7 +1087,11 @@ pub fn calc_graph_row_image(
+     }
+ 
+     // Draw commit circle on top of edges (mirrors VS Code Git Graph SVG z-ordering)
+-    let node_color = commit_color;
++    let node_color = if image_params.accent.path {
++        image::Rgba([177, 233, 105, 255])
++    } else {
++        commit_color
++    };
+     if head {
+         draw_head_commit(
+             &mut img_buf,
+@@ -1086,6 +1126,7 @@ pub fn calc_graph_row_image(
+         );
+     }
+ 
++    draw_accent(&mut img_buf, commit_pos_x, image_params, node_color);
+     let bytes = build_image(&img_buf, image_width, image_height);
+ 
+     GraphRowImage { bytes, cell_count }
+@@ -1647,6 +1688,7 @@ mod tests {
+ 
+     fn test_image_params() -> ImageParams {
+         ImageParams {
++            accent: RowAccent::default(),
+             width: 50,
+             height: 56,
+             line_width: 5,
+@@ -1696,9 +1738,11 @@ mod tests {
+             false,
+         );
+         assert_eq!(row.cell_count, 3);
+-        assert!(decode_graph_row(&row).enumerate_pixels().any(|(x, _, pixel)| {
+-            x >= 2 * u32::from(image_params.width) && *pixel == image_params.edge_color(1)
+-        }));
++        assert!(decode_graph_row(&row)
++            .enumerate_pixels()
++            .any(|(x, _, pixel)| {
++                x >= 2 * u32::from(image_params.width) && *pixel == image_params.edge_color(1)
++            }));
+     }
+ 
+     #[test]
+@@ -2295,3 +2339,54 @@ mod tests {
+         std::fs::create_dir_all(path).unwrap();
+     }
+ }
++
++#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
++pub struct RowAccent {
++    pub selected: bool,
++    pub path: bool,
++    pub lane: Option<usize>,
++    pub diamond: bool,
++    pub tag: bool,
++}
++
++fn draw_accent(
++    buf: &mut image::RgbaImage,
++    column: usize,
++    params: &ImageParams,
++    colour: image::Rgba<u8>,
++) {
++    let a = params.accent;
++    if !(a.selected || a.diamond || a.tag) {
++        return;
++    }
++    let cx = (column as f32 + 0.5) * params.width as f32;
++    let cy = params.height as f32 / 2.;
++    let r = params.circle_inner_radius as f32;
++    let ring = (r * 1.34).min(cx.min(params.width as f32 / 2.) - 1.);
++    let thickness = (r * 0.15).max(0.8);
++    for y in 0..buf.height() {
++        for x in column as u32 * params.width as u32
++            ..((column + 1) as u32 * params.width as u32).min(buf.width())
++        {
++            let dx = (x as f32 + 0.5 - cx).abs();
++            let dy = (y as f32 + 0.5 - cy).abs();
++            let d = dx.hypot(dy);
++            let p = buf.get_pixel_mut(x, y);
++            if (a.diamond || a.tag) && d <= r * 1.1 {
++                *p = if dx + dy <= r * 1.08 && (!a.tag || dx + dy >= r * 0.62) {
++                    colour
++                } else {
++                    params.background_color
++                };
++            }
++            if a.selected {
++                let delta = (d - ring).abs();
++                let glow = 0.30 * (-delta / thickness / 2.).exp();
++                let alpha = (thickness - delta + 0.5).clamp(0., 1.).max(glow);
++                for (v, target) in p.0.iter_mut().zip([177., 233., 105., 255.]) {
++                    *v = (*v as f32 * (1. - alpha) + target * alpha).round() as u8;
++                }
++            }
++        }
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 5e67dd2..79f11cb 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -11,6 +11,7 @@ pub mod protocol;
+ pub mod themes;
+ 
+ mod app;
++mod kael;
+ mod brand;
+ mod check;
+ mod ci_monitor;
+@@ -1818,6 +1819,7 @@ pub fn run() -> Result<()> {
+             // normalizes the lock-key bits this protocol attaches.
+             let _ = ratatui::crossterm::execute!(
+                 std::io::stdout(),
++                ratatui::crossterm::event::EnableFocusChange,
+                 ratatui::crossterm::event::PushKeyboardEnhancementFlags(
+                     ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES,
+                 )
+@@ -1875,6 +1877,7 @@ pub fn run() -> Result<()> {
+         );
+         ratatui::crossterm::execute!(
+             std::io::stdout(),
++            ratatui::crossterm::event::DisableFocusChange,
+             ratatui::crossterm::event::DisableMouseCapture
+         )
+         .unwrap();
+diff --git a/src/protocol.rs b/src/protocol.rs
+index 3542415..4322f39 100644
+--- a/src/protocol.rs
++++ b/src/protocol.rs
+@@ -268,9 +268,12 @@ impl ImageProtocol {
+     ) -> Option<String> {
+         match self {
+             ImageProtocol::Iterm2 => Some(iterm2_encode(bytes, cell_width, cell_height)),
+-            ImageProtocol::Sixel => {
+-                Some(sixel_encode(bytes, cell_width, cell_height, SixelContent::General))
+-            }
++            ImageProtocol::Sixel => Some(sixel_encode(
++                bytes,
++                cell_width,
++                cell_height,
++                SixelContent::General,
++            )),
+             ImageProtocol::Kitty => Some(if clear_at_cursor {
+                 kitty_encode(bytes, cell_width, cell_height, image_id)
+             } else {
+@@ -966,6 +969,32 @@ fn sixel_encode(
+         Ok(i) => i.to_rgba8(),
+         Err(_) => return iterm2_encode(png_bytes, cell_width, cell_height),
+     };
++    encode_pixels(img, cell_width, cell_height, content)
++        .unwrap_or_else(|| iterm2_encode(png_bytes, cell_width, cell_height))
++}
++
++// Sixel has no placement crop. Clip in source pixels before scaling to
++// terminal cells, so even a wide graph cannot overwrite the message column.
++pub(crate) fn sixel_graph_slice(
++    bytes: &[u8],
++    start: u32,
++    width: u32,
++    cells: usize,
++) -> Option<String> {
++    let img = image::load_from_memory(bytes).ok()?;
++    if width == 0 || start.checked_add(width)? > img.width() {
++        return None;
++    }
++    let slice = img.crop_imm(start, 0, width, img.height()).into_rgba8();
++    encode_pixels(slice, cells, 1, SixelContent::Graph)
++}
++
++fn encode_pixels(
++    img: image::RgbaImage,
++    cell_width: usize,
++    cell_height: usize,
++    content: SixelContent,
++) -> Option<String> {
+     let filter = match content {
+         SixelContent::General => image::imageops::FilterType::Lanczos3,
+         // A positive filter preserves edge coverage without sharp halos.
+@@ -981,10 +1010,7 @@ fn sixel_encode(
+             ..Default::default()
+         }),
+     };
+-    match encoded {
+-        Ok(s) => s,
+-        Err(_) => iterm2_encode(png_bytes, cell_width, cell_height),
+-    }
++    encoded.ok()
+ }
+ 
+ #[cfg(test)]
+diff --git a/src/view/compare.rs b/src/view/compare.rs
+index e3160db..0e366fd 100644
+--- a/src/view/compare.rs
++++ b/src/view/compare.rs
+@@ -116,7 +116,7 @@ pub struct CompareView<'a> {
+     /// The diff pane is delegated to a regular `DiffView`. Rebuilt every time
+     /// the file selection changes, DiffView::new is cheap (no I/O), so this
+     /// stays snappy.
+-    diff_pane: Option<DiffView<'a>>,
++    pub(crate) diff_pane: Option<DiffView<'a>>,
+ 
+     /// Endpoints, older on the left/red, newer on the right/green.
+     older_hash: String,
+@@ -695,3 +695,10 @@ impl<'a> CompareView<'a> {
+         }
+     }
+ }
++
++impl CompareView<'_> {
++    pub(crate) fn kael_hover(&self) -> Option<(&str, usize, usize)> {
++        let item = self.file_summaries.get(self.hovered_file_idx?)?;
++        Some((&item.path, item.add_count, item.del_count))
++    }
++}
+diff --git a/src/view/conflict.rs b/src/view/conflict.rs
+index 2c1a229..3b1718f 100644
+--- a/src/view/conflict.rs
++++ b/src/view/conflict.rs
+@@ -91,6 +91,7 @@ struct PaneHitMap {
+ 
+ #[derive(Debug)]
+ pub struct ConflictView<'a> {
++    overview: Option<Rect>,
+     commit_list_state: Option<CommitListState<'a>>,
+     repo_path: PathBuf,
+     file: ConflictFile,
+@@ -144,6 +145,7 @@ impl<'a> ConflictView<'a> {
+             commit_list_state,
+             repo_path,
+             file,
++            overview: None,
+             current_hunk: 0,
+             hovered_hunk: None,
+             mode,
+@@ -373,6 +375,14 @@ impl<'a> ConflictView<'a> {
+     /// Mouse click, if the cursor lands on a hunk row in one of the source
+     /// panes, focus that hunk so the next o/t/b key picks for it.
+     pub fn handle_click(&mut self, col: u16, row: u16) {
++        if let Some(r) = self.overview {
++            if col == r.x && row >= r.y && row < r.bottom() {
++                self.current_hunk =
++                    (row - r.y) as usize * self.file.hunk_count() / r.height as usize;
++                self.scroll_delta = 0;
++                return;
++            }
++        }
+         if let Some(hunk_idx) = self.hunk_at(col, row) {
+             self.current_hunk = hunk_idx;
+             self.scroll_delta = 0; // re-centre on the picked hunk
+@@ -401,7 +411,36 @@ impl<'a> ConflictView<'a> {
+         None
+     }
+ 
+-    pub fn render(&mut self, f: &mut Frame, area: Rect) {
++    pub fn render(&mut self, f: &mut Frame, mut area: Rect) {
++        self.overview = None;
++        let count = self.file.hunk_count();
++        if count > 0 && area.width >= 60 && area.height > 3 {
++            area.width -= 1;
++            let rail = Rect::new(area.right(), area.y + 2, 1, area.height - 2);
++            self.overview = Some(rail);
++            let height = rail.height as usize;
++            for i in 0..height {
++                let index = i * count / height;
++                let colour = if index == self.current_hunk {
++                    crate::kael::GREEN
++                } else if self
++                    .file
++                    .hunk(index)
++                    .is_some_and(|h| h.resolution == HunkResolution::Unresolved)
++                {
++                    Color::Rgb(182, 156, 255)
++                } else {
++                    Color::Rgb(72, 83, 62)
++                };
++                f.buffer_mut()[(rail.x, rail.y + i as u16)]
++                    .set_symbol(if i == 0 || index != (i - 1) * count / height {
++                        "█"
++                    } else {
++                        "┃"
++                    })
++                    .set_fg(colour);
++            }
++        }
+         let effective_mode = match self.mode {
+             ConflictViewMode::ThreePane if area.width < 110 => ConflictViewMode::TwoPane,
+             m => m,
+diff --git a/src/view/detail.rs b/src/view/detail.rs
+index c3fa24a..22298b8 100644
+--- a/src/view/detail.rs
++++ b/src/view/detail.rs
+@@ -1027,3 +1027,16 @@ impl<'a> DetailView<'a> {
+         self.detail_widget().changes_start_in(area)
+     }
+ }
++
++impl DetailView<'_> {
++    pub(crate) fn kael_path(&self) -> Option<String> {
++        self.changes
++            .get(self.commit_detail_state.selected_file)
++            .map(|f| match f {
++                FileChange::Add { path, .. }
++                | FileChange::Modify { path, .. }
++                | FileChange::Delete { path, .. } => path.clone(),
++                FileChange::Move { to, .. } => to.clone(),
++            })
++    }
++}
+diff --git a/src/view/diff.rs b/src/view/diff.rs
+index 2947b86..a3cf585 100644
+--- a/src/view/diff.rs
++++ b/src/view/diff.rs
+@@ -21,6 +21,7 @@ use crate::{
+ 
+ #[derive(Debug)]
+ pub struct DiffView<'a> {
++    overview: Overview,
+     commit_list_state: Option<CommitListState<'a>>,
+     diff_entries: Vec<DiffEntry>,
+     scroll_offset: usize,
+@@ -231,6 +232,7 @@ impl<'a> DiffView<'a> {
+         let uncommitted_file_path = title.strip_prefix("Diff: ").map(|p| p.to_string());
+ 
+         DiffView {
++            overview: Overview::default(),
+             commit_list_state,
+             diff_entries,
+             scroll_offset: 0,
+@@ -732,7 +734,7 @@ impl<'a> DiffView<'a> {
+     }
+ 
+     fn render_diff(&mut self, f: &mut Frame, diff_area: Rect) {
+-        let content_area = if !self.title.is_empty() {
++        let mut content_area = if !self.title.is_empty() {
+             let [separator_area, title_area, content_area] = Layout::vertical([
+                 Constraint::Length(1),
+                 Constraint::Length(1),
+@@ -861,6 +863,17 @@ impl<'a> DiffView<'a> {
+             diff_area
+         };
+ 
++        if content_area.width >= 52 && content_area.height >= 3 {
++            content_area.width -= 2;
++            self.overview.rail = Some(Rect::new(
++                content_area.right(),
++                content_area.y,
++                2,
++                content_area.height,
++            ));
++        } else {
++            self.overview.rail = None;
++        }
+         // The search bar is now rendered globally via StatusLine::Input, no
+         // need to carve a row out of the content area for an inline bar.
+         // The lines are wrapped for a width: a window that changes width needs
+@@ -876,6 +889,20 @@ impl<'a> DiffView<'a> {
+         // Rebuild base lines if needed (content changed, not just hover)
+         if self.needs_rebuild || self.base_lines.is_empty() {
+             self.base_lines = self.build_diff_lines(&content_area);
++            self.overview
++                .classify(&self.base_lines, &self.ctx.color_theme);
++            if !self.overview.restored {
++                self.overview.restored = true;
++                if self.pending_restore.is_none()
++                    && self.initial_scroll_origin.is_none()
++                    && self.remember_position()
++                {
++                    if let Some(saved) = READER.with(|m| m.borrow().get(&self.reader_id()).copied())
++                    {
++                        self.scroll_offset = saved;
++                    }
++                }
++            }
+             self.needs_rebuild = false;
+ 
+             if self.first_build_pending {
+@@ -963,6 +990,20 @@ impl<'a> DiffView<'a> {
+             }
+         }
+         self.content_height = self.base_lines.len();
++        self.scroll_offset = self.scroll_offset.min(
++            self.content_height
++                .saturating_sub(content_area.height as usize),
++        );
++        if self.remember_position() && self.overview.last_offset != Some(self.scroll_offset) {
++            self.overview.last_offset = Some(self.scroll_offset);
++            READER.with(|m| {
++                let mut m = m.borrow_mut();
++                if m.len() >= 256 {
++                    m.clear();
++                }
++                m.insert(self.reader_id(), self.scroll_offset);
++            });
++        }
+ 
+         // Build visible lines from cache, applying hover only to button lines
+         let mut visible_lines: Vec<Line> = self
+@@ -1112,6 +1153,16 @@ impl<'a> DiffView<'a> {
+ 
+         let paragraph = Paragraph::new(visible_lines);
+         f.render_widget(paragraph, content_area);
++        if self
++            .overview
++            .pulse
++            .is_some_and(|(_, t)| t.elapsed().as_millis() >= 350)
++            || std::env::var_os("KAEL_REDUCED_MOTION").is_some()
++        {
++            self.overview.pulse = None;
++        }
++        self.overview
++            .render(f, content_area, self.scroll_offset, !self.title.is_empty());
+     }
+ 
+     pub fn update_layout(&mut self, area: Rect) {
+@@ -1247,6 +1298,7 @@ impl<'a> DiffView<'a> {
+         // Reset hunk row tracking, populated per-mode (currently only Raw
+         // tracks precisely; the other modes can be wired up later).
+         self.hunk_spans.clear();
++        self.overview.sections.clear();
+         match self.ctx.diff_mode() {
+             DiffMode::Raw => self.build_raw_diff_lines(diff_area),
+             DiffMode::Enhanced => self.build_base_lines(diff_area.width),
+@@ -1329,6 +1381,8 @@ impl<'a> DiffView<'a> {
+ 
+             for (hunk_idx, hunk) in entry.hunks.iter().enumerate() {
+                 let hunk_row_start = lines.len();
++                self.overview
++                    .section(lines.len(), hunk, &self.new_file_lines);
+                 // Per-hunk opening banner, only shown when the hunk has a
+                 // staged/unstaged origin. For SBS Raw we use indent=0 since
+                 // there are no line-number columns.
+@@ -1486,6 +1540,7 @@ impl<'a> DiffView<'a> {
+         let render_half = |line_no: Option<u32>,
+                            content: &str,
+                            row_bg: Option<Color>,
++                           ranges: &[std::ops::Range<usize>],
+                            hl: &mut Option<SyntaxHighlighter>|
+          -> Vec<Vec<Span<'static>>> {
+             let content_w = half - GUTTER;
+@@ -1500,6 +1555,7 @@ impl<'a> DiffView<'a> {
+             // A long line wraps inside its half, under a blank gutter.
+             let chunks = crate::text_fit::wrap_plain(content.trim_end(), content_w);
+             let mut rows: Vec<Vec<Span<'static>>> = Vec::with_capacity(chunks.len());
++            let mut start = 0;
+             for (k, chunk) in chunks.into_iter().enumerate() {
+                 let mut spans: Vec<Span<'static>> = Vec::new();
+                 let gutter = match (k, line_no) {
+@@ -1509,11 +1565,19 @@ impl<'a> DiffView<'a> {
+                 spans.push(Span::styled(gutter, gutter_style));
+                 let visible_text: String = chunk.trim_end().to_string();
+                 let pad_w = content_w.saturating_sub(crate::text_fit::width(&visible_text));
+-                if let Some(h) = hl {
+-                    spans.extend(h.highlight_line(&visible_text, base_style, None));
++                let parts = if let Some(h) = hl {
++                    h.highlight_line(&visible_text, base_style, None)
+                 } else {
+-                    spans.push(Span::styled(visible_text, base_style));
+-                }
++                    vec![Span::styled(visible_text, base_style)]
++                };
++                let strong = match (row_bg == Some(add_bg), bg_is_light) {
++                    (true, true) => Color::Rgb(115, 214, 144),
++                    (true, false) => Color::Rgb(46, 112, 72),
++                    (false, true) => Color::Rgb(240, 138, 138),
++                    (false, false) => Color::Rgb(133, 53, 66),
++                };
++                spans.extend(apply_word_diff_to_spans(parts, start, ranges, strong));
++                start += chunk.len();
+                 if pad_w > 0 {
+                     spans.push(Span::styled(" ".repeat(pad_w), base_style));
+                 }
+@@ -1523,35 +1587,40 @@ impl<'a> DiffView<'a> {
+         };
+ 
+         // Build a paired row from optional left + right cells.
+-        let push_paired_row = |lines: &mut Vec<Line<'static>>,
+-                               left: Option<(Option<u32>, &str, Color)>,
+-                               right: Option<(Option<u32>, &str, Color)>,
+-                               hl: &mut Option<SyntaxHighlighter>| {
+-            let left_rows = match left {
+-                Some((no, content, bg)) => render_half(no, content, Some(bg), hl),
+-                None => Vec::new(),
+-            };
+-            let right_rows = match right {
+-                Some((no, content, bg)) => render_half(no, content, Some(bg), hl),
+-                None => Vec::new(),
+-            };
+-            // The shorter side is padded with blanks: both stay aligned.
+-            let n = left_rows.len().max(right_rows.len()).max(1);
+-            let mut left_rows = left_rows.into_iter();
+-            let mut right_rows = right_rows.into_iter();
+-            for _ in 0..n {
+-                let mut row: Vec<Span<'static>> = left_rows
+-                    .next()
+-                    .unwrap_or_else(|| vec![Span::raw(" ".repeat(half))]);
+-                row.push(Span::styled("│", sep_style));
+-                row.extend(
+-                    right_rows
++        let push_paired_row =
++            |lines: &mut Vec<Line<'static>>,
++             left: Option<(Option<u32>, &str, Color, &[std::ops::Range<usize>])>,
++             right: Option<(Option<u32>, &str, Color, &[std::ops::Range<usize>])>,
++             hl: &mut Option<SyntaxHighlighter>| {
++                let left_rows = match left {
++                    Some((no, content, bg, ranges)) => {
++                        render_half(no, content, Some(bg), ranges, hl)
++                    }
++                    None => Vec::new(),
++                };
++                let right_rows = match right {
++                    Some((no, content, bg, ranges)) => {
++                        render_half(no, content, Some(bg), ranges, hl)
++                    }
++                    None => Vec::new(),
++                };
++                // The shorter side is padded with blanks: both stay aligned.
++                let n = left_rows.len().max(right_rows.len()).max(1);
++                let mut left_rows = left_rows.into_iter();
++                let mut right_rows = right_rows.into_iter();
++                for _ in 0..n {
++                    let mut row: Vec<Span<'static>> = left_rows
+                         .next()
+-                        .unwrap_or_else(|| vec![Span::raw(" ".repeat(half))]),
+-                );
+-                lines.push(Line::from(row));
+-            }
+-        };
++                        .unwrap_or_else(|| vec![Span::raw(" ".repeat(half))]);
++                    row.push(Span::styled("│", sep_style));
++                    row.extend(
++                        right_rows
++                            .next()
++                            .unwrap_or_else(|| vec![Span::raw(" ".repeat(half))]),
++                    );
++                    lines.push(Line::from(row));
++                }
++            };
+ 
+         // Push a single full-width line styled uniformly (banners, gap markers).
+         let push_full = |lines: &mut Vec<Line<'static>>, content: String, style: Style| {
+@@ -1572,8 +1641,8 @@ impl<'a> DiffView<'a> {
+                     return;
+                 }
+                 let content = new_file_lines[line_no - 1].as_str();
+-                let left = render_half(Some(line_no as u32), content, None, hl);
+-                let right = render_half(Some(line_no as u32), content, None, hl);
++                let left = render_half(Some(line_no as u32), content, None, &[], hl);
++                let right = render_half(Some(line_no as u32), content, None, &[], hl);
+                 for (mut row, right_row) in left.into_iter().zip(right) {
+                     row.push(Span::styled("│", sep_style));
+                     row.extend(right_row);
+@@ -1732,6 +1801,8 @@ impl<'a> DiffView<'a> {
+             }
+ 
+             let hunk_row_start = lines.len();
++            self.overview
++                .section(lines.len(), hunk, &self.new_file_lines);
+             // Per-hunk opening banner, SBS Enhanced has no global indent, the
+             // bg highlighting starts at column 0 on each half.
+             if let Some(banner) =
+@@ -1755,8 +1826,10 @@ impl<'a> DiffView<'a> {
+                         i += 1;
+                     }
+                     DiffLineType::Context => {
+-                        let left = render_half(l.old_line_no, &l.content, None, &mut highlighter);
+-                        let right = render_half(l.new_line_no, &l.content, None, &mut highlighter);
++                        let left =
++                            render_half(l.old_line_no, &l.content, None, &[], &mut highlighter);
++                        let right =
++                            render_half(l.new_line_no, &l.content, None, &[], &mut highlighter);
+                         for (mut row, right_row) in left.into_iter().zip(right) {
+                             row.push(Span::styled("│", sep_style));
+                             row.extend(right_row);
+@@ -1782,12 +1855,22 @@ impl<'a> DiffView<'a> {
+                         }
+                         let max = dels.len().max(adds.len());
+                         for j in 0..max {
+-                            let l_cell = dels
+-                                .get(j)
+-                                .map(|d| (d.old_line_no, d.content.as_str(), del_bg));
+-                            let r_cell = adds
+-                                .get(j)
+-                                .map(|a| (a.new_line_no, a.content.as_str(), add_bg));
++                            let l_cell = dels.get(j).map(|d| {
++                                (
++                                    d.old_line_no,
++                                    d.content.as_str(),
++                                    del_bg,
++                                    d.highlight_ranges.as_slice(),
++                                )
++                            });
++                            let r_cell = adds.get(j).map(|a| {
++                                (
++                                    a.new_line_no,
++                                    a.content.as_str(),
++                                    add_bg,
++                                    a.highlight_ranges.as_slice(),
++                                )
++                            });
+                             push_paired_row(&mut lines, l_cell, r_cell, &mut highlighter);
+                         }
+                     }
+@@ -1795,7 +1878,12 @@ impl<'a> DiffView<'a> {
+                         push_paired_row(
+                             &mut lines,
+                             None,
+-                            Some((l.new_line_no, l.content.as_str(), add_bg)),
++                            Some((
++                                l.new_line_no,
++                                l.content.as_str(),
++                                add_bg,
++                                l.highlight_ranges.as_slice(),
++                            )),
+                             &mut highlighter,
+                         );
+                         i += 1;
+@@ -1969,6 +2057,8 @@ impl<'a> DiffView<'a> {
+                 let gutter_w = if gutter.is_some() { 2 } else { 0 };
+                 let content_width = width.saturating_sub(gutter_w).max(1);
+                 let hunk_start_row = lines.len();
++                self.overview
++                    .section(lines.len(), hunk, &self.new_file_lines);
+ 
+                 for diff_line in &hunk.lines {
+                     match diff_line.line_type {
+@@ -2504,6 +2594,8 @@ impl<'a> DiffView<'a> {
+             }
+ 
+             let hunk_row_start = lines.len();
++            self.overview
++                .section(lines.len(), hunk, &self.new_file_lines);
+             // Per-hunk opening banner, only shown when the hunk has a staged/unstaged origin.
+             if let Some(banner) = hunk_banners_open.get(hunk_idx).and_then(|b| b.clone()) {
+                 lines.push(banner);
+@@ -3026,6 +3118,9 @@ impl<'a> DiffView<'a> {
+     }
+ 
+     fn scroll_to_hunk(&mut self, idx: usize) {
++        if let Some(span) = self.hunk_spans.get(idx) {
++            self.overview.pulse = Some((span.start, std::time::Instant::now()));
++        }
+         // When the user cycles through hunks with arrow keys we always pin
+         // the hunk's opening banner to the very top of the viewport, never
+         // leave the banner at the bottom or in the middle, since the user
+@@ -3206,6 +3301,21 @@ impl<'a> DiffView<'a> {
+     }
+ 
+     pub fn handle_click(&mut self, col: u16, row: u16) {
++        if let Some(r) = self.overview.rail {
++            if col >= r.x && col < r.right() && row >= r.y && row < r.bottom() {
++                let n = self.content_height;
++                let start = (row - r.y) as usize * n / r.height as usize;
++                let end = ((row - r.y + 1) as usize * n / r.height as usize).max(start + 1);
++                let target = (start..end)
++                    .find(|&i| self.overview.marks.get(i).is_some_and(|m| *m != 0))
++                    .unwrap_or(start);
++                self.scroll_offset = target
++                    .saturating_sub(r.height as usize / 3)
++                    .min(n.saturating_sub(r.height as usize));
++                self.overview.pulse = Some((target, std::time::Instant::now()));
++                return;
++            }
++        }
+         if let Some(area) = self.diff_content_area {
+             let in_area = col >= area.x
+                 && col < area.x + area.width
+@@ -3586,10 +3696,16 @@ fn apply_word_diff_to_spans(
+             if overlap_start >= overlap_end {
+                 continue;
+             }
+-            had_overlap = true;
+             let rel_start = overlap_start - span_abs_start;
+             let rel_end = overlap_end - span_abs_start;
+ 
++            if !text.is_char_boundary(rel_start)
++                || !text.is_char_boundary(rel_end)
++                || rel_start < inner
++            {
++                continue;
++            }
++            had_overlap = true;
+             if inner < rel_start {
+                 result.push(Span::styled(text[inner..rel_start].to_string(), span.style));
+             }
+@@ -3855,3 +3971,207 @@ mod fit_title_tests {
+         assert!(width(&u) <= 12 && u.contains('…'), "{u}");
+     }
+ }
++
++impl DiffView<'_> {
++    pub(crate) fn kael_path(&self) -> Option<String> {
++        self.diff_entries
++            .first()
++            .and_then(|d| d.new_path.clone().or_else(|| d.old_path.clone()))
++    }
++}
++
++thread_local! {
++ static READER:std::cell::RefCell<std::collections::HashMap<(std::path::PathBuf,String,String),usize>>=std::cell::RefCell::new(std::collections::HashMap::new());
++}
++#[derive(Debug, Default)]
++struct Overview {
++    rail: Option<Rect>,
++    marks: Vec<u8>,
++    sections: Vec<(usize, String)>,
++    pulse: Option<(usize, std::time::Instant)>,
++    restored: bool,
++    last_offset: Option<usize>,
++}
++impl Overview {
++    fn section(&mut self, y: usize, h: &crate::git::diff::Hunk, source: &[String]) {
++        let header = h
++            .lines
++            .first()
++            .and_then(|l| l.content.rsplit_once("@@"))
++            .map(|(_, s)| s.trim())
++            .filter(|s| !s.is_empty());
++        let function = header.or_else(|| {
++            source
++                .get(..(h.new_start as usize).min(source.len()))?
++                .iter()
++                .rev()
++                .take(200)
++                .map(|s| s.trim())
++                .find(|s| {
++                    [
++                        "fn ",
++                        "pub fn ",
++                        "def ",
++                        "class ",
++                        "function ",
++                        "func ",
++                        "async def ",
++                        "impl ",
++                    ]
++                    .iter()
++                    .any(|p| s.starts_with(p))
++                })
++        });
++        self.sections.push((
++            y,
++            format!(
++                "  @@ −{},{} +{},{} @@  {}",
++                h.old_start,
++                h.old_count,
++                h.new_start,
++                h.new_count,
++                function.unwrap_or("")
++            ),
++        ));
++    }
++    fn classify(&mut self, lines: &[Line], theme: &crate::color::ColorTheme) {
++        self.marks = lines
++            .iter()
++            .map(|line| {
++                let mut bits = 0;
++                for span in &line.spans {
++                    let s = span.content.trim_start();
++                    if s.starts_with("<<<<<<<")
++                        || s.starts_with(">>>>>>>")
++                        || s.starts_with("=======")
++                    {
++                        return 4;
++                    }
++                    if matches!(
++                        span.style.bg,
++                        Some(Color::Rgb(32, 68, 45) | Color::Rgb(172, 242, 189))
++                    ) || span.style.fg == Some(theme.detail_file_change_add_fg)
++                        && s.starts_with('+')
++                    {
++                        bits |= 1
++                    }
++                    if matches!(
++                        span.style.bg,
++                        Some(Color::Rgb(68, 35, 40) | Color::Rgb(255, 186, 181))
++                    ) || span.style.fg == Some(theme.detail_file_change_delete_fg)
++                        && s.starts_with('-')
++                    {
++                        bits |= 2
++                    }
++                }
++                bits
++            })
++            .collect()
++    }
++    fn render(&self, f: &mut Frame, area: Rect, offset: usize, title: bool) {
++        if area.is_empty() {
++            return;
++        }
++        let accent = crate::kael::GREEN;
++        if title && area.y >= 2 {
++            let idx = self
++                .sections
++                .partition_point(|(y, _)| *y <= offset)
++                .saturating_sub(1);
++            if let Some((_, section)) = self.sections.get(idx) {
++                let hint = format!(" {}/{} {}", idx + 1, self.sections.len(), section);
++                f.buffer_mut().set_stringn(
++                    area.x,
++                    area.y - 2,
++                    crate::text_fit::ellipsize_end(&hint, area.width as usize),
++                    area.width as usize,
++                    Style::default().fg(accent),
++                );
++            }
++        }
++        let Some(r) = self.rail else { return };
++        let n = self.marks.len();
++        if n == 0 {
++            return;
++        }
++        let height = r.height as usize;
++        for i in 0..height {
++            let a = i * n / height;
++            let b = ((i + 1) * n / height).max(a + 1).min(n);
++            let bits = self.marks[a..b].iter().fold(0, |a, v| a | v);
++            let c = match bits {
++                0 => Color::Rgb(65, 79, 61),
++                1 => Color::Rgb(133, 230, 189),
++                2 => Color::Rgb(255, 116, 108),
++                3 => Color::Rgb(243, 184, 73),
++                _ => Color::Rgb(182, 156, 255),
++            };
++            let y = r.y + i as u16;
++            f.buffer_mut()[(r.x, y)]
++                .set_symbol(if a < offset + height && b > offset {
++                    "┃"
++                } else {
++                    "┊"
++                })
++                .set_fg(if a < offset + height && b > offset {
++                    accent
++                } else {
++                    Color::DarkGray
++                });
++            f.buffer_mut()[(r.x + 1, y)]
++                .set_symbol(if bits == 0 { "░" } else { "█" })
++                .set_fg(c);
++        }
++        if let Some((target, t)) = self.pulse {
++            if t.elapsed().as_millis() < 350 && target >= offset && target < offset + height {
++                f.buffer_mut().set_style(
++                    Rect::new(area.x, area.y + (target - offset) as u16, area.width, 1),
++                    Style::default().add_modifier(Modifier::UNDERLINED | Modifier::BOLD),
++                );
++            }
++        }
++    }
++}
++impl DiffView<'_> {
++    fn remember_position(&self) -> bool {
++        self.commit_list_state.is_some() || self.title.starts_with("Compare ")
++    }
++    fn reader_id(&self) -> (std::path::PathBuf, String, String) {
++        (
++            self.ctx.repo_path.clone(),
++            self.commit_hash.clone(),
++            format!("{}\0{}", self.title, self.kael_path().unwrap_or_default()),
++        )
++    }
++    pub(crate) fn kael_ticking(&self) -> bool {
++        self.overview.pulse.is_some()
++    }
++    pub(crate) fn code_bounds(&self, x: u16, y: u16) -> Option<crate::selection::Bounds> {
++        let r = self.diff_content_area?;
++        if x < r.x || x >= r.right() || y < r.y || y >= r.bottom() {
++            return None;
++        }
++        let mut left = r.x;
++        let mut right = r.right() - 1;
++        let mode = self.ctx.diff_mode();
++        if matches!(mode, DiffMode::SideBySide | DiffMode::SideBySideEnhanced) {
++            let mid = r.x + r.width.saturating_sub(1) / 2;
++            if x <= mid {
++                right = mid.saturating_sub(1)
++            } else {
++                left = mid + 1
++            }
++        }
++        left += match mode {
++            DiffMode::SideBySideEnhanced => 7,
++            DiffMode::Enhanced => 9,
++            DiffMode::Raw | DiffMode::SideBySide => 1,
++        };
++        (left <= right).then_some(crate::selection::Bounds {
++            top: r.y,
++            bottom: r.bottom() - 1,
++            left,
++            right,
++        })
++    }
++}
+diff --git a/src/view/list.rs b/src/view/list.rs
+index a2bef7d..94781c2 100644
+--- a/src/view/list.rs
++++ b/src/view/list.rs
+@@ -312,13 +312,13 @@ impl<'a> ListView<'a> {
+     }
+ 
+     pub fn render(&mut self, f: &mut Frame, area: Rect) {
+-        let commit_list = CommitList::new(self.ctx.clone());
++        let commit_list = CommitList::new(self.ctx.clone()).compact();
+         f.render_stateful_widget(commit_list, area, self.as_mut_list_state());
+     }
+ 
+     pub fn update_layout(&mut self, area: Rect) {
+         let height = if area.height >= 2 {
+-            area.height - 2
++            area.height - 1
+         } else {
+             area.height
+         };
+@@ -326,24 +326,17 @@ impl<'a> ListView<'a> {
+     }
+ 
+     pub fn prepare_graph_uploads(&mut self) {
+-        // Skip the SVG/PNG generation + terminal-image upload entirely
+-        // when the user has disabled the graph column OR when bg
+-        // streaming is still in flight. During streaming, the
+-        // foreground's Graph covers only the initial fg-loaded slice
+-        // (~500 commits). Generating graph images now would bake stale
+-        // topology into the Kitty image cache - even though
+-        // ReplaceGraph later clears prepared_image_map, the terminal
+-        // may have residual placements from the stale upload pass that
+-        // produce visual glitches (wrong colours, dangling
+-        // connections at the fg/bg boundary). Deferring all image
+-        // generation until bg is done AND ReplaceGraph has swapped in
+-        // the full topology ensures every image is built from the
+-        // correct Graph.
++        // Sixel replaces cell pixels in place. Known foreground rows can
++        // render immediately while the rest of the history loads. Persistent
++        // Kitty placements still wait for the final topology.
+         let bg_streaming = self
+             .ctx
+             .bg_full_load_in_progress
+             .load(std::sync::atomic::Ordering::Acquire);
+-        if self.ctx.ui_config.list.graph_enabled && !bg_streaming {
++        if self.ctx.ui_config.list.graph_enabled
++            && !self.ctx.core_config.graph_renderer().is_ascii()
++            && (!bg_streaming || self.ctx.image_protocol.paints_into_cells())
++        {
+             self.as_mut_list_state().ensure_visible_graph_uploaded();
+         }
+         let ctx = self.ctx.clone();
+@@ -617,7 +610,7 @@ impl<'a> ListView<'a> {
+ 
+     pub fn handle_click(&mut self, col: u16, row: u16) {
+         if let Some(list_state) = self.commit_list_state.as_mut() {
+-            let header_height = 4u16; // app header (3) + column header (1)
++            let header_height = crate::app::HEADER_HEIGHT + 1;
+             if row < header_height {
+                 return;
+             }
+@@ -660,7 +653,7 @@ impl<'a> ListView<'a> {
+         let prev_branch = list_state.hovered_branch.clone();
+         let prev_tag = list_state.hovered_tag.clone();
+ 
+-        let header_height = 4u16; // app header (3) + column header (1)
++        let header_height = crate::app::HEADER_HEIGHT + 1;
+         if row < header_height {
+             list_state.set_hovered_branch(None);
+             list_state.set_hovered_tag(None);
+diff --git a/src/widget/commit_list.rs b/src/widget/commit_list.rs
+index 526736c..ea29bf1 100644
+--- a/src/widget/commit_list.rs
++++ b/src/widget/commit_list.rs
+@@ -53,7 +53,7 @@ const ELLIPSIS: &str = "…";
+ #[derive(Debug)]
+ pub struct CommitInfo {
+     pub commit: std::sync::Arc<CommitSummary>,
+-    refs: Vec<Ref>,
++    pub(crate) refs: Vec<Ref>,
+     pub graph_color: Color,
+     pub is_uncommitted: bool,
+     pub uncommitted_staged: usize,
+@@ -301,17 +301,18 @@ pub struct RefHitArea {
+ 
+ #[derive(Debug)]
+ pub struct CommitListState<'a> {
+-    commits: Vec<CommitInfo>,
++    pub(crate) kael_columns: [Rect; 5],
++    pub(crate) commits: Vec<CommitInfo>,
+     /// Maps each commit hash to its index in `commits`. Replaces the
+     /// previous `FxHashSet<CommitHash>` - `.contains_key(h)` covers the
+     /// old membership-check use, and the index value gives `select_*`
+     /// O(1) lookups instead of the O(N) linear scan they used to do
+     /// (catastrophic on 332k-commit repos).
+-    commit_hash_to_index: FxHashMap<CommitHash, usize>,
++    pub(crate) commit_hash_to_index: FxHashMap<CommitHash, usize>,
+     graph_image_manager: GraphImageManager,
+     graph_cell_width: u16,
+     head: &'a Head,
+-    head_commit_hash: Option<CommitHash>,
++    pub(crate) head_commit_hash: Option<CommitHash>,
+ 
+     ref_name_to_commit_index_map: FxHashMap<String, usize>,
+     branch_color_map: FxHashMap<String, Color>,
+@@ -339,15 +340,15 @@ pub struct CommitListState<'a> {
+     /// is off-screen - `selected_visible` flips false and the render
+     /// path skips highlighting any row until a nav action (j/k/etc.)
+     /// scrolls the abs back into view or moves it explicitly.
+-    selected_abs: usize,
++    pub(crate) selected_abs: usize,
+     /// Whether the selected commit is currently visible in the
+     /// viewport. False when scrolling has pushed it off-screen; any
+     /// non-scroll selection mutation flips it true (and updates
+     /// selected_abs at the same time).
+     selected_visible: bool,
+-    offset: usize,
++    pub(crate) offset: usize,
+     total: usize,
+-    height: usize,
++    pub(crate) height: usize,
+     // Lazy-load dedup lives in a module-level static (see
+     // `LAST_LAZY_TRIGGER_POS` below) so it survives the state rebuild
+     // that happens on every refresh. Storing it here would be reset
+@@ -366,6 +367,8 @@ pub struct CommitListState<'a> {
+     // render so we can skip re-rendering graph image cells when nothing
+     // visible has changed.
+     graph_render_state: Option<(usize, usize, Rect, u16)>,
++    // Absolute row indices needing fresh placements at an unchanged viewport.
++    dirty_graph_rows: FxHashSet<usize>,
+     // Horizontal scroll offset (in graph cells) for the lane viewport.
+     // Only matters when the native graph is wider than the column cap
+     // (40 % of panel) - the visible portion of the lanes slides via
+@@ -445,7 +448,9 @@ impl<'a> CommitListState<'a> {
+             hovered_tag: None,
+             hovered_row: None,
+             graph_render_state: None,
++            dirty_graph_rows: FxHashSet::default(),
+             graph_scroll_x: 0,
++            kael_columns: [Rect::default(); 5],
+             last_graph_area_cells: 0,
+             avatar_stable_key: None,
+             avatar_prev_selected: None,
+@@ -506,6 +511,7 @@ impl<'a> CommitListState<'a> {
+         if height != self.height {
+             self.avatars_fully_prepared = false; // visible set may change
+         }
++        let height = height.max(1);
+         self.height = height;
+ 
+         if self.total > self.height && self.total - self.height < self.offset {
+@@ -526,6 +532,124 @@ impl<'a> CommitListState<'a> {
+         self.selected_visible = true;
+     }
+ 
++    pub(crate) fn refresh_graph_metrics(&mut self, palette: &crate::color::GraphColorSet) {
++        self.graph_image_manager.refresh_metrics(palette);
++        self.reset_graph_viewport();
++    }
++
++    pub(crate) fn reset_graph_viewport(&mut self) {
++        self.graph_render_state = None;
++        self.avatar_stable_key = None;
++    }
++
++    // A Sixel DCS advances the terminal cursor and does not have the text
++    // width of its escape sequence. Remove it from Ratatui's text diff and
++    // place the visible rows after text, in the same synchronized update.
++    pub(crate) fn take_sixel_rows(&self, buf: &mut Buffer, output: &mut Vec<u8>) {
++        use std::io::Write;
++        let graph = self.kael_columns[2].intersection(buf.area);
++        if graph.width < 2 {
++            return;
++        }
++        let x = graph.x;
++        for y in graph.top()..graph.bottom() {
++            if !buf[(x, y)].symbol().starts_with("\x1bP") {
++                continue;
++            }
++            let Some(info) = self.commits.get(self.offset + usize::from(y - graph.y)) else {
++                continue;
++            };
++            let Some(image) = self
++                .graph_image_manager
++                .prepared_image(&info.commit.commit_hash)
++            else {
++                continue;
++            };
++            let cols = image
++                .cell_width()
++                .saturating_sub(self.graph_scroll_x as usize)
++                .min(usize::from(graph.width - 1)) as u16;
++            // A popup may have replaced just part of this row.
++            if cols > 0 && (1..cols).all(|dx| buf[(x + dx, y)].skip) {
++                // Remove the previous transparent placement before replacing
++                // it. Otherwise tmux retains both images at the same address.
++                write!(
++                    output,
++                    "\x1b[{};{}H\x1b[{}X{}",
++                    y + 1,
++                    x + 1,
++                    cols,
++                    buf[(x, y)].symbol()
++                )
++                .unwrap();
++            }
++            buf[(x, y)].set_symbol(" ").set_skip(true);
++        }
++    }
++
++    pub(crate) fn uncover(&mut self, overlay: Rect) {
++        let graph = self.kael_columns[2];
++        let hidden = graph.intersection(overlay);
++        if !hidden.is_empty() {
++            for y in hidden.top()..hidden.bottom() {
++                self.dirty_graph_rows
++                    .insert(self.offset + usize::from(y - graph.y));
++            }
++        }
++        if !self.kael_columns[0].intersection(overlay).is_empty() {
++            self.avatar_stable_key = None;
++            self.avatar_prev_selected = None;
++        }
++    }
++
++    pub(crate) fn kael_accents(&mut self, selected: Option<usize>, lane: Option<usize>) {
++        let graph = self.graph();
++        let focus = selected.and_then(|i| self.commits.get(i));
++        let lane = lane.or_else(|| {
++            focus.and_then(|c| graph.commit_color_map.get(&c.commit.commit_hash).copied())
++        });
++        let mut path = FxHashSet::default();
++        let mut current = selected;
++        while let Some(i) = current {
++            if i >= self.commits.len()
++                || path.len() > self.height.saturating_mul(3).max(50)
++                || !path.insert(i)
++            {
++                break;
++            }
++            current = self.commits[i]
++                .commit
++                .parent_commit_hashes
++                .first()
++                .and_then(|h| self.commit_hash_to_index.get(h).copied());
++        }
++        for (idx, c) in self
++            .commits
++            .iter()
++            .enumerate()
++            .skip(self.offset)
++            .take(self.height)
++        {
++            let accent = if selected.is_some() {
++                crate::graph::RowAccent {
++                    selected: Some(idx) == selected,
++                    path: path.contains(&idx),
++                    lane,
++                    diamond: c.commit.parent_commit_hashes.len() > 1,
++                    tag: c.refs.iter().any(|r| matches!(r, Ref::Tag { .. })),
++                }
++            } else {
++                Default::default()
++            };
++            if self
++                .graph_image_manager
++                .set_accent(&c.commit.commit_hash, accent)
++            {
++                self.dirty_graph_rows.insert(idx);
++            }
++        }
++    }
++
+     pub fn ensure_visible_graph_uploaded(&mut self) {
+         let current_head_hash = self.head_commit_hash.clone();
+         let manager_head = self.graph_image_manager.head_commit_hash().cloned();
+@@ -1760,14 +1884,21 @@ impl<'a> CommitListState<'a> {
+ }
+ 
+ pub struct CommitList<'a> {
++    compact: bool,
+     ctx: Rc<AppContext>,
+     _marker: std::marker::PhantomData<&'a ()>,
+ }
+ 
+ impl<'a> CommitList<'a> {
++    pub(crate) fn compact(mut self) -> Self {
++        self.compact = true;
++        self
++    }
++
+     pub fn new(ctx: Rc<AppContext>) -> Self {
+         Self {
+             ctx,
++            compact: false,
+             _marker: std::marker::PhantomData,
+         }
+     }
+@@ -1786,10 +1917,16 @@ impl<'a> StatefulWidget for CommitList<'a> {
+         // Compute once per render, avoids 4 separate mutex lock/unlock cycles
+         let avatars_enabled = self.ctx.avatar_manager.lock().unwrap().is_enabled();
+ 
+-        let (header_area, rows_area) = if area.height >= 3 {
++        let header_rows = if self.compact { 1 } else { 2 };
++        let (header_area, rows_area) = if area.height > header_rows {
+             (
+                 Some(Rect::new(area.x, area.y, area.width, 1)),
+-                Rect::new(area.x, area.y + 2, area.width, area.height - 2),
++                Rect::new(
++                    area.x,
++                    area.y + header_rows,
++                    area.width,
++                    area.height - header_rows,
++                ),
+             )
+         } else {
+             (None, area)
+@@ -1822,28 +1959,17 @@ impl<'a> StatefulWidget for CommitList<'a> {
+ 
+         if let Some(header_area) = header_area {
+             self.render_header(buf, header_area, state, avatars_enabled);
+-            // Subtle ▁ separator line below column headers
+-            let sep_y = header_area.y + 1;
+-            let sep_style = Style::default().fg(self.ctx.color_theme.divider_fg);
+-            for x in header_area.left()..header_area.right() {
+-                buf[(x, sep_y)].set_symbol("╌");
+-                buf[(x, sep_y)].set_style(sep_style);
+-            }
+-        }
+-
+-        // Filter out the Graph column when: (a) the user has it off, or
+-        // (b) bg streaming is still in flight. During streaming, the
+-        // foreground's Graph only covers the initial fg-loaded slice
+-        // (~500 commits). Rendering graph images for bg-streamed commits
+-        // produces boundary artifacts (wrong colors, dangling connections)
+-        // because those commits aren't in the Graph topology yet. Hiding
+-        // the column during streaming and showing it once ReplaceGraph
+-        // has landed gives the user the same clean result they get when
+-        // manually disabling graph then re-enabling post-load.
+-        // Hide the graph column when the viewport has scrolled entirely
+-        // past the Graph's commit coverage. On huge repos where STEP 5
+-        // was skipped, the Graph covers only the fg-loaded ~500 commits.
+-        // Rows past that have no graph images; showing an empty column
++            if !self.compact {
++                // Subtle ▁ separator line below column headers
++                let sep_y = header_area.y + 1;
++                let sep_style = Style::default().fg(self.ctx.color_theme.divider_fg);
++                for x in header_area.left()..header_area.right() {
++                    buf[(x, sep_y)].set_symbol("╌");
++                    buf[(x, sep_y)].set_style(sep_style);
++                }
++            }
++        }
++
+         let show_graph = self.ctx.ui_config.list.graph_enabled;
+         let columns: Vec<UserListColumnType> = if show_graph {
+             self.ctx.ui_config.list.columns.clone()
+@@ -1867,7 +1993,19 @@ impl<'a> StatefulWidget for CommitList<'a> {
+         );
+         let chunks = Layout::horizontal(constraints).split(commits_area);
+ 
++        state.kael_columns = [Rect::default(); 5];
+         for (i, col) in columns.iter().enumerate() {
++            let idx = match col {
++                UserListColumnType::Name => Some(0),
++                UserListColumnType::Hash => Some(1),
++                UserListColumnType::Graph => Some(2),
++                UserListColumnType::Marker => Some(3),
++                UserListColumnType::CommitMessage => Some(4),
++                _ => None,
++            };
++            if let Some(k) = idx {
++                state.kael_columns[k] = chunks[i];
++            }
+             match col {
+                 UserListColumnType::Graph => {
+                     self.render_graph(buf, chunks[i], state);
+@@ -2092,39 +2230,28 @@ impl CommitList<'_> {
+         }
+ 
+         let key = (state.offset, state.height, area, state.graph_scroll_x);
+-        if state.graph_render_state == Some(key) {
+-            // Visible commits and graph area unchanged: write skip cells so ratatui never
+-            // emits escape sequences for graph positions. Terminal retains the previous render.
+-            let max_graph_width = area.width.saturating_sub(1) as usize;
+-            let pad_x = area.left() + max_graph_width as u16;
+-            for i in 0..state.height.min(area.height as usize) {
+-                let y = area.top() + i as u16;
+-                let _is_selected = state.is_visual_selected(i)
+-                    && state.hovered_branch.is_none()
+-                    && state.hovered_tag.is_none();
+-                // Pad cell keeps the app background, selection starts at the │ marker
+-                if pad_x < area.right() {
+-                    let pad_cell = &mut buf[(pad_x, y)];
+-                    pad_cell.set_symbol(" ");
+-                    pad_cell
+-                        .set_style(ratatui::style::Style::default().bg(self.ctx.color_theme.bg));
+-                    pad_cell.set_skip(false);
+-                    // Skip the image cells
+-                    for x in area.left()..pad_x {
+-                        buf[(x, y)].set_skip(true);
+-                    }
+-                } else {
+-                    for x in area.left()..area.right() {
+-                        buf[(x, y)].set_skip(true);
+-                    }
+-                }
+-            }
+-            return;
+-        }
+-
++        let same_viewport = state.graph_render_state == Some(key);
++        let dirty = std::mem::take(&mut state.dirty_graph_rows);
+         let is_ascii_mode = self.ctx.core_config.graph_renderer().is_ascii();
+ 
+-        if is_ascii_mode {
++        // While history streams in, image uploads may still be pending.
++        // Never cache this temporary frame as a completed image viewport.
++        let can_crop = matches!(
++            self.ctx.image_protocol,
++            ImageProtocol::Kitty | ImageProtocol::Sixel
++        );
++        let use_text = is_ascii_mode
++            || self.rendering_commit_info_iter(state).any(|(i, info)| {
++                match state.prepared_image(info, i) {
++                    None => true,
++                    Some(image) => {
++                        !can_crop
++                            && (state.graph_scroll_x > 0
++                                || image.cell_width() > max_graph_width_u16 as usize)
++                    }
++                }
++            });
++        if use_text {
+             let bg = self.ctx.color_theme.bg;
+             let bg_style = Style::default().bg(bg);
+             let graph_style = state.graph_image_manager.graph_style();
+@@ -2137,9 +2264,9 @@ impl CommitList<'_> {
+                 .collect();
+             let uncommitted_color = Color::Rgb(128, 128, 128);
+             let ascii_lane_width = match state.graph_image_manager.cell_width_type() {
+-                crate::graph::CellWidthType::Double => 3,
+-                crate::graph::CellWidthType::Single => 2,
+-            };
++                crate::graph::CellWidthType::Double => 2,
++                crate::graph::CellWidthType::Single => 1,
++            } + usize::from(is_ascii_mode);
+             let max_w = area.width.saturating_sub(1) as usize;
+             let scroll_x = state.graph_scroll_x() as usize;
+ 
+@@ -2199,7 +2326,7 @@ impl CommitList<'_> {
+                     }
+                 });
+ 
+-            state.graph_render_state = Some(key);
++            state.graph_render_state = None;
+             return;
+         }
+ 
+@@ -2215,6 +2342,15 @@ impl CommitList<'_> {
+ 
+             self.rendering_commit_info_iter(state_ref)
+                 .for_each(|(i, commit_info)| {
++                    if same_viewport && !dirty.contains(&(state_ref.offset + i)) {
++                        // Keep the encoded image in the terminal. The padding
++                        // column is still owned by the live selection marker.
++                        let y = area.top() + i as u16;
++                        for x in area.left()..area.right() - 1 {
++                            buf[(x, y)].set_skip(true);
++                        }
++                        return;
++                    }
+                     let Some(prepared_image) = state_ref.prepared_image(commit_info, i) else {
+                         return;
+                     };
+@@ -2232,65 +2368,52 @@ impl CommitList<'_> {
+                     // when scroll_x > 0 keeps the whole graph coherent.
+                     let needs_crop_path = native_cells > max_graph_width || scroll_x > 0;
+                     if needs_crop_path {
+-                        if supports_kitty_crop {
+-                            let hash = &commit_info.commit.commit_hash;
+-                            if let Some(bytes) = state_ref.graph_image_manager.graph_row_bytes(hash)
+-                            {
+-                                let image_id = state_ref.graph_image_manager.image_id_for(hash);
+-                                let visible_cells =
+-                                    max_graph_width.min(native_cells.saturating_sub(scroll_x));
+-                                if visible_cells == 0 {
+-                                    // Scrolled past this row's last lane.
+-                                    // Evict any prior placement and leave
+-                                    // the graph zone blank for this row.
+-                                    unsupported_overflow_rows.push(y);
+-                                    for x in area.left()..area.right() {
+-                                        let cell = &mut buf[(x, y)];
+-                                        cell.set_symbol(" ");
+-                                        cell.set_style(bg_style);
+-                                        cell.set_skip(false);
+-                                    }
+-                                    return;
++                        let hash = &commit_info.commit.commit_hash;
++                        let visible_cells =
++                            max_graph_width.min(native_cells.saturating_sub(scroll_x));
++                        let symbol = state_ref
++                            .graph_image_manager
++                            .graph_row_bytes(hash)
++                            .filter(|_| visible_cells > 0)
++                            .and_then(|bytes| {
++                                let start = scroll_x as u32 * px_per_cell;
++                                let width = visible_cells as u32 * px_per_cell;
++                                if supports_kitty_crop {
++                                    let id = state_ref.graph_image_manager.image_id_for(hash);
++                                    Some(kitty_encode_cropped(
++                                        bytes,
++                                        id,
++                                        start,
++                                        width,
++                                        visible_cells,
++                                    ))
++                                } else {
++                                    crate::protocol::sixel_graph_slice(
++                                        bytes,
++                                        start,
++                                        width,
++                                        visible_cells,
++                                    )
+                                 }
+-                                let scroll_px = (scroll_x as u32) * px_per_cell;
+-                                let crop_w_px = (visible_cells as u32) * px_per_cell;
+-                                let symbol = kitty_encode_cropped(
+-                                    bytes,
+-                                    image_id,
+-                                    scroll_px,
+-                                    crop_w_px,
+-                                    visible_cells,
+-                                );
+-                                let head_cell = &mut buf[(area.left(), y)];
+-                                head_cell.set_symbol(&symbol);
+-                                head_cell.set_style(bg_style);
+-                                head_cell.set_skip(false);
+-                                for off in 1..visible_cells {
+-                                    let cell = &mut buf[(area.left() + off as u16, y)];
+-                                    cell.set_symbol(" ");
+-                                    cell.set_style(bg_style);
+-                                    cell.set_skip(false);
+-                                }
+-                                let pad_x = area.left() + visible_cells as u16;
+-                                if pad_x < area.right() {
+-                                    let cell = &mut buf[(pad_x, y)];
+-                                    cell.set_symbol(" ");
+-                                    cell.set_style(bg_style);
+-                                    cell.set_skip(false);
+-                                }
+-                                return;
+-                            }
++                            });
++                        if symbol.is_none() && supports_kitty_crop {
++                            unsupported_overflow_rows.push(y);
+                         }
+-                        // No crop support OR bytes unavailable - clear the
+-                        // graph zone and let the message column take over
+-                        // (also catches scroll-past-end on non-Kitty
+-                        // protocols, which is the best we can do).
+-                        unsupported_overflow_rows.push(y);
+-                        for x in area.left()..area.right() {
+-                            let cell = &mut buf[(x, y)];
+-                            cell.set_symbol(" ");
++                        for off in 0..=max_graph_width {
++                            let cell = &mut buf[(area.left() + off as u16, y)];
++                            let text = if off == 0 {
++                                symbol.as_deref().unwrap_or(" ")
++                            } else {
++                                " "
++                            };
++                            cell.set_symbol(text);
+                             cell.set_style(bg_style);
+-                            cell.set_skip(false);
++                            cell.set_skip(
++                                !supports_kitty_crop
++                                    && symbol.is_some()
++                                    && off > 0
++                                    && off < visible_cells,
++                            );
+                         }
+                         return;
+                     }
+@@ -2454,6 +2577,31 @@ impl CommitList<'_> {
+                     .lines()
+                     .next()
+                     .unwrap_or(&commit.commit_message);
++                let mut subject = subject;
++                let mut max_width = max_width;
++                if max_width >= 18
++                    && state.search_matches[state.offset + i]
++                        .commit_message
++                        .is_none()
++                {
++                    if let Some((name, colour)) = crate::kael::badge(subject) {
++                        let n = name.len() + 3;
++                        if let Some((prefix, rest)) = subject.split_once(':') {
++                            if prefix.eq_ignore_ascii_case(name) {
++                                subject = rest.trim_start();
++                            }
++                        }
++                        spans.push(Span::styled(
++                            format!(" {name} "),
++                            Style::default()
++                                .fg(colour)
++                                .bg(Color::Rgb(35, 45, 32))
++                                .add_modifier(Modifier::BOLD),
++                        ));
++                        spans.push(Span::raw(" "));
++                        max_width = max_width.saturating_sub(n);
++                    }
++                }
+                 let truncate = console::measure_text_width(subject) > max_width;
+                 let commit_message = if truncate {
+                     console::truncate_str(subject, max_width, ELLIPSIS).to_string()
+@@ -2953,12 +3101,9 @@ fn refs_spans<'a>(
+         let mut remote_branches: Vec<(&'a str, &'a str, Color)> = Vec::new();
+         let mut tags: Vec<(&'a str, Color)> = Vec::new();
+ 
+-        // Use the commit's topology-derived lane color for branch and
+-        // remote-branch labels so the label, the graph dot, and the
+-        // vertical separator bar all share a single consistent color.
++        // Name-based colours keep the same branch identifiable across fetches.
+         // Falls back to the branch_color_map (and then theme tokens)
+         // only for the Uncommitted row which has no real lane color.
+-        let topo_color = commit_info.graph_color;
+ 
+         for r in refs.iter() {
+             match r {
+@@ -2969,7 +3114,7 @@ fn refs_spans<'a>(
+                             .copied()
+                             .unwrap_or(color_theme.list_ref_branch_fg)
+                     } else {
+-                        topo_color
++                        crate::kael::stable(name)
+                     };
+                     local_branches.push((name.as_str(), fg));
+                 }
+@@ -2984,7 +3129,7 @@ fn refs_spans<'a>(
+                             })
+                             .unwrap_or(color_theme.list_ref_remote_branch_fg)
+                     } else {
+-                        topo_color
++                        crate::kael::stable(name.split_once('/').map_or(name.as_str(), |(_, b)| b))
+                     };
+                     let base = name
+                         .split_once('/')

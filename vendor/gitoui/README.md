@@ -1,0 +1,40 @@
+# Kael Gitoui
+
+`build.sh` 校验 Gitoui 0.5.5 的源码包，按脚本顺序应用补丁，再将 `kael/` 放入上游源码的 `src/kael/`。最后通过 Cargo 锁定依赖构建，成功才会替换目标程序。不要直接修改 Cargo 缓存中的包。
+
+| 文件 | 维护内容 |
+| --- | --- |
+| `kael-workspace.patch` | 连接 Gitoui 事件循环、图形缓存、提交列表、Diff、Compare 和冲突编辑器 |
+| `kael/mod.rs` | 布局、选择、搜索、键盘和鼠标分派、危险操作确认 |
+| `kael/panels.rs` | 引用、详情、预览、命令列表、时间线及统计绘制 |
+| `kael/data.rs` | 提交详情、远端跟踪引用和最近 90 天的数据采集 |
+| `../../config/gitoui/themes/kael-tmux.toml` | 主题和图形颜色 |
+
+## 构建与验证
+
+在 Kael 仓库根目录运行以下命令。第一个参数可指定临时目标，第二个可指定本地源码包。未传入源码包时构建脚本会下载固定版本。
+
+```sh
+work=$(mktemp -d)
+./vendor/gitoui/build.sh "$work/gitoui"
+python3 tests/gitoui-interaction.py "$work/gitoui"
+python3 tests/gitoui-interaction.py "$work/gitoui" sixel
+python3 tests/gitoui-interaction.py "$work/gitoui" kitty-unicode
+python3 tests/gitoui-popup-borders.py "$work/gitoui"
+python3 tests/gitoui-redraw.py "$work/gitoui"
+```
+
+交互测试创建临时仓库、独立配置和 tmux 套接字，检查布局断点、拖动、悬停、上下文菜单、搜索、统计、折叠、双击比较、Diff 导航及 Reset 取消。测试会核对 HEAD 和工作树状态。浮窗边框测试使用交错的中文提交标题，逐行检查统计、详情、命令面板和时间线的两侧边框、四角及关闭后的文字恢复。字符捕获只能验证图形协议下的交互和文字布局。节点边缘、光环和拖动过程还应在实际客户端检查。
+
+重绘测试在独立伪终端中检查单步切换的图像更新量，并用 55 条侧分支验证横向滚动与首尾跳转。测试还会在没有键盘输入和尺寸通知时反复切换 110×20 与 237×43，检查每一行分支图是否随 References 侧栏重新定位。
+
+Sixel 在缩放前裁剪图像。提交列表先绘制文本，再逐行擦除旧图并放置新图。直连终端时 Gitoui 使用 DEC 2026 同步更新。tmux 中的 Sixel 输出由 tmux 统一同步，避免旧服务在嵌套同步结束时用整行文字覆盖图像。窗口尺寸稳定后仅补绘一次图形。后台加载期间先绘制已有拓扑的可见行，图像尚未就绪或协议无法裁剪时使用字符图。
+
+Gitoui 使用终端的焦点事件区分活动和非活动窗口。失焦会取消悬停计时并关闭自动预览，保留手动打开的面板。恢复焦点后，新的鼠标移动才会再次触发悬停。tmux 需要开启 `focus-events`，Kael 已默认开启。
+
+## 数据口径
+
+- 引用状态来自本地分支、HEAD 和远端跟踪引用。每组最多遍历五万条可达提交，不确定时显示 unknown。它不能证明服务器此刻的状态。
+- 统计读取本地所有引用最近 90 天的 Git 历史，按本地提交日期计数，作者使用 Git 邮件映射后的姓名。增删量来自 numstat，二进制文件不计行数。重命名按删除和新增计，合并提交采用 Git 默认的历史统计方式。
+- 语言图按当前索引中跟踪文件的扩展名计数。详情缓存按需生成，达到 48 项后清空。使用命令面板中的“重新读取统计”刷新本地数据。
+- `KAEL_REDUCED_MOTION=1` 减少 Kael 过渡效果。`KAEL_GITOUI_CLASSIC=1` 启用原来的列表布局，保留命令面板和安全确认。

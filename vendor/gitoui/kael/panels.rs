@@ -1,0 +1,926 @@
+use super::*;
+use chrono::Datelike;
+fn count(n: usize, unit: &str) -> String {
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+fn heat(n: u64, peak: u64) -> Color {
+    if n == 0 {
+        EDGE
+    } else {
+        HEAT[1
+            + (4. * (n as f64 / peak.max(1) as f64).sqrt())
+                .round()
+                .min(4.) as usize]
+    }
+}
+fn meter(f: &mut Frame, r: Rect, line: usize, plus: u64, minus: u64) {
+    if line >= r.height as usize {
+        return;
+    }
+    let total = plus + minus;
+    let n = if total == 0 {
+        0
+    } else {
+        (r.width as u64 * plus / total) as usize
+    };
+    let y = r.y + line as u16;
+    for i in 0..r.width {
+        f.buffer_mut()[(r.x + i, y)]
+            .set_symbol("━")
+            .set_fg(if total == 0 {
+                EDGE
+            } else if i < n as u16 {
+                MINT
+            } else {
+                RED
+            });
+    }
+}
+fn inside(r: Rect) -> Rect {
+    r.inner(ratatui::layout::Margin {
+        horizontal: 1,
+        vertical: 0,
+    })
+}
+fn section(r: Rect, skip: u16) -> Rect {
+    Rect::new(
+        r.x,
+        r.y + skip.min(r.height),
+        r.width,
+        r.height.saturating_sub(skip),
+    )
+}
+fn node(c: &CommitInfo, head: bool) -> &'static str {
+    if c.is_uncommitted {
+        "◌"
+    } else if head {
+        "◉"
+    } else if c.commit.parent_commit_hashes.len() > 1 {
+        "◆"
+    } else if c.refs.iter().any(|r| matches!(r, Ref::Tag { .. })) {
+        "◇"
+    } else {
+        "●"
+    }
+}
+fn date(c: &CommitInfo) -> String {
+    if c.is_uncommitted {
+        return "Worktree".into();
+    }
+    let date = c
+        .commit
+        .author_date
+        .with_timezone(&chrono::Local)
+        .date_naive();
+    match (chrono::Local::now().date_naive() - date).num_days() {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        _ => date.to_string(),
+    }
+}
+impl Desk {
+    pub fn draw(&mut self, f: &mut Frame, view: &View) {
+        self.poll();
+        if !matches!(view, View::List(_)) || self.classic {
+            self.selection_pulse = false;
+            self.hover = None;
+            self.hover_ready = false;
+        }
+        if let View::Compare(c) = view {
+            if let Some((name, a, d)) = c.kael_hover() {
+                let r = self.area;
+                if r.height > 2 {
+                    let mut bottom = section(r, r.height - 1);
+                    bottom.height = 1;
+                    put(
+                        f,
+                        bottom,
+                        0,
+                        &format!(" +{a}  −{d}   {}", clean(name)),
+                        active(),
+                    );
+                }
+            }
+        }
+        if let Some(s) = Self::list(view).filter(|_| !self.classic) {
+            if let Some(c) = s.commits.get(s.selected_abs) {
+                let target = sha(c);
+                if self.selected != target {
+                    // Only the new marker animates. Never tint a second row.
+                    self.rapid = self.changed.elapsed().as_millis() < 85;
+                    self.selection_pulse = self.motion && !self.rapid;
+                    self.selected = target.clone();
+                    self.changed = Instant::now();
+                    self.file_scroll = 0;
+                }
+
+                if self.changed.elapsed().as_millis() >= 64 {
+                    self.selection_pulse = false;
+                }
+                let hi = self.hover_index(s).filter(|_| self.hover_ready);
+                if self.right.width > 0 || self.panel == Some(Panel::Inspect) {
+                    if !self.rapid
+                        || self.changed.elapsed().as_millis() >= 55
+                        || self.panel.is_some()
+                    {
+                        self.request(&target)
+                    }
+                }
+                if let Some(i) = hi {
+                    self.request(&sha(&s.commits[i]));
+                }
+                self.decorate(f, s, hi);
+                if self.left.width > 0 {
+                    self.branches(f, self.left, false);
+                }
+                if self.right.width > 0 {
+                    self.inspector(f, self.right, c, false);
+                }
+                if self.panel.is_none() && self.hover_ready {
+                    self.tooltip(f, s, hi);
+                }
+            }
+        }
+        if let Some(panel) = self.panel {
+            match panel {
+                Panel::Inspect => {
+                    if let Some(c) = Self::list(view).and_then(|s| s.commits.get(s.selected_abs)) {
+                        self.request(&sha(c));
+                        let r = self.popup(f, 72, 24, "Commit inspector", GREEN);
+                        self.inspector(f, r, c, true)
+                    }
+                }
+                Panel::Branches => {
+                    let r = self.popup(f, 58, 22, "Checkout · branches", GREEN);
+                    self.branches(f, r, true)
+                }
+                Panel::Insights => self.insights(f),
+                Panel::History => {
+                    if let Some(s) = Self::list(view) {
+                        self.timeline(f, s)
+                    }
+                }
+                Panel::Confirm => {
+                    let r = self.popup(f, 68, 8, "Confirm Git operation", RED);
+                    if let Some((target, action)) = &self.confirm {
+                        use crate::event::GitAction;
+                        let warning = match action {
+                            GitAction::Reset { mode } => {
+                                format!("Reset · {mode} · 移动当前分支指针")
+                            }
+                            GitAction::PushBranch { .. } => "Force push · 覆盖远端分支历史".into(),
+                            GitAction::DeleteBranch { force } => format!(
+                                "Delete branch · 删除分支{}",
+                                if *force { "（强制）" } else { "" }
+                            ),
+                            _ => "确认 Git 操作".into(),
+                        };
+                        put(f, r, 0, &warning, strong(RED));
+                        put(f, r, 1, &clean(target), style(TEXT));
+                        put(f, r, 3, "Y  执行     N / Esc  取消", strong(GOLD));
+                    }
+                }
+                Panel::Palette | Panel::Menu => self.palette(f, view, panel == Panel::Menu),
+            }
+        }
+        if self.motion
+            && self.flash.is_some_and(|t| t.elapsed().as_millis() < 300)
+            && matches!(view, View::Uncommitted(_) | View::Diff(_))
+        {
+            let r = self.area;
+            if r.width > 5 && r.height > 0 {
+                let t = self.flash.unwrap().elapsed().as_millis().min(300) as u16;
+                let start = (r.right() - 5).saturating_sub((300 - t) * 5 / 300);
+                put(
+                    f,
+                    Rect::new(start.max(r.x), r.y, 5, 1),
+                    0,
+                    "  ⇄  ",
+                    active(),
+                )
+            }
+        }
+    }
+    fn popup(&mut self, f: &mut Frame, w: u16, h: u16, title: &str, c: Color) -> Rect {
+        let ms = self.modal_time.elapsed().as_millis();
+        let c = if self.motion && ms < 130 && c == GREEN {
+            Color::Rgb(
+                (92 + ms * 85 / 130) as u8,
+                (121 + ms * 112 / 130) as u8,
+                (55 + ms * 50 / 130) as u8,
+            )
+        } else {
+            c
+        };
+        self.overlay = centered(self.area, w, h);
+        self.items = Rect::default();
+        self.list_offset = 0;
+        inside(box_in(f, self.overlay, title, c, PANEL))
+    }
+    fn fit(&mut self, r: Rect, count: usize) -> usize {
+        self.items = r;
+        self.cursor = self.cursor.min(count.saturating_sub(1));
+        // Keep mouse targets still when hovering adjacent rows.
+        self.list_offset = self
+            .list_offset
+            .min(self.cursor)
+            .max((self.cursor + 1).saturating_sub(r.height as usize))
+            .min(count.saturating_sub(r.height as usize));
+        self.list_offset
+    }
+    fn branches(&mut self, f: &mut Frame, r: Rect, modal: bool) {
+        let r = if modal {
+            r
+        } else {
+            inside(box_in(f, r, "References", EDGE, Color::Reset))
+        };
+        let count = self.refs.rows.len();
+        let off = if modal {
+            self.fit(r, count)
+        } else {
+            self.ref_scroll = self.ref_scroll.min(count.saturating_sub(r.height as usize));
+            self.ref_scroll
+        };
+        for (i, (name, h, _)) in self
+            .refs
+            .rows
+            .iter()
+            .skip(off)
+            .take(r.height as usize)
+            .enumerate()
+        {
+            let (symbol, label) = if let Some(b) = name.strip_prefix("refs/heads/") {
+                (if b == self.refs.current { "" } else { "" }, b)
+            } else if let Some(b) = name.strip_prefix("refs/tags/") {
+                ("", b)
+            } else {
+                ("", name.trim_start_matches("refs/remotes/"))
+            };
+            let selected = if modal {
+                i + off == self.cursor
+            } else {
+                h == &self.selected
+                    || self
+                        .hover
+                        .is_some_and(|(x, y, _)| hit(r, x, y) && y == r.y + i as u16)
+            };
+            put(
+                f,
+                r,
+                i,
+                &format!(" {symbol}  {label}"),
+                if selected {
+                    active()
+                } else {
+                    style(stable(label))
+                },
+            );
+            // The symbol has a spare cell on each side for bold icon fonts.
+            if r.width >= 4 {
+                f.buffer_mut()[(r.x + 1, r.y + i as u16)].set_style(strong(if selected {
+                    GREEN
+                } else {
+                    stable(label)
+                }));
+            }
+        }
+        if count == 0 {
+            put(
+                f,
+                r,
+                0,
+                if self.ref_rx.is_some() {
+                    "Loading…"
+                } else {
+                    "No references"
+                },
+                style(DIM),
+            )
+        }
+    }
+    fn inspector(&mut self, f: &mut Frame, r: Rect, c: &CommitInfo, modal: bool) {
+        let r = if modal {
+            r
+        } else {
+            inside(box_in(f, r, "Inspector", EDGE, Color::Reset))
+        };
+        let id = sha(c);
+        let status = if c.is_uncommitted {
+            ""
+        } else if self.refs.shared.contains(&id) {
+            "● remote"
+        } else if self.refs.local.contains(&id) {
+            "↑ local"
+        } else {
+            "· unknown"
+        };
+        put(
+            f,
+            r,
+            0,
+            &format!("{}   {}", short(c), status),
+            strong(GREEN),
+        );
+        put(
+            f,
+            r,
+            1,
+            &format!("{}  {}", date(c), clean(&c.commit.author_name)),
+            style(DIM),
+        );
+        let message = if c.is_uncommitted {
+            format!(
+                "{} staged   {} unstaged   {} new",
+                c.uncommitted_staged, c.uncommitted_unstaged, c.uncommitted_untracked
+            )
+        } else {
+            clean(&c.commit.commit_message)
+        };
+        let mut body = section(r, 2);
+        body.height = body.height.min(if modal { 5 } else { 2 });
+        if modal {
+            if let Some(d) = self.cache.get(&id) {
+                f.render_widget(
+                    Paragraph::new(format!("{}\n{}", message, d.body))
+                        .wrap(Wrap { trim: true })
+                        .style(style(TEXT)),
+                    body,
+                );
+            }
+        } else {
+            f.render_widget(
+                Paragraph::new(message)
+                    .wrap(Wrap { trim: true })
+                    .style(style(TEXT)),
+                body,
+            );
+        }
+        let start = 2 + body.height as usize;
+        self.items = Rect::default();
+        let Some(d) = self.cache.get(&id) else {
+            // Avoid flashing a loading label for fast local reads.
+            if self.changed.elapsed().as_millis() >= 140 {
+                put(f, r, start, "Reading changes…", style(DIM));
+            }
+            return;
+        };
+        if !d.error.is_empty() {
+            put(f, r, start, &d.error, style(RED));
+            return;
+        }
+        put(
+            f,
+            r,
+            start,
+            &format!(
+                "{}   +{}  −{}",
+                count(d.files.len(), "file"),
+                d.plus,
+                d.minus
+            ),
+            strong(MINT),
+        );
+        meter(f, r, start + 1, d.plus, d.minus);
+        let files = section(r, start as u16 + 2);
+        let off = if modal {
+            let n = d.files.len();
+            self.fit(files, n)
+        } else {
+            self.items = files;
+            self.file_scroll = self
+                .file_scroll
+                .min(d.files.len().saturating_sub(files.height as usize));
+            self.file_scroll
+        };
+        let d = &self.cache[&id];
+        for (i, file) in d
+            .files
+            .iter()
+            .skip(off)
+            .take(files.height as usize)
+            .enumerate()
+        {
+            let tag = if file.binary {
+                "BIN".to_owned()
+            } else {
+                format!("+{} −{}", file.plus, file.minus)
+            };
+            let w = files
+                .width
+                .saturating_sub(console::measure_text_width(&tag) as u16 + 1);
+            let name = crate::text_fit::ellipsize_end(&clean(&file.path), w as usize);
+            let high = modal && off + i == self.cursor
+                || !modal
+                    && self
+                        .hover
+                        .is_some_and(|(x, y, _)| hit(files, x, y) && y == files.y + i as u16);
+            put(
+                f,
+                files,
+                i,
+                &name,
+                if high { active() } else { style(TEXT) },
+            );
+            if w > 0 {
+                put(
+                    f,
+                    Rect::new(files.x + w + 1, files.y, files.width - w - 1, files.height),
+                    i,
+                    &tag,
+                    style(if file.minus == 0 {
+                        MINT
+                    } else if file.plus == 0 {
+                        RED
+                    } else {
+                        GOLD
+                    }),
+                );
+            }
+        }
+    }
+    fn tooltip(&mut self, f: &mut Frame, s: &State, idx: Option<usize>) {
+        let Some((x, y, _)) = self.hover else { return };
+        let mut c = idx.and_then(|i| s.commits.get(i));
+        let mut file = None;
+        if hit(self.items, x, y) && hit(self.right, x, y) {
+            c = s.commits.get(s.selected_abs);
+            file = self
+                .cache
+                .get(&self.selected)
+                .and_then(|d| d.files.get(self.file_scroll + (y - self.items.y) as usize))
+        }
+        let Some(c) = c else { return };
+        let Some(mut r) = self.tip_rect(x, y, if file.is_some() { 5 } else { 8 }) else {
+            return;
+        };
+        self.overlay = r;
+        r = inside(box_in(f, r, short(c), GREEN, PANEL));
+        if let Some(file) = file {
+            put(
+                f,
+                r,
+                0,
+                &format!("+{}  −{}", file.plus, file.minus),
+                strong(MINT),
+            );
+            f.render_widget(
+                Paragraph::new(clean(&file.path))
+                    .style(style(TEXT))
+                    .wrap(Wrap { trim: true }),
+                section(r, 1),
+            );
+            return;
+        }
+        put(
+            f,
+            r,
+            0,
+            &format!(
+                "{}  ·  {}",
+                clean(&c.commit.author_name),
+                c.commit.author_date.format("%F %R")
+            ),
+            style(DIM),
+        );
+        if let Some(d) = self.cache.get(&sha(c)) {
+            put(
+                f,
+                r,
+                1,
+                &format!(
+                    "{}   +{}  −{}",
+                    count(d.files.len(), "file"),
+                    d.plus,
+                    d.minus
+                ),
+                strong(MINT),
+            );
+        }
+        f.render_widget(
+            Paragraph::new(clean(&c.commit.commit_message))
+                .style(style(TEXT))
+                .wrap(Wrap { trim: true }),
+            section(r, 2),
+        )
+    }
+    fn tip_rect(&self, x: u16, y: u16, h: u16) -> Option<Rect> {
+        let a = self.area;
+        if a.height < h + 1 || a.width < 26 {
+            return None;
+        }
+        let mut r = centered(a, 60, h);
+        r.x = x.saturating_sub(8).clamp(a.x, a.right() - r.width);
+        r.y = if y + h < a.bottom() {
+            y + 1
+        } else {
+            y.saturating_sub(h).max(a.y)
+        };
+        Some(r)
+    }
+    fn decorate(&self, f: &mut Frame, s: &State, hover: Option<usize>) {
+        let [_, _, graph, marker, message] = s.kael_columns;
+        let start = self.started.elapsed().as_millis();
+        let change = self.changed.elapsed().as_millis();
+        let current = hover.unwrap_or(s.selected_abs);
+        let hovered_lane = self.hover_lane(s);
+        let stride = (s.graph_native_cell_width() as usize / (s.graph().max_pos_x + 1)).max(1);
+        let mut path = std::collections::HashSet::new();
+        let mut p = current;
+        for _ in 0..s.height.saturating_mul(3).max(50) {
+            if !path.insert(p) {
+                break;
+            }
+            let Some(parent) = s
+                .commits
+                .get(p)
+                .and_then(|c| c.commit.parent_commit_hashes.first())
+            else {
+                break;
+            };
+            let Some(&next) = s.commit_hash_to_index.get(parent) else {
+                break;
+            };
+            p = next;
+        }
+        for (i, c) in s.commits.iter().skip(s.offset).take(s.height).enumerate() {
+            let y = message.y + i as u16;
+            if message.width == 0 || y >= message.bottom() || y >= self.center.bottom() {
+                break;
+            }
+            let index = i + s.offset;
+            let on = path.contains(&index);
+            let head = s.head_commit_hash.as_ref() == Some(&c.commit.commit_hash);
+            let selected = index == s.selected_abs;
+            let symbol = if selected { "◎" } else { node(c, head) };
+            let color = if selected || on { GREEN } else { c.graph_color };
+            let mut st = style(color);
+            if selected {
+                st = active()
+            }
+            if self.motion
+                && !self.rapid
+                && start < 420
+                && i as u128 * 420 > start * s.height as u128
+            {
+                st = style(EDGE)
+            }
+            // Use the actual row fill, including compare marks and custom themes.
+            // The cap occupies only the graph's existing padding cell.
+            let row_bg = f.buffer_mut()[(message.x, y)].bg;
+            if marker.width > 0 {
+                let mark = if selected {
+                    ""
+                } else if graph.width == 0 {
+                    symbol
+                } else if head {
+                    ""
+                } else if c.is_uncommitted {
+                    "◆"
+                } else if self.refs.local.contains(c.commit.commit_hash.as_str()) {
+                    ""
+                } else if self.refs.shared.contains(c.commit.commit_hash.as_str()) {
+                    ""
+                } else {
+                    ""
+                };
+                let ink = if selected {
+                    let accent = if self.selection_pulse && change < 64 {
+                        let lift = (64 - change) as u8;
+                        Color::Rgb(177 + lift, 233 + lift / 4, 105 + lift * 2)
+                    } else {
+                        GREEN
+                    };
+                    strong(accent).bg(row_bg)
+                } else if head {
+                    strong(GREEN)
+                } else {
+                    st.add_modifier(Modifier::BOLD)
+                };
+                f.buffer_mut()[(marker.x, y)]
+                    .set_symbol(mark)
+                    .set_style(ink);
+            }
+            if graph.width > 0 {
+                let pad = graph.right() - 1;
+                if selected
+                    && marker.width > 0
+                    && marker.x == graph.right()
+                    && row_bg != Color::Reset
+                {
+                    f.buffer_mut()[(pad, y)]
+                        .set_symbol("")
+                        .set_style(style(row_bg).bg(Color::Reset));
+                }
+                for x in graph.x..pad {
+                    let cell = &mut f.buffer_mut()[(x, y)];
+                    if cell.skip || cell.symbol().len() > 6 {
+                        continue;
+                    }
+                    let lane = ((x - graph.x) as usize + s.graph_scroll_x() as usize) / stride;
+                    let lit = hovered_lane.map_or(on, |l| l == lane);
+                    if lit && cell.symbol() != " " {
+                        cell.set_fg(GREEN);
+                    }
+                    if !lit && hover.is_some() {
+                        cell.set_fg(EDGE);
+                    }
+                    if matches!(cell.symbol(), "●" | "○" | "◉" | "◆" | "◯") {
+                        let glyph = if selected && self.motion && start < 300 {
+                            if start < 100 {
+                                "·"
+                            } else {
+                                "○"
+                            }
+                        } else {
+                            symbol
+                        };
+                        cell.set_symbol(glyph).set_style(st);
+                    }
+                }
+            }
+        }
+    }
+    fn palette(&mut self, f: &mut Frame, view: &View, menu: bool) {
+        let commands = self.actions(view);
+        let mut r = self.popup(
+            f,
+            68,
+            18,
+            if menu {
+                "Commit actions"
+            } else {
+                "Kael  /  Gitoui"
+            },
+            GREEN,
+        );
+        if !menu {
+            let mut query = self.query.as_str();
+            while !query.is_empty() && console::measure_text_width(query) + 4 > r.width as usize {
+                query = &query[query.chars().next().unwrap().len_utf8()..];
+            }
+            put(f, r, 0, &format!("› {query}▏"), strong(GREEN));
+            put(
+                f,
+                r,
+                1,
+                if r.width >= 50 {
+                    "输入命令或英文关键词   ↑↓ 选择   Enter 执行   Esc 关闭"
+                } else {
+                    "↑↓ 选择  Enter 执行  Esc 关闭"
+                },
+                style(DIM),
+            );
+            r = section(r, 2);
+        }
+        let off = self.fit(r, commands.len());
+        for (i, a) in commands
+            .iter()
+            .skip(off)
+            .take(r.height as usize)
+            .enumerate()
+        {
+            let (_, name, en) = COMMANDS.iter().find(|v| &v.0 == a).unwrap();
+            let recent = if self.recent.contains(a) { "↺" } else { " " };
+            let cursor = if off + i == self.cursor {
+                "▸"
+            } else {
+                recent
+            };
+            let text = format!(" {cursor}  {name}");
+            put(
+                f,
+                r,
+                i,
+                &text,
+                if off + i == self.cursor {
+                    active()
+                } else if matches!(a, Reset | Delete) {
+                    style(RED)
+                } else {
+                    style(TEXT)
+                },
+            );
+            if r.width > 38 {
+                let right = section(r, i as u16);
+                let x = right.x + 28;
+                put(
+                    f,
+                    Rect::new(x, right.y, right.width - 28, 1),
+                    0,
+                    en,
+                    style(if off + i == self.cursor { TEXT } else { DIM }),
+                );
+            }
+        }
+        if commands.is_empty() {
+            put(f, r, 0, "没有匹配项 · Ctrl+U 清空", style(DIM))
+        }
+    }
+    fn timeline(&mut self, f: &mut Frame, s: &State) {
+        let r = self.popup(
+            f,
+            94,
+            28,
+            if self.author.is_some() {
+                "Author history  ·  Enter 定位"
+            } else {
+                "Timeline  ·  Enter 展开 / 定位"
+            },
+            GREEN,
+        );
+        let off = self.fit(r, self.history.len());
+        for (i, &(idx, n)) in self
+            .history
+            .iter()
+            .skip(off)
+            .take(r.height as usize)
+            .enumerate()
+        {
+            let Some(c) = s.commits.get(idx) else {
+                continue;
+            };
+            let group = if i == 0
+                || self
+                    .history
+                    .get(off + i - 1)
+                    .and_then(|v| s.commits.get(v.0))
+                    .is_none_or(|prev| date(prev) != date(c))
+            {
+                date(c)
+            } else {
+                "".into()
+            };
+            let summary = if n > 1 {
+                format!("⋮ {n} commits · ")
+            } else {
+                "".into()
+            };
+            put(
+                f,
+                r,
+                i,
+                &format!(
+                    "{group:10}  {}  {summary}{}",
+                    short(c),
+                    clean(&c.commit.commit_message)
+                ),
+                if self.cursor == off + i {
+                    active()
+                } else if n > 1 {
+                    style(GOLD)
+                } else {
+                    style(TEXT)
+                },
+            );
+        }
+    }
+}
+impl Desk {
+    fn insights(&mut self, f: &mut Frame) {
+        let r = self.popup(f, 98, 32, "Repository Insights  ·  90 days", GREEN);
+        let Some(stats) = self.stats.as_ref() else {
+            put(f, r, 1, "Reading local history…", style(MINT));
+            return;
+        };
+        if !stats.error.is_empty() {
+            put(f, r, 0, &stats.error, style(RED));
+            return;
+        }
+        put(
+            f,
+            r,
+            0,
+            &format!(
+                "{}   {}   {}",
+                count(stats.commits, "commit"),
+                count(stats.authors.len(), "author"),
+                count(stats.files.len(), "file")
+            ),
+            strong(TEXT),
+        );
+        let cols = r.width.saturating_sub(11).min(90) as usize;
+        for (k, name) in ["Commits", "Added", "Deleted"].iter().enumerate() {
+            let peak = stats.days.iter().map(|d| d[k]).max().unwrap_or(0);
+            put(f, r, k + 1, name, style(DIM));
+            if k + 1 >= r.height as usize {
+                continue;
+            }
+            for x in 0..cols {
+                let sum = stats.days[x * 90 / cols..(x + 1) * 90 / cols]
+                    .iter()
+                    .map(|d| d[k])
+                    .max()
+                    .unwrap_or(0);
+                let ch = ["·", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+                    [((sum as f64 / peak.max(1) as f64).sqrt() * 8.).round() as usize];
+                f.buffer_mut()[(r.x + 10 + x as u16, r.y + 1 + k as u16)]
+                    .set_symbol(ch)
+                    .set_fg(heat(sum, peak));
+            }
+        }
+        let peak = stats.days.iter().map(|d| d[0]).max().unwrap_or(0);
+        let first = chrono::Local::now().date_naive() - chrono::Duration::days(89);
+        let pad = first.weekday().num_days_from_monday() as usize;
+        let week = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        for (i, day) in stats.days.iter().enumerate() {
+            let row = (i + pad) % 7;
+            let x = 6 + 2 * ((i + pad) / 7);
+            if row + 5 >= r.height as usize || x >= r.width as usize {
+                continue;
+            }
+            if i < 7 {
+                put(f, r, row + 5, week[row], style(DIM));
+            }
+            f.buffer_mut()[(r.x + x as u16, r.y + 5 + row as u16)]
+                .set_symbol("▪")
+                .set_fg(heat(day[0], peak));
+        }
+        if r.width > 48 {
+            let side = Rect::new(r.x + 36, r.y, r.width - 36, r.height);
+            put(f, side, 5, "Tracked files · by language", strong(MINT));
+            let total = stats.languages.iter().map(|v| v.1).sum::<u64>().max(1);
+            for (i, (lang, n)) in stats.languages.iter().take(6).enumerate() {
+                put(
+                    f,
+                    side,
+                    i + 6,
+                    &format!(
+                        "{:>3}% {}  {}",
+                        100 * n / total,
+                        "━".repeat((n * 16 / total).max(1) as usize),
+                        lang
+                    ),
+                    style(stable(lang)),
+                );
+            }
+        }
+        // Short terminals keep the trend rows and the switchable ranking.
+        let heading = if r.height < 16 { 4 } else { 13 };
+        if r.height <= heading + 1 {
+            return;
+        }
+        self.items = section(r, heading + 1);
+        f.render_widget(
+            Block::default().style(style(TEXT).bg(PANEL)),
+            section(r, heading),
+        );
+        let tab = self.insight_tab;
+        let titles = [
+            "Files · 修改频率",
+            "Authors · 提交数",
+            "Branches · 最近提交",
+        ];
+        put(
+            f,
+            r,
+            heading as usize,
+            &format!("← →  {}    {}/3", titles[tab], tab + 1),
+            strong(GREEN),
+        );
+        let data = if tab == 0 {
+            &stats.files
+        } else {
+            &stats.authors
+        };
+        let len = if tab == 2 {
+            self.refs.rows.len()
+        } else {
+            data.len()
+        };
+        self.cursor = self.cursor.min(len.saturating_sub(1));
+        self.list_offset = self
+            .cursor
+            .saturating_sub(self.items.height as usize / 2)
+            .min(len.saturating_sub(self.items.height as usize));
+        for (j, idx) in (self.list_offset..len)
+            .take(self.items.height as usize)
+            .enumerate()
+        {
+            let (line, c) = if tab == 2 {
+                let (name, _, date) = &self.refs.rows[idx];
+                (format!("{date}   {name}"), stable(name))
+            } else {
+                let (name, n) = &data[idx];
+                let peak = data[0].1.max(1);
+                (
+                    format!(
+                        "{n:5}  {:16} {name}",
+                        "▰".repeat((n * 16 / peak).max(1) as usize)
+                    ),
+                    heat(*n, peak),
+                )
+            };
+            put(
+                f,
+                self.items,
+                j,
+                &line,
+                if idx == self.cursor {
+                    active()
+                } else {
+                    style(c)
+                },
+            );
+        }
+    }
+}

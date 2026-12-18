@@ -1,13 +1,14 @@
 # Match the active Kael tmux status, window and Git colors.
 syntax_theme = "base16-mocha.dark"
-bg = "#171717"
+# Inherit the terminal background, including its transparency.
+bg = "reset"
 fg = "#dce5d3"
 divider_fg = "#48533e"
 
 list_selected_fg = "#dce5d3"
 list_selected_bg = "#293322"
 list_compare_marked_fg = "#17210f"
-list_compare_marked_bg = "#d7c183"
+list_compare_marked_bg = "#f3b849"
 list_ref_paren_fg = "#929e85"
 list_ref_branch_fg = "#a5bb8b"
 list_ref_remote_branch_fg = "#a9c7b5"
@@ -31,9 +32,9 @@ detail_hash_fg = "#c1d88a"
 detail_ref_branch_fg = "#a5bb8b"
 detail_ref_remote_branch_fg = "#a9c7b5"
 detail_ref_tag_fg = "#d7c183"
-detail_file_change_add_fg = "#a5bb8b"
-detail_file_change_modify_fg = "#d7c183"
-detail_file_change_delete_fg = "#e6a091"
+detail_file_change_add_fg = "#85e6bd"
+detail_file_change_modify_fg = "#f3b849"
+detail_file_change_delete_fg = "#ff746c"
 detail_file_change_move_fg = "#a9c7b5"
 
 help_block_title_fg = "#b1e969"
@@ -46,4 +47,4 @@ status_success_fg = "#b1e969"
 status_warn_fg = "#d7c183"
 status_error_fg = "#e6a091"
 
-graph_branches = ["#b1e969", "#d7c183", "#a9c7b5", "#e6a091", "#c1b0cc", "#dfb17e", "#a5bb8b"]
+graph_branches = ["#b1e969", "#f3b849", "#85e6bd", "#ff746c", "#b69cff", "#ff9f43", "#7ccbff"]

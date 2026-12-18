@@ -403,6 +403,27 @@ The build installs to `${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/gi
 
 The build checks the Gitoui 0.5.5 archive, uses locked Cargo dependencies, and applies local patches. `sixel-node-aspect` adjusts node proportions, `tabby-sixel-and-smooth-graph` adjusts Sixel sizing and smooth edges for Tabby, `terminal-graph-antialiasing` smooths drawing edges, `compact-footer` shortens the footer, and `utf8-dialog-input` fixes UTF-8 cursor handling in tag names and other dialog inputs. [Gitoui configuration](config/gitoui/) · [Build script and patches](vendor/gitoui/)
 
+### Kael commit workspace
+
+The main list uses two rows for the path, position, working-tree summary and column titles. The wordmark yields to the path on narrow terminals. The list, sidebars and popups inherit the terminal background. Selected rows and diff blocks retain local fills. Selection moves immediately, with a short arrow pulse for single steps. Tabby Canvas renders heavier reference and commit icons.
+
+Press `Ctrl+P` to open the context-sensitive palette. Search in Chinese or English, select with arrows and press `Enter`. Use `Ctrl+U` to clear and `Esc` to close. Active input fields and the integrated terminal keep their bindings. The five most recently used commands appear first in this workspace. Reset, branch deletion and force-enabled branch pushes require a second decision after the normal dialog. Check the target and press `Y` to proceed or `N` or `Esc` to cancel.
+
+| Key or action | Effect |
+| --- | --- |
+| `F2` / `F3` | Toggle references and inspector. Three columns appear at 180 columns, the graph and inspector at 130–179, and the graph alone on narrower terminals |
+| `F4` / `F5` | Focus or restore the graph / open a floating inspector. Drag an inner divider to resize and double-click to reset |
+| `F6` | Browse by date, expand same-day linear runs and jump to a commit with `Enter` |
+| `F8` | Inspect 90 days of local history, daily activity and added/deleted lines. Use left/right for file churn, author counts and last commit dates. Language shares count tracked files by extension |
+| `/` or `f` | Search commits. Click an author for their history or a SHA to copy the full hash |
+| Hover for 350 ms | Preview a commit or an inspector file. Click to select, double-click to compare with the first parent and right-click for actions |
+| Click the coloured Diff rail | Jump to changes. Green, red, amber and purple mark additions, deletions, mixed changes and conflicts. Ctrl-drag inside code to omit the gutter and adjacent pane |
+| `Tab` | Toggle Diff layouts. In the combined working-tree diff, focus hunks with left/right and press `Enter` to stage or unstage them. This changes the Git index |
+
+Graph markers distinguish HEAD, selection, merges, tags and working changes. The graph emphasizes first-parent history. Publication hints use local tracking refs. `↑ local` indicates local-only reachability, `● remote` means reachable from a remote-tracking ref and `unknown` means undetermined. Each set is capped at 50,000 revisions. Refresh local stats from the palette. Analytics do not fetch. The editor opens the working-tree copy of a file.
+
+Run `KAEL_REDUCED_MOTION=1 gitoui` to reduce animation or `KAEL_GITOUI_CLASSIC=1 gitoui` for the original list layout. Rebuild with `./vendor/gitoui/build.sh` after changing [workspace modules](vendor/gitoui/kael/) or the [integration patch](vendor/gitoui/kael-workspace.patch). Run `python3 tests/gitoui-interaction.py "$(command -v gitoui)"` to check interactions in a temporary repository and tmux server.
+
 ## Codex CLI
 
 Codex CLI works on coding tasks in the current directory. Sign in on first use and start a session in the repository.
