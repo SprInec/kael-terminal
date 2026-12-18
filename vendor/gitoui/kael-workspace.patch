@@ -1030,7 +1030,7 @@ index 6ef9e2f..8efbc96 100644
      // so the resulting Graph isn't tied to the borrow of `commits`.
      let mut commit_pos_map: CommitPosMap = FxHashMap::default();
 diff --git a/src/graph/image.rs b/src/graph/image.rs
-index cff202c..a37dff1 100644
+index cff202c..26b27b4 100644
 --- a/src/graph/image.rs
 +++ b/src/graph/image.rs
 @@ -34,6 +34,7 @@ pub enum GraphImageWidthMode {
@@ -1157,7 +1157,7 @@ index cff202c..a37dff1 100644
              for seg in segs {
 -                let color_override = if is_uncommitted {
 +                let color_override = if image_params.accent.lane == Some(seg.color_index) {
-+                    Some(image::Rgba([177, 233, 105, 255]))
++                    Some(image::Rgba(crate::kael::SELECTED_PATH_RGBA))
 +                } else if is_uncommitted {
                      Some(commit_color)
                  } else if let Some(color) = uncommitted_continuation_color(seg) {
@@ -1168,7 +1168,7 @@ index cff202c..a37dff1 100644
      // Draw commit circle on top of edges (mirrors VS Code Git Graph SVG z-ordering)
 -    let node_color = commit_color;
 +    let node_color = if image_params.accent.path {
-+        image::Rgba([177, 233, 105, 255])
++        image::Rgba(crate::kael::SELECTED_PATH_RGBA)
 +    } else {
 +        commit_color
 +    };
@@ -1206,7 +1206,7 @@ index cff202c..a37dff1 100644
      }
  
      #[test]
-@@ -2295,3 +2339,54 @@ mod tests {
+@@ -2295,3 +2339,57 @@ mod tests {
          std::fs::create_dir_all(path).unwrap();
      }
  }
@@ -1254,7 +1254,10 @@ index cff202c..a37dff1 100644
 +                let delta = (d - ring).abs();
 +                let glow = 0.30 * (-delta / thickness / 2.).exp();
 +                let alpha = (thickness - delta + 0.5).clamp(0., 1.).max(glow);
-+                for (v, target) in p.0.iter_mut().zip([177., 233., 105., 255.]) {
++                for (v, target) in
++                    p.0.iter_mut()
++                        .zip(crate::kael::SELECTED_PATH_RGBA.map(f32::from))
++                {
 +                    *v = (*v as f32 * (1. - alpha) + target * alpha).round() as u8;
 +                }
 +            }

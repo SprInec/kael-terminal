@@ -26,6 +26,12 @@ use std::{
 };
 
 pub const GREEN: Color = Color::Rgb(177, 233, 105);
+// Keep the selected commit path distinct from the theme and HEAD accents.
+pub(crate) const SELECTED_PATH_RGBA: [u8; 4] = [57, 255, 136, 255];
+fn selected_path(lift: u8) -> Color {
+    let [r, g, b, _] = SELECTED_PATH_RGBA;
+    Color::Rgb(r.saturating_add(lift), g, b.saturating_add(lift))
+}
 const TEXT: Color = Color::Rgb(220, 229, 211);
 const DIM: Color = Color::Rgb(146, 158, 133);
 const PANEL: Color = Color::Reset;

@@ -552,10 +552,14 @@ impl Desk {
             let head = s.head_commit_hash.as_ref() == Some(&c.commit.commit_hash);
             let selected = index == s.selected_abs;
             let symbol = if selected { "◎" } else { node(c, head) };
-            let color = if selected || on { GREEN } else { c.graph_color };
+            let color = if selected || on {
+                selected_path(0)
+            } else {
+                c.graph_color
+            };
             let mut st = style(color);
             if selected {
-                st = active()
+                st = strong(color).bg(SEL)
             }
             if self.motion
                 && !self.rapid
@@ -584,13 +588,12 @@ impl Desk {
                     ""
                 };
                 let ink = if selected {
-                    let accent = if self.selection_pulse && change < 64 {
-                        let lift = (64 - change) as u8;
-                        Color::Rgb(177 + lift, 233 + lift / 4, 105 + lift * 2)
+                    let lift = if self.selection_pulse && change < 64 {
+                        (64 - change) as u8
                     } else {
-                        GREEN
+                        0
                     };
-                    strong(accent).bg(row_bg)
+                    strong(selected_path(lift)).bg(row_bg)
                 } else if head {
                     strong(GREEN)
                 } else {
@@ -619,7 +622,7 @@ impl Desk {
                     let lane = ((x - graph.x) as usize + s.graph_scroll_x() as usize) / stride;
                     let lit = hovered_lane.map_or(on, |l| l == lane);
                     if lit && cell.symbol() != " " {
-                        cell.set_fg(GREEN);
+                        cell.set_fg(selected_path(0));
                     }
                     if !lit && hover.is_some() {
                         cell.set_fg(EDGE);

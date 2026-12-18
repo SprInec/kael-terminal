@@ -304,6 +304,13 @@ function attachCapsuleAlignment(frontend, settings) {
             if ((!canvas && !webgl) || !dimensions?.css?.cell?.height ||
                 !(dimensions?.device?.cell?.height >= 4) || !(dimensions.device.cell.width >= 1)) return drawNative();
             let frames = canvas ? paneBorders?.visibleFrames(first, last) : undefined;
+            // tmux may deliver the initial border metadata in several writes.
+            // Leave other alternate-screen applications on partial redraws.
+            if ((first !== 0 || last !== row) && motion?.waitingForEntry(frames)) {
+                first = 0;
+                last = row;
+                frames = paneBorders.visibleFrames(first, last);
+            }
             let statuses;
             let topShift = 0;
             let topHeadroom = 0;

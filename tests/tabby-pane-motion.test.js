@@ -329,12 +329,12 @@ test('floating motion starts at the tile and ends exactly at the positioned floa
     }
 });
 
-test('glass zoom and float mask only the live grid, restore on interrupt, and never prefill snapshots', () => {
+function glassFixture(glass = true) {
     const term = terminal(right);
     const media = new EventTarget();
     const cursor = { style: { visibility: 'visible' } };
-    const title = { canvas: { style: { visibility: '' } }, headroom: 4, alpha: true };
-    const fills = [], composites = [];
+    const title = { canvas: { style: { visibility: '' } }, headroom: 4, alpha: glass };
+    const fills = [], composites = [], images = [];
     let tick, resized;
     const host = { clientWidth: 900, clientHeight: 510, children: [],
         appendChild(el) { el.parentElement = this; this.children.push(el); } };
@@ -345,7 +345,9 @@ test('glass zoom and float mask only the live grid, restore on interrupt, and ne
             return { style: {}, setAttribute() {},
                 remove() { host.children = host.children.filter(el => el !== this); },
                 getContext() {
-                    return { canvas: this, clearRect() {}, save() {}, restore() {}, clip() {}, drawImage() {},
+                    return { canvas: this, clearRect() {}, save() {}, restore() {}, clip() {},
+                        drawImage(...args) { images.push(args); }, transform() {},
+                        createLinearGradient() { return { addColorStop() {} }; },
                         beginPath() {}, closePath() {}, rect() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {},
                         bezierCurveTo() {}, fill() {}, stroke() {}, fillRect() { fills.push(this.canvas); },
                         set globalCompositeOperation(value) { composites.push(value); } };
@@ -355,11 +357,16 @@ test('glass zoom and float mask only the live grid, restore on interrupt, and ne
     term.element = Object.assign(new EventTarget(), { ownerDocument: doc, querySelectorAll: () => [cursor] });
     term.onResize = fn => { resized = fn; return { dispose() {} }; };
     term.buffer.onBufferChange = () => ({ dispose() {} });
+    const listeners = new Set();
+    term.onRender = fn => {
+        listeners.add(fn);
+        return { dispose: () => listeners.delete(fn) };
+    };
     const motion = attachPaneMotion(term);
     const live = { parentElement: host, isConnected: true, width: 900, height: 510, style: { maskImage: 'none' } };
-    const update = (rect, frames, zoom) => {
-        term.buffer.active = terminal(rect, 0, zoom).buffer.active;
-        motion.update(live, frames, title, 5, { background: { css: '#17171780', rgba: 0x17171780 } });
+    const update = (rect, frames, zoom, index = 0) => {
+        term.buffer.active = terminal(rect, index, zoom).buffer.active;
+        motion.update(live, frames, title, 5, glass ? { background: { css: '#17171780', rgba: 0x17171780 } } : undefined);
     };
     const tiled = framesFor([left, right]);
     function restored() {
@@ -368,6 +375,12 @@ test('glass zoom and float mask only the live grid, restore on interrupt, and ne
         assert.equal(title.canvas.style.visibility, '');
         assert.equal(cursor.style.visibility, 'visible');
     }
+    return { term, title, live, cursor, host, motion, update, restored, fills, composites, images, listeners,
+        tick: ms => tick(ms), resized, tiled };
+}
+
+test('glass zoom and float mask only the live grid, restore on interrupt, and never prefill snapshots', () => {
+    const { term, title, live, cursor, host, motion, update, restored, fills, composites, tick, resized, tiled } = glassFixture();
     update(right, tiled);
     update(whole, framesFor([whole]), true);
     assert.match(live.style.maskImage, /transparent 95\./);
@@ -390,5 +403,168 @@ test('glass zoom and float mask only the live grid, restore on interrupt, and ne
     tick(80);
     resized();
     restored();
+    motion.dispose();
+});
+
+test('SIXEL follows zoom, restore, float and tile with delayed image updates', () => {
+    for (const glass of [true, false]) {
+        const { host, motion, update, restored, images, listeners, tick, tiled, resized } = glassFixture(glass);
+        const source = { width: 450, height: 255, style: { visibility: '' } };
+        const target = { width: 450, height: 255, style: { visibility: 'visible' } };
+        let layer = source;
+        host.querySelector = selector => selector === 'canvas.xterm-image-layer' ? layer : null;
+        const floating = [10, 3, 80, 23];
+        const floatingFrames = framesFor([floating]);
+        for (const row of floatingFrames.values()) for (const cell of row.values()) cell.floating = true;
+        const draws = canvas => images.filter(args => args[0] === canvas);
+        update(right, tiled);
+        for (const dest of [[whole, framesFor([whole]), true], [right, tiled],
+                            [floating, floatingFrames], [right, tiled]]) {
+            images.length = 0;
+            update(...dest);
+            assert.equal(listeners.size, 1);
+            assert.equal(source.style.visibility, 'hidden');
+            assert.deepEqual(draws(source), [[source, 0, 4, 900, 510]]);
+            layer = null;
+            tick(60);
+            layer = target;
+            for (const fn of listeners) fn();
+            assert.equal(target.style.visibility, 'hidden');
+            tick(120);
+            assert.deepEqual(draws(target), [[target, 0, 4, 900, 510]]);
+            for (const fn of listeners) { fn(); fn(); }
+            tick(190);
+            tick(250);
+            assert.equal(draws(target).length, 2);
+            assert.equal(draws(source).length, 1);
+            tick(390);
+            restored();
+            assert.equal(listeners.size, 0);
+            assert.equal(source.style.visibility, '');
+            assert.equal(target.style.visibility, 'visible');
+            layer = source;
+        }
+        update(whole, framesFor([whole]), true);
+        tick(100);
+        update(right, tiled);
+        tick(50);
+        resized();
+        restored();
+        assert.equal(source.style.visibility, '');
+        assert.equal(listeners.size, 0);
+        motion.dispose();
+    }
+});
+
+test('glass slides preserve the status strip and restore image layers on reversal and cancellation', () => {
+    const { term, live, host, motion, update, restored, fills, composites, images, tick, resized, tiled } = glassFixture();
+    const source = { width: 450, height: 255, style: { visibility: '' } };
+    const target = { ...source, style: { visibility: 'visible' } };
+    let graphics = source;
+    host.querySelector = () => graphics;
+    const show = index => update(right, tiled, false, index);
+    show(0);
+    show(1);
+    assert.match(live.style.maskImage, /transparent 95\./);
+    assert.equal(source.style.visibility, 'hidden');
+    graphics = target;
+    tick(160);
+    assert.equal(target.style.visibility, 'hidden');
+    const late = { ...source, style: { visibility: '' } };
+    graphics = late;
+    tick(170);
+    assert.equal(late.style.visibility, 'hidden');
+    for (const layer of [source, target]) {
+        assert.deepEqual(images.find(([image]) => image === layer), [layer, 0, 4, 900, 510]);
+    }
+    assert.deepEqual(composites, ['source-atop', 'source-atop']);
+    assert(fills.every(canvas => canvas === host.children[0]));
+    show(0);
+    tick(180);
+    restored();
+    assert.equal(late.style.visibility, '');
+    assert.equal(source.style.visibility, '');
+    assert.equal(target.style.visibility, 'visible');
+    show(2);
+    tick(70);
+    show(3);
+    assert.equal(host.children.length, 1);
+    term.element.dispatchEvent(new Event('pointerdown'));
+    restored();
+    assert.equal(target.style.visibility, 'visible');
+    show(4);
+    resized();
+    restored();
+    motion.dispose();
+});
+
+test('attach hides the first frame and reveals each layer once, with early cancellation', () => {
+    const term = terminal(right);
+    const media = new EventTarget();
+    let tick, switchBuffer, timeout;
+    const layer = (className, height) => ({ tagName: 'CANVAS', className, height, style: { maskImage: 'none' } });
+    const host = { clientWidth: 900, clientHeight: 510, style: { opacity: '0.8' }, children: [],
+        appendChild(el) { el.parentElement = this; this.children.push(el); } };
+    const doc = Object.assign(new EventTarget(), {
+        defaultView: { AbortController, performance: { now: () => 0 }, matchMedia: () => media,
+            requestAnimationFrame(fn) { tick = fn; return 1; }, cancelAnimationFrame() { tick = undefined; },
+            setTimeout(fn) { timeout = fn; return 1; }, clearTimeout() { timeout = undefined; } },
+        createElement() {
+            return { ...layer('', 0), setAttribute() {},
+                remove() { host.children = host.children.filter(el => el !== this); },
+                getContext() {
+                    return { canvas: this, clearRect() {}, save() {}, restore() {}, translate() {}, scale() {},
+                        createRadialGradient() { return { addColorStop() {} }; }, fillText() {}, fillRect() {} };
+                } };
+        },
+    });
+    term.element = Object.assign(new EventTarget(), { ownerDocument: doc });
+    term.onResize = () => ({ dispose() {} });
+    term.buffer.onBufferChange = fn => { switchBuffer = fn; return { dispose() {} }; };
+    term.buffer.active.type = 'alternate';
+    const live = Object.assign(layer('xterm-text-layer', 510), { width: 900, isConnected: true });
+    const title = layer('kael-pane-title-layer', 21);
+    const status = layer('kael-status-motion', 17);
+    for (const el of [live, title, status]) host.appendChild(el);
+    const motion = attachPaneMotion(term);
+    const frames = framesFor([left, right]);
+    const partial = new Map([[0, frames.get(0)]]);
+    const update = f => motion.update(live, f, { canvas: title, headroom: 4, alpha: true }, 5,
+        { background: { css: 'transparent', rgba: 0 } });
+    switchBuffer();
+    update(partial);
+    assert.equal(host.style.opacity, '0');
+    term.element.dispatchEvent(new Event('keydown'));
+    assert.equal(host.style.opacity, '0.8');
+    update(frames);
+    assert.equal(tick, undefined);
+    switchBuffer();
+    update(partial);
+    timeout();
+    assert.equal(host.style.opacity, '0.8');
+    switchBuffer();
+    update(partial);
+    update(frames);
+    assert.equal(timeout, undefined);
+    assert.equal(host.style.opacity, '0.8');
+    for (const el of [live, title, status]) assert.match(el.style.maskImage, /transparent, transparent/);
+    const image = layer('xterm-image-layer', 255);
+    host.appendChild(image);
+    tick(350);
+    assert.match(live.style.maskImage, /black 53\./);
+    assert.equal(image.style.maskImage, live.style.maskImage);
+    assert.notEqual(status.style.maskImage, live.style.maskImage);
+    assert.notEqual(title.style.maskImage, live.style.maskImage);
+    update(new Map());
+    assert.ok(tick);
+    term.element.dispatchEvent(new Event('pointerdown'));
+    for (const el of host.children) assert.equal(el.style.maskImage, 'none');
+    update(frames);
+    assert.equal(tick, undefined);
+    switchBuffer();
+    update(frames);
+    tick(700);
+    assert.equal(host.children.length, 4);
+    for (const el of host.children) assert.equal(el.style.maskImage, 'none');
     motion.dispose();
 });

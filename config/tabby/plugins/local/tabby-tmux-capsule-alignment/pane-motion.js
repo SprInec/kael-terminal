@@ -269,7 +269,7 @@ function floatingGeometry(tile, floating, progress) {
 // While a snapshot moves, the page's glass backing must remain visible once.
 // A mask hides only the live grid. xterm continues drawing into it, so capture()
 // can still read the destination and the status bar remains independently live.
-function maskDockLayers(term, live, title, bottom) {
+function maskSnapshotLayers(term, live, title, bottom, glass) {
     const restore = [];
     function set(element, property, value) {
         if (!element?.style) return;
@@ -277,12 +277,23 @@ function maskDockLayers(term, live, title, bottom) {
         element.style[property] = value;
         restore.push(() => { element.style[property] = previous; });
     }
-    const edge = 100 * clamp(bottom / live.height);
-    set(live, 'maskImage', `linear-gradient(to bottom, transparent ${edge}%, black ${edge}%)`);
-    set(title, 'visibility', 'hidden');
-    const cursors = term.element.querySelectorAll?.('.kael-liquid-cursor, .xterm-cursor-layer') ?? [];
-    for (const cursor of cursors) set(cursor, 'visibility', 'hidden');
-    return () => { for (const undo of restore) undo(); };
+    if (glass) {
+        const edge = 100 * clamp(bottom / live.height);
+        set(live, 'maskImage', `linear-gradient(to bottom, transparent ${edge}%, black ${edge}%)`);
+        set(title, 'visibility', 'hidden');
+        const cursors = term.element.querySelectorAll?.('.kael-liquid-cursor, .xterm-cursor-layer') ?? [];
+        for (const cursor of cursors) set(cursor, 'visibility', 'hidden');
+    }
+    // The image addon can insert a new canvas as the destination renders.
+    const images = new Set();
+    return {
+        hideImage(canvas) {
+            if (!canvas || images.has(canvas)) return;
+            images.add(canvas);
+            set(canvas, 'visibility', 'hidden');
+        },
+        restore() { for (const undo of restore) undo(); },
+    };
 }
 
 function clearDockArea(ctx, style, x, y, w, h) {
@@ -626,6 +637,13 @@ function slide(ctx, old, live, direction, t, style) {
     ctx.drawImage(live, incoming, 0);
     const seam = direction > 0 ? incoming : incoming + width;
     const fade = Math.sin(Math.PI * t);
+    if (style.glass) {
+        // Tint existing pixels only. A shadow painted over clear pixels would
+        // introduce a dark stripe and change the glass opacity at the seam.
+        ctx.globalCompositeOperation = 'source-atop';
+        ribbon(ctx, true, seam, 0, height, style, fade * 0.32);
+        return;
+    }
     const edge = ctx.createLinearGradient(seam, 0, seam - direction * style.cw * 3, 0);
     edge.addColorStop(0, style.light ? 'rgba(0,0,0,.15)' : 'rgba(0,0,0,.38)');
     edge.addColorStop(1, 'transparent');
@@ -654,8 +672,44 @@ function entryRows(term) {
     return rows;
 }
 
+// Reveal the actual xterm layers. Painting a translucent background over
+// them would expose the entire session before the wave reaches the text.
+function entryMask(host, live, overlay, head, win) {
+    const masks = new Map();
+    const height = live.height + head;
+    let stops = 'transparent, transparent';
+    function apply() {
+        for (const layer of host.children) {
+            if (layer === overlay || !layer.style ||
+                !(layer === live || layer.tagName === 'CANVAS' || layer.className === 'kael-liquid-cursor')) continue;
+            if (!masks.has(layer)) masks.set(layer, layer.style.maskImage);
+            // Title and status canvases cover only a strip of the viewport.
+            const title = layer.className === 'kael-pane-title-layer';
+            const status = layer.className === 'kael-status-motion';
+            const h = (title || status) && layer.height || live.height;
+            const y = title ? 0 : status ? height - h : head;
+            layer.style.maskImage = `radial-gradient(ellipse 50% ${50 * height / h}% at 50% ${100 * (height / 2 - y) / h}%, ${stops})`;
+        }
+    }
+    // The status and SIXEL canvases may be created after renderRows starts.
+    const observer = win.MutationObserver && new win.MutationObserver(apply);
+    observer?.observe(host, { childList: true });
+    return {
+        reveal(front, band) {
+            const edge = front + band * 0.44;
+            stops = edge <= 0 ? 'transparent, transparent' :
+                `black ${100 * front}%, transparent ${100 * edge}%`;
+            apply();
+        },
+        restore() {
+            observer?.disconnect();
+            for (const [layer, previous] of masks) layer.style.maskImage = previous;
+        },
+    };
+}
+
 function revealEntry(ctx, rows, style, t) {
-    const { cw, ch, head, background, light } = style;
+    const { cw, ch, head, light } = style;
     const { width, height } = ctx.canvas;
     const symbols = '01<>/+=:·⠂⠒⠢';
     const beam = light ? '#54851c' : '#b1e969';
@@ -672,15 +726,7 @@ function revealEntry(ctx, rows, style, t) {
     ctx.save();
     ctx.translate(rx, ry);
     ctx.scale(rx, ry);
-    const veil = ctx.createRadialGradient(0, 0, inner, 0, 0, outer);
-    const startAlpha = clamp(-front / (band * 0.44));
-    const alphaHex = Math.round(startAlpha * 255).toString(16).padStart(2, '0');
-    veil.addColorStop(0, /^#[0-9a-f]{6}$/i.test(background) ? background + alphaHex : 'transparent');
-    veil.addColorStop(stop(0.44), background);
-    veil.addColorStop(1, background);
-    ctx.fillStyle = veil;
-    ctx.globalAlpha = 0.93;
-    ctx.fillRect(-1, -1, 2, 2);
+    style.mask.reveal(front, band);
     // A faint moving edge keeps the expansion visible on empty panes.
     const rim = ctx.createRadialGradient(0, 0, inner, 0, 0, outer);
     rim.addColorStop(0, 'transparent');
@@ -795,20 +841,30 @@ function attachPaneMotion(term, settings = {}) {
     const media = win.matchMedia('(prefers-reduced-motion: reduce)');
     const events = new win.AbortController();
     let previous, overlay, frame, sliding, zooming, pulse, opening, promptTimer, prefix = false;
-    let restoreDock;
+    let maskedLayers, entryLayers, pendingHost, pendingTimer, imageRender;
+    let entering = false;
     function focusPulse() {
         if (!pulse) return;
         const elapsed = win.performance.now() - pulse.start;
         return { ...pulse, brightness: pulseBrightness(elapsed) };
     }
     function stop() {
+        entering = false;
+        if (pendingTimer !== undefined) win.clearTimeout(pendingTimer);
+        pendingTimer = undefined;
+        if (pendingHost) pendingHost.host.style.opacity = pendingHost.opacity;
+        pendingHost = undefined;
+        entryLayers?.restore();
+        entryLayers = undefined;
         win.cancelAnimationFrame(frame);
         if (promptTimer !== undefined) win.clearTimeout(promptTimer);
         promptTimer = undefined;
         opening?.dispose();
         opening = undefined;
-        restoreDock?.();
-        restoreDock = undefined;
+        imageRender?.dispose();
+        imageRender = undefined;
+        maskedLayers?.restore();
+        maskedLayers = undefined;
         overlay?.remove();
         overlay = undefined;
         sliding = zooming = undefined;
@@ -844,7 +900,6 @@ function attachPaneMotion(term, settings = {}) {
     // Arm only on a fresh alternate buffer, then require Kael OSC borders.
     // Resizing, switching windows or a transient gap in frame metadata must
     // never replay an entrance in an already attached session.
-    let entering = false;
     const buffer = term.buffer.onBufferChange(() => {
         reset();
         entering = settings.attachReveal !== false && term.buffer.active.type === 'alternate' &&
@@ -854,7 +909,19 @@ function attachPaneMotion(term, settings = {}) {
     function update(live, frames, title = {}, footer = 0, colors, deviceCell) {
         if (!live?.parentElement || doc.hidden || media.matches) return reset();
         const next = readLayout(term, frames);
-        if (!next) return reset();
+        if (!next) {
+            if (entryLayers) return;
+            if (!entering) return reset();
+            // The first OSC border can arrive before the remaining panes.
+            // Only hold confirmed Kael frames, and never leave a blank screen.
+            const host = live.parentElement;
+            if (frames?.size && !pendingHost && host.style) {
+                pendingHost = { host, opacity: host.style.opacity };
+                host.style.opacity = '0';
+                pendingTimer = win.setTimeout(stop, 250);
+            }
+            return;
+        }
         next.footer = footer;
         const before = previous;
         const kind = entering && term.buffer.active.type === 'alternate' ? 'attach' : transition(before, next);
@@ -877,7 +944,7 @@ function attachPaneMotion(term, settings = {}) {
         const background = colors?.background?.css ?? term.options?.theme?.background ?? '#101315';
         const rgba = colors?.background?.rgba;
         const rgbBg = rgba === undefined ? parseInt(background.slice(1, 7), 16) : rgba >>> 8;
-        const glass = zoom && (title.alpha || term.options?.allowTransparency || (rgba !== undefined && (rgba & 255) !== 255) ||
+        const glass = (zoom || kind === 'window') && (title.alpha || term.options?.allowTransparency || (rgba !== undefined && (rgba & 255) !== 255) ||
             /^transparent$|^rgba\(|^#[\da-f]{6}(?!ff)[\da-f]{2}$/i.test(background));
         const light = ((rgbBg >> 16) * 0.21 + ((rgbBg >> 8) & 255) * 0.72 + (rgbBg & 255) * 0.07) > 150;
         // xterm's ResizeObserver may round the canvas independently from its
@@ -911,28 +978,39 @@ function attachPaneMotion(term, settings = {}) {
         if (!ctx) return stop();
         // xterm paints compact top titles on a separate layer above the grid.
         // Capture both at their native resolution, excluding the raised status bar.
-        function capture() {
-            const image = doc.createElement('canvas');
-            image.width = overlay.width;
-            image.height = overlay.height;
+        // Gitoui draws the branch tree on xterm's separate SIXEL canvas.
+        // Composite it before dockZoom/floatDock cut the pane body, so it
+        // follows the same geometry as the commit rows in both directions.
+        const movingGrid = zoom || kind === 'window';
+        const imageLayer = () => movingGrid ? host.querySelector?.('canvas.xterm-image-layer') : null;
+        function capture(image = doc.createElement('canvas'), graphics = imageLayer()) {
+            if (image.width !== overlay.width) image.width = overlay.width;
+            if (image.height !== overlay.height) image.height = overlay.height;
             const snapshot = image.getContext('2d');
             if (!snapshot) return null;
+            snapshot.clearRect(0, 0, image.width, image.height);
             if (!glass) {
                 snapshot.fillStyle = background;
                 snapshot.fillRect(0, 0, image.width, image.height);
             }
             snapshot.drawImage(live, 0, head);
+            if (graphics?.width && graphics.height) {
+                // SIXEL uses CSS pixels while the text grid uses device pixels.
+                snapshot.drawImage(graphics, 0, head, live.width, live.height);
+            }
             if (title.canvas) snapshot.drawImage(title.canvas, 0, 0);
             return image;
         }
         if (kind === 'attach') {
             overlay.className = 'kael-attach-reveal';
+            overlay.style.zIndex = '9';
+            style.mask = entryLayers = entryMask(host, live, overlay, head, win);
             style.entry = entryRows(term);
         }
-        const snapshot = plan ? !plan.near : zoom || kind === 'window';
+        const snapshot = plan ? !plan.near : movingGrid;
         let old = interrupted && !reverse ? interrupted : (snapshot ? capture() : null);
         if (snapshot && !old) return stop();
-        if (floating && before.footer > footer) {
+        if ((floating || (glass && kind === 'window')) && before.footer > footer) {
             // The last tiled pane may have raised the status row by a few
             // pixels. Exclude those pixels when the new layout has no footer lift.
             const oldCtx = old.getContext('2d');
@@ -959,9 +1037,19 @@ function attachPaneMotion(term, settings = {}) {
             zooming = { kind, anchor, floating, progress: phase };
             overlay.className = floating ? 'kael-dock-float' : 'kael-dock-zoom';
         }
-        let current;
+        let current, capturedImage, imageDirty = false;
         host.appendChild(overlay);
-        if (glass) restoreDock = maskDockLayers(term, live, title.canvas, overlay.height - head);
+        if (movingGrid) {
+            maskedLayers = maskSnapshotLayers(term, live, title.canvas, overlay.height - head, glass);
+            maskedLayers.hideImage(imageLayer());
+            // The first text frame may precede the resized graph. Coalesce
+            // later image updates into the next tick, keeping the source fixed.
+            imageRender = term.onRender?.(() => {
+                const layer = imageLayer();
+                if (layer || capturedImage) imageDirty = true;
+                maskedLayers.hideImage(layer);
+            });
+        }
         const start = win.performance.now();
         if (kind === 'attach') paint(ctx, kind, 0, old, current, before, next, style);
         if (kind === 'focus' || plan) {
@@ -984,9 +1072,15 @@ function attachPaneMotion(term, settings = {}) {
                 if ((kind === 'focus' || plan) && pulse) term.refresh(next.active.y, next.active.y + next.active.h - 1);
                 return stop();
             }
-            if (!current && (zoom || kind === 'window')) {
-                current = capture();
-                if (!current) return stop();
+            if (movingGrid) {
+                const layer = imageLayer();
+                maskedLayers.hideImage(layer);
+                if (!current || imageDirty || layer !== capturedImage) {
+                    current = capture(current, layer);
+                    if (!current) return stop();
+                    capturedImage = layer;
+                    imageDirty = false;
+                }
             }
             paint(ctx, kind, t, old, current, before, next, style);
             if (opening?.waiting) {
@@ -1002,7 +1096,8 @@ function attachPaneMotion(term, settings = {}) {
         frame = win.requestAnimationFrame(tick);
     }
 
-    return { update, reset, focusPulse, dispose() {
+    const waitingForEntry = frames => entering && Boolean(frames?.size || pendingHost);
+    return { update, reset, focusPulse, waitingForEntry, dispose() {
         reset();
         events.abort();
         resize.dispose();
