@@ -76,7 +76,7 @@ test('compact borders distinguish focus, layout changes, zoom and window switche
 test('focus adds only a transient border canvas and never dims pane contents', () => {
     const term = terminal(left);
     const media = new EventTarget();
-    const cuts = [], images = [], centers = [];
+    const cuts = [], images = [], centers = [], stops = [];
     let tick;
     const host = {
         clientWidth: 900, clientHeight: 510, children: [],
@@ -95,7 +95,7 @@ test('focus adds only a transient border canvas and never dims pane contents', (
                 getContext() { return {
                     canvas: this, clearRect(...args) { cuts.push(args); }, save() {}, restore() {},
                     createLinearGradient() { return { addColorStop() {} }; },
-                    createRadialGradient() { return { addColorStop() {} }; },
+                    createRadialGradient() { return { addColorStop(_, color) { stops.push(color); } }; },
                     translate(x, y) { centers.push([x, y]); }, scale() {}, rect() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, bezierCurveTo() {}, closePath() {}, stroke() {}, strokeRect() { cuts.push(this.globalAlpha); }, beginPath() {}, roundRect() {}, clip() {},
                     fillText() {}, fillRect() {}, fill() {}, drawImage(...args) { images.push(args); },
                 }; },
@@ -162,6 +162,7 @@ test('focus adds only a transient border canvas and never dims pane contents', (
     assert.equal(host.children[0].width, live.width);
     assert.equal(host.children[0].height, live.height, 'include status bar on entry');
     tick(350);
+    assert.ok(stops.includes('#b1e969'));
     assert.deepEqual(centers, [[450, 255], [450, 255]], 'one viewport center, independent of panes');
     tick(699);
     assert.equal(host.children.length, 1);
@@ -326,4 +327,68 @@ test('floating motion starts at the tile and ends exactly at the positioned floa
         const f = floatingGeometry(tile, target, i / 100);
         assert(f.a < f.b && f.start < f.end && f.neckStart < f.neckEnd);
     }
+});
+
+test('glass zoom and float mask only the live grid, restore on interrupt, and never prefill snapshots', () => {
+    const term = terminal(right);
+    const media = new EventTarget();
+    const cursor = { style: { visibility: 'visible' } };
+    const title = { canvas: { style: { visibility: '' } }, headroom: 4, alpha: true };
+    const fills = [], composites = [];
+    let tick, resized;
+    const host = { clientWidth: 900, clientHeight: 510, children: [],
+        appendChild(el) { el.parentElement = this; this.children.push(el); } };
+    const doc = Object.assign(new EventTarget(), {
+        defaultView: { AbortController, performance: { now: () => 0 }, matchMedia: () => media,
+            requestAnimationFrame(fn) { tick = fn; return 1; }, cancelAnimationFrame() { tick = null; } },
+        createElement() {
+            return { style: {}, setAttribute() {},
+                remove() { host.children = host.children.filter(el => el !== this); },
+                getContext() {
+                    return { canvas: this, clearRect() {}, save() {}, restore() {}, clip() {}, drawImage() {},
+                        beginPath() {}, closePath() {}, rect() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {},
+                        bezierCurveTo() {}, fill() {}, stroke() {}, fillRect() { fills.push(this.canvas); },
+                        set globalCompositeOperation(value) { composites.push(value); } };
+                } };
+        },
+    });
+    term.element = Object.assign(new EventTarget(), { ownerDocument: doc, querySelectorAll: () => [cursor] });
+    term.onResize = fn => { resized = fn; return { dispose() {} }; };
+    term.buffer.onBufferChange = () => ({ dispose() {} });
+    const motion = attachPaneMotion(term);
+    const live = { parentElement: host, isConnected: true, width: 900, height: 510, style: { maskImage: 'none' } };
+    const update = (rect, frames, zoom) => {
+        term.buffer.active = terminal(rect, 0, zoom).buffer.active;
+        motion.update(live, frames, title, 5, { background: { css: '#17171780', rgba: 0x17171780 } });
+    };
+    const tiled = framesFor([left, right]);
+    function restored() {
+        assert.equal(host.children.length, 0);
+        assert.equal(live.style.maskImage, 'none');
+        assert.equal(title.canvas.style.visibility, '');
+        assert.equal(cursor.style.visibility, 'visible');
+    }
+    update(right, tiled);
+    update(whole, framesFor([whole]), true);
+    assert.match(live.style.maskImage, /transparent 95\./);
+    assert.equal(title.canvas.style.visibility, 'hidden');
+    assert.equal(cursor.style.visibility, 'hidden');
+    tick(180);
+    assert(fills.every(canvas => canvas === host.children[0]));
+    term.element.dispatchEvent(new Event('pointerdown'));
+    restored();
+    update(right, tiled);
+    tick(400);
+    restored();
+    const target = [10, 3, 80, 23];
+    const floating = framesFor([target]);
+    for (const row of floating.values()) for (const frame of row.values()) frame.floating = true;
+    update(target, floating);
+    tick(190);
+    assert.deepEqual(composites, ['destination-out', 'lighter']);
+    update(right, tiled);
+    tick(80);
+    resized();
+    restored();
+    motion.dispose();
 });

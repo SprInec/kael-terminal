@@ -346,7 +346,7 @@ function attachCapsuleAlignment(frontend, settings) {
                     shiftedFooter = undefined;
                 }
             }
-            const title = { shift: topShift, headroom: topHeadroom, canvas: topTitleCanvas };
+            const title = { shift: topShift, headroom: topHeadroom, canvas: topTitleCanvas, alpha: layer?._alpha };
             if (first === 0 && last >= row - 1) {
                 liquid?.update(frames);
                 motion?.update(layer?._ctx?.canvas, frames, title, footerShift, layer?._themeService?.colors, dimensions.device.cell);

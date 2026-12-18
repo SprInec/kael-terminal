@@ -266,9 +266,59 @@ function floatingGeometry(tile, floating, progress) {
     return { reversed: up, a, b, start, end, neckStart, neckEnd, arc };
 }
 
+// While a snapshot moves, the page's glass backing must remain visible once.
+// A mask hides only the live grid. xterm continues drawing into it, so capture()
+// can still read the destination and the status bar remains independently live.
+function maskDockLayers(term, live, title, bottom) {
+    const restore = [];
+    function set(element, property, value) {
+        if (!element?.style) return;
+        const previous = element.style[property];
+        element.style[property] = value;
+        restore.push(() => { element.style[property] = previous; });
+    }
+    const edge = 100 * clamp(bottom / live.height);
+    set(live, 'maskImage', `linear-gradient(to bottom, transparent ${edge}%, black ${edge}%)`);
+    set(title, 'visibility', 'hidden');
+    const cursors = term.element.querySelectorAll?.('.kael-liquid-cursor, .xterm-cursor-layer') ?? [];
+    for (const cursor of cursors) set(cursor, 'visibility', 'hidden');
+    return () => { for (const undo of restore) undo(); };
+}
+
+function clearDockArea(ctx, style, x, y, w, h) {
+    if (style.glass) ctx.clearRect(x, y, w, h);
+    else {
+        ctx.fillStyle = style.background;
+        ctx.fillRect(x, y, w, h);
+    }
+}
+
+function liftDock(ctx, style, arc, floating) {
+    const { light, cw, glass } = style;
+    ctx.save();
+    ctx.shadowBlur = cw * (glass ? 1.6 : floating ? 2.6 : 2.4) * arc;
+    ctx.shadowOffsetY = cw * arc * (glass ? 0.23 : floating ? 0.45 : 0);
+    const shade = glass ? (light ? 0.14 : 0.23) : floating ? (light ? 0.24 : 0.68) : (light ? 0.19 : 0.54);
+    ctx.shadowColor = `rgba(0,0,0,${arc * shade})`;
+    // Cast the shadow from a solid silhouette, then knock its interior out.
+    ctx.fillStyle = glass ? '#000' : style.background;
+    ctx.fill();
+    ctx.restore();
+    if (glass) {
+        ctx.save();
+        ctx.clip();
+        ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+        ctx.restore();
+    }
+}
+
 function floatDock(ctx, tiled, floating, pane, target, progress, style) {
     const { width, height } = ctx.canvas;
-    const { cw, ch, head, background, light, accent, stroke, gap } = style;
+    const { cw, ch, head, accent, stroke, gap } = style;
+    if (progress <= 0 || progress >= 1) {
+        ctx.drawImage(progress <= 0 ? tiled : floating, 0, 0);
+        return;
+    }
     const tile = pixels(pane, style);
     const dest = { x: target.x * cw, y: head + target.y * ch, w: target.w * cw, h: target.h * ch };
     tile.w = Math.min(tile.w, width - tile.x);
@@ -280,25 +330,27 @@ function floatDock(ctx, tiled, floating, pane, target, progress, style) {
     // The floating snapshot already contains the final pane. Exclude that
     // footprint before revealing the expanded background to avoid a twin.
     ctx.drawImage(tiled, 0, 0);
-    ctx.fillStyle = background;
     const top = pane.y ? tile.y + gap + stroke : 0;
     const bottom = Math.min(height, Math.ceil(tile.y + tile.h - ch + gap + stroke));
-    ctx.fillRect(tile.x, top, tile.w, bottom - top);
+    clearDockArea(ctx, style, tile.x, top, tile.w, bottom - top);
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, 0, width, height);
     ctx.rect(dest.x, dest.y, dest.w, dest.h);
     ctx.clip('evenodd');
     ctx.globalAlpha = blend;
+    if (style.glass) {
+        // Linear interpolation in premultiplied RGBA. Source-over would
+        // darken the shared translucent background midway through the move.
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, width, height);
+        ctx.globalCompositeOperation = 'lighter';
+    }
     ctx.drawImage(floating, 0, 0);
     ctx.restore();
     dockPath(ctx, geo, cw);
-    ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,' + arc * (light ? 0.24 : 0.68) + ')';
-    ctx.shadowBlur = cw * 2.6 * arc;
-    ctx.shadowOffsetY = cw * arc * 0.45;
-    ctx.fill();
-    ctx.restore();
+    liftDock(ctx, style, arc, true);
     ctx.save();
     ctx.clip();
     const x = Math.round(Math.max(start, neckStart)) + cw;
@@ -342,7 +394,7 @@ function floatDock(ctx, tiled, floating, pane, target, progress, style) {
 
 function dockZoom(ctx, tiled, full, pane, progress, style) {
     const { width, height } = ctx.canvas;
-    const { cw, ch, head, light, accent, stroke, gap, background } = style;
+    const { cw, ch, head, light, accent, stroke, gap } = style;
     if (progress <= 0 || progress >= 1) {
         ctx.drawImage(progress <= 0 ? tiled : full, 0, 0);
         return;
@@ -360,14 +412,9 @@ function dockZoom(ctx, tiled, full, pane, progress, style) {
     ctx.drawImage(tiled, 0, 0);
     const top = pane.y ? head + pane.y * ch + gap + stroke : 0;
     const bottom = Math.min(height, Math.ceil(edge.y + edge.h + stroke));
-    ctx.fillStyle = background;
-    ctx.fillRect(anchor.x, top, anchor.w, bottom - top);
+    clearDockArea(ctx, style, anchor.x, top, anchor.w, bottom - top);
     dockPath(ctx, geometry, cw);
-    ctx.save();
-    ctx.shadowBlur = cw * 2.4 * arc;
-    ctx.shadowColor = 'rgba(0,0,0,' + arc * (light ? 0.19 : 0.54) + ')';
-    ctx.fill();
-    ctx.restore();
+    liftDock(ctx, style, arc, false);
     ctx.save();
     ctx.clip();
     // Keep the origin of the text inside the narrowest cross section. Crop
@@ -611,8 +658,8 @@ function revealEntry(ctx, rows, style, t) {
     const { cw, ch, head, background, light } = style;
     const { width, height } = ctx.canvas;
     const symbols = '01<>/+=:·⠂⠒⠢';
-    const beam = light ? '#008c99' : '#69f8ec';
-    const tip = light ? '#174d76' : '#ecfffc';
+    const beam = light ? '#54851c' : '#b1e969';
+    const tip = light ? '#304e12' : '#edffd5';
     const step = Math.floor(t * 21);
     // Normalize each axis to the viewport: all four edges are reached
     // together on wide terminals, and the last pixels are the four corners.
@@ -748,6 +795,7 @@ function attachPaneMotion(term, settings = {}) {
     const media = win.matchMedia('(prefers-reduced-motion: reduce)');
     const events = new win.AbortController();
     let previous, overlay, frame, sliding, zooming, pulse, opening, promptTimer, prefix = false;
+    let restoreDock;
     function focusPulse() {
         if (!pulse) return;
         const elapsed = win.performance.now() - pulse.start;
@@ -759,6 +807,8 @@ function attachPaneMotion(term, settings = {}) {
         promptTimer = undefined;
         opening?.dispose();
         opening = undefined;
+        restoreDock?.();
+        restoreDock = undefined;
         overlay?.remove();
         overlay = undefined;
         sliding = zooming = undefined;
@@ -825,7 +875,10 @@ function attachPaneMotion(term, settings = {}) {
         stop();
         if (!host.clientWidth || !host.clientHeight || (kind === 'split' && !plan)) return;
         const background = colors?.background?.css ?? term.options?.theme?.background ?? '#101315';
-        const rgbBg = parseInt(background.slice(1, 7), 16);
+        const rgba = colors?.background?.rgba;
+        const rgbBg = rgba === undefined ? parseInt(background.slice(1, 7), 16) : rgba >>> 8;
+        const glass = zoom && (title.alpha || term.options?.allowTransparency || (rgba !== undefined && (rgba & 255) !== 255) ||
+            /^transparent$|^rgba\(|^#[\da-f]{6}(?!ff)[\da-f]{2}$/i.test(background));
         const light = ((rgbBg >> 16) * 0.21 + ((rgbBg >> 8) & 255) * 0.72 + (rgbBg & 255) * 0.07) > 150;
         // xterm's ResizeObserver may round the canvas independently from its
         // device cell grid. Use the same integer offsets as the text renderer.
@@ -847,8 +900,9 @@ function attachPaneMotion(term, settings = {}) {
         const rgb = edge?.colors?.slice(0, 8);
         const accent = rgb?.startsWith('02') ? '#' + rgb.slice(2) : '#b1e969';
         const style = { cw, ch, accent, stroke, gap, head, shift: title.shift ?? 0, titleGaps,
-            background, footer, light, tip: light ? '#284d34' : '#f7fff1' };
+            background, glass, footer, light, tip: light ? '#284d34' : '#f7fff1' };
         overlay = doc.createElement('canvas');
+        const sourceHeight = live.height;
         overlay.width = live.width;
         overlay.height = head + (kind === 'attach' ? live.height : Math.min(live.height, ch * next.bottom - footer));
         overlay.style.cssText = `position:absolute;left:0;top:${-100 * head / live.height}%;width:100%;height:${100 * overlay.height / live.height}%;pointer-events:none;z-index:7`;
@@ -863,8 +917,10 @@ function attachPaneMotion(term, settings = {}) {
             image.height = overlay.height;
             const snapshot = image.getContext('2d');
             if (!snapshot) return null;
-            snapshot.fillStyle = background;
-            snapshot.fillRect(0, 0, image.width, image.height);
+            if (!glass) {
+                snapshot.fillStyle = background;
+                snapshot.fillRect(0, 0, image.width, image.height);
+            }
             snapshot.drawImage(live, 0, head);
             if (title.canvas) snapshot.drawImage(title.canvas, 0, 0);
             return image;
@@ -881,8 +937,7 @@ function attachPaneMotion(term, settings = {}) {
             // pixels. Exclude those pixels when the new layout has no footer lift.
             const oldCtx = old.getContext('2d');
             const delta = before.footer - footer;
-            oldCtx.fillStyle = background;
-            oldCtx.fillRect(0, old.height - delta, old.width, delta);
+            clearDockArea(oldCtx, style, 0, old.height - delta, old.width, delta);
         }
         if (kind === 'close') {
             style.sand = captureInk(closingPane(before, next), live, style);
@@ -906,6 +961,7 @@ function attachPaneMotion(term, settings = {}) {
         }
         let current;
         host.appendChild(overlay);
+        if (glass) restoreDock = maskDockLayers(term, live, title.canvas, overlay.height - head);
         const start = win.performance.now();
         if (kind === 'attach') paint(ctx, kind, 0, old, current, before, next, style);
         if (kind === 'focus' || plan) {
@@ -921,7 +977,8 @@ function attachPaneMotion(term, settings = {}) {
             const t = phase + Math.max(0, (now - start) / duration[kind]);
             if (sliding) sliding.progress = t;
             if (zooming) zooming.progress = t;
-            if (!live.isConnected || !host.clientWidth) return stop();
+            if (!live.isConnected || !host.clientWidth || live.width !== overlay.width ||
+                live.height !== sourceHeight) return stop();
             if (plan && t * openingMs >= 180) old = null;
             if (plan ? !opening.advance(t * openingMs) : t >= 1) {
                 if ((kind === 'focus' || plan) && pulse) term.refresh(next.active.y, next.active.y + next.active.h - 1);
