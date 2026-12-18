@@ -305,7 +305,7 @@ nvim .
 | `Space g g` / `Space g G` | 通过 Gitoui 查看 Git 根目录／当前工作目录，需安装 `gitoui` |
 | `Space` 后稍等 | 查看 Which-key 提示 |
 
-Kael 使用 Catppuccin Mocha 的定制配色，定制 Lualine、Snacks、Blink、Which-key 和 Bufferline 的图标与间距。Lualine 的插入模式使用 `#6cde6c`，命令行模式使用 `#5cd9aa`。在 tmux 中切换编辑模式时，Neovim 会同步 Lualine 模式区的背景色，挂起或退出时清除该颜色。对已有的自定义 LazyVim，部署会提供状态栏扩展、tmux 配色同步、图标清单和 Gitoui 快捷键。较旧的 Neovim 加载本项目入口时使用 `~/.vimrc`。原有受管的 `init.vim` 通过 `kael-init.vim` 转入 Lua 配置。[Neovim 配置与锁文件](config/nvim/) · [Vim 入口](config/vim/) · [LazyVim 按键](https://www.lazyvim.org/keymaps)
+Kael 使用 Catppuccin Mocha 的定制配色，定制 Lualine、Snacks、Blink、Which-key 和 Bufferline 的图标与间距。Lualine 的插入模式使用 `#6cde6c`，命令行模式使用 `#5cd9aa`。`:` 输入框的边框、标题、图标和补全列表的匹配字符也使用该蓝绿色。在 tmux 中切换编辑模式时，Neovim 会同步 Lualine 模式区的背景色，挂起或退出时清除该颜色。对已有的自定义 LazyVim，部署会提供状态栏扩展、tmux 配色同步、图标清单和 Gitoui 快捷键。较旧的 Neovim 加载本项目入口时使用 `~/.vimrc`。原有受管的 `init.vim` 通过 `kael-init.vim` 转入 Lua 配置。[Neovim 配置与锁文件](config/nvim/) · [Vim 入口](config/vim/) · [LazyVim 按键](https://www.lazyvim.org/keymaps)
 
 | 配置文件 | 用途 |
 | --- | --- |

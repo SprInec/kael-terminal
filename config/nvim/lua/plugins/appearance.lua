@@ -1,6 +1,41 @@
+local command = "#5cd9aa"
+
+-- Blink shares its menu highlights with insert completion. Scope these overrides
+-- to the colon menu window, which Blink closes when leaving the command line.
+local function command_menu()
+  if vim.fn.getcmdtype() ~= ":" then
+    return
+  end
+  local ns = vim.api.nvim_create_namespace("KaelCommandMenu")
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if vim.bo[vim.api.nvim_win_get_buf(win)].filetype == "blink-cmp-menu" then
+      local function highlight(name, spec)
+        vim.api.nvim_set_hl(ns, name, spec)
+      end
+      highlight("Normal", { link = "BlinkCmpMenu" })
+      highlight("FloatBorder", { fg = command })
+      highlight("BlinkCmpLabelMatch", { fg = command, bold = true })
+      highlight("CursorLine", { bg = "#20483c", bold = true })
+      -- Blink paints the selected background over the individual label spans.
+      highlight("BlinkCmpCursorLineMenuHack", { bg = "#20483c" })
+      for _, name in ipairs(vim.fn.getcompletion("BlinkCmpKind", "highlight")) do
+        highlight(name, { fg = command })
+      end
+      vim.api.nvim_win_set_hl_ns(win, ns)
+    end
+  end
+end
+
 return {
   {
     "catppuccin/nvim",
+    init = function()
+      vim.api.nvim_create_autocmd("User", {
+        group = vim.api.nvim_create_augroup("KaelCommandMenu", { clear = true }),
+        pattern = "BlinkCmpMenuOpen",
+        callback = command_menu,
+      })
+    end,
     opts = {
       flavour = "mocha",
       -- Match the status line and active pane colors in ~/.config/tmux/status.conf.
@@ -35,19 +70,25 @@ return {
         },
       },
       custom_highlights = function(colors)
-        return {
+        local highlights = {
           Normal = { bg = colors.base },
           NormalNC = { bg = colors.base },
           WinSeparator = { fg = colors.surface2 },
           StatusLine = { fg = colors.text, bg = colors.base },
           StatusLineNC = { fg = colors.overlay1, bg = colors.base },
         }
+        -- Noice assigns separate highlight groups to :help, :lua and :!.
+        for _, kind in ipairs({ "Cmdline", "Help", "Lua", "Filter" }) do
+          for _, part in ipairs({ "Icon", "PopupBorder", "PopupTitle" }) do
+            highlights["NoiceCmdline" .. part .. kind] = { fg = command }
+          end
+        end
+        return highlights
       end,
       integrations = {
         lualine = {
           mocha = function(colors)
             local insert = "#6cde6c"
-            local command = "#5cd9aa"
             return {
               normal = {
                 a = { fg = "#17210f" },
