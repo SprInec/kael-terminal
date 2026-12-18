@@ -58,6 +58,7 @@ return {
     config = function()
       require("md-render.text_size").setup({ enabled = false })
       require("kael.markdown-sixel").setup()
+      require("kael.markdown-kitty-tmux").setup()
       require("kael.markdown-math").setup()
       enlarge_preview_icons()
     end,

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Small Linux tmux status helper; standard library only, no background daemon."""
 import colorsys
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -57,29 +58,61 @@ def sample_cpu():
     return sum(values), values[3] + values[4]
 
 
-def cpu_usage():
+def telemetry():
+    """One shared CPU/GPU sample per second, including across tmux clients."""
     cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'kael-terminal' / 'tmux'
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-    state = cache / 'cpu.json'
-    try:
-        previous = json.loads(state.read_text())
-    except (ValueError, OSError):
-        previous = None
-    now = time.monotonic()
-    if previous and 0 <= now - previous['time'] < 2:
-        return previous['percent']
-    total, idle = sample_cpu()
-    if not previous or not 0 < now - previous['time'] < 120:
-        previous = {'total': total, 'idle': idle}
-        time.sleep(0.08)
+    with (cache / 'telemetry.json').open('a+') as state:
+        fcntl.flock(state, fcntl.LOCK_EX)
+        state.seek(0)
+        try:
+            previous = json.load(state)
+            if not isinstance(previous, dict):
+                previous = {}
+        except ValueError:
+            previous = {}
+        now = time.monotonic()
+        age = now - previous.get('time', -10)
+        if 0 <= age < 0.85 and 'cpu' in previous and 'gpu' in previous:
+            return previous['cpu'], previous['gpu']
         total, idle = sample_cpu()
-    elapsed = total - previous['total']
-    percent = max(0, min(100, round(100 * (1 - (idle - previous['idle']) / elapsed)))) if elapsed > 0 else 0
-    # Atomic replacement tolerates concurrent clients without optional fcntl.
-    temporary = cache / ('cpu-' + str(os.getpid()) + '.tmp')
-    temporary.write_text(json.dumps({'time': now, 'total': total, 'idle': idle, 'percent': percent}))
-    os.replace(temporary, state)
-    return percent
+        if not 0 < age < 4 or 'total' not in previous or 'idle' not in previous:
+            previous = {'total': total, 'idle': idle}
+            time.sleep(0.08)
+            total, idle = sample_cpu()
+        elapsed = total - previous['total']
+        load = 100 * (1 - (idle - previous['idle']) / elapsed) if elapsed > 0 else 0
+        cpu = previous.get('cpu', [])[-19:] + [max(0, min(100, round(load)))]
+        usage = gpu_usage()
+        gpu = [] if usage is None else previous.get('gpu', [])[-19:] + [usage]
+        state.seek(0)
+        state.truncate()
+        json.dump(dict(time=now, total=total, idle=idle, cpu=cpu, gpu=gpu), state)
+        return cpu, gpu
+
+
+def sparkline(history, gpu=False):
+    # Keep the value right-aligned without padding it. Each freed character
+    # cell carries two additional readings, always cropped at the oldest end.
+    columns = 12 - len(f'{history[-1]}%')
+    values = ([None] * (2 * columns) + history)[-2 * columns:]
+    left = (0, 0x40, 0x44, 0x46, 0x47)
+    right = (0, 0x80, 0xa0, 0xb0, 0xb8)
+    text, styled = '', ''
+    for a, b in zip(values[::2], values[1::2]):
+        if b is None:
+            text += '·'
+            styled += '#[fg=#48533e]·'
+            continue
+        # The bottom dot is a faint baseline at zero. Colour channels
+        # preserve the two exact values for Tabby, including missing history.
+        aa = -1 if a is None else a
+        bits = left[0 if a is None else 1 + a * 4 // 101] | right[1 + b * 4 // 101]
+        bar = chr(0x2800 + bits)
+        tint = f'#62{155 + b:02x}{125 + aa:02x}' if gpu else f'#{130 + aa:02x}{155 + b:02x}78'
+        text += bar
+        styled += f'#[fg={tint}]{bar}'
+    return text + ' ', styled + ' '
 
 
 def gpu_usage():
@@ -345,9 +378,10 @@ def render(path_string, columns, disk, session='', accent=''):
     directory = safe(directory)
     branch, suffix = git_status(path)
     try:
-        cpu = str(cpu_usage()) + '%'
-    except (OSError, ValueError, KeyError):
-        cpu = '?'
+        cpu_history, gpu_history = telemetry()
+    except (OSError, ValueError, KeyError, TypeError):
+        cpu_history, gpu_history = [], []
+    cpu = f'{cpu_history[-1]}%' if cpu_history else '?'
     try:
         memory = str(memory_usage()) + '%'
     except (OSError, ValueError, KeyError):
@@ -366,14 +400,15 @@ def render(path_string, columns, disk, session='', accent=''):
     def segment(text, colour=foreground):
         return (text, f'#[fg={colour},nobold,noreverse]{text}#[default]')
 
-    def resource(icon, label, value):
+    def resource(icon, label, value, history=None):
         colour = muted
         if value.endswith('%'):
             percent = int(value[:-1])
             colour = red if percent >= 90 else amber if percent >= 75 else foreground
         title = icon + ' ' + (label + ' ' if columns >= 160 else '')
-        return (title + value,
-                f'#[fg={muted},nobold]{title}#[fg={colour}]{value}#[default]')
+        chart, styled = sparkline(history, label == 'GPU') if history else ('', '')
+        return (title + chart + value,
+                f'#[fg={muted},nobold]{title}{styled}#[fg={colour}]{value}#[default]')
 
     hostname = trim(safe(os.uname().nodename.split('.')[0]), 22)
     clock = time.strftime(' %m-%d   %H:%M' if columns >= 140 else ' %H:%M')
@@ -382,15 +417,30 @@ def render(path_string, columns, disk, session='', accent=''):
                 ('memory', resource('', 'MEM', memory)),
                 ('disk', resource('', 'DSK', disk_pct)),
                 ('host', segment(' ' + hostname, muted))]
-    gpu = gpu_usage()
-    if gpu is not None:
-        optional.insert(1, ('gpu', resource('󰢮', 'GPU', f'{gpu}%')))
+    if gpu_history:
+        optional.insert(1, ('gpu', resource('󰢮', 'GPU', f'{gpu_history[-1]}%')))
     if columns >= 190:
         optional.insert(-1, ('load', segment(' ' + '%.2f' % os.getloadavg()[0], muted)))
     # Retain directory/Git first; progressively remove lower-priority telemetry.
     def ending_width():
         return sum(width(part[0]) + 3 for _, part in optional) + width(clock_part[0]) + 3
 
+    # Prefer graphs over load/host/disk when space permits. Keep memory,
+    # window labels and path/Git ahead of the decorative charts.
+    plain = optional
+    if columns >= 120:
+        charts = {'cpu': ('', cpu_history), 'gpu': ('󰢮', gpu_history)}
+        optional = list(plain)
+        for i, (name, _) in enumerate(optional):
+            if name in charts and charts[name][1]:
+                icon, history = charts[name]
+                optional[i] = (name, resource(icon, name.upper(), f'{history[-1]}%', history))
+        for name in ('load', 'host', 'disk'):
+            if ending_width() + 32 <= budget:
+                break
+            optional = [(key, part) for key, part in optional if key != name]
+        if ending_width() + 32 > budget:
+            optional = plain
     for name in ('load', 'host', 'disk', 'memory', 'gpu', 'cpu'):
         if ending_width() + 32 <= budget:
             break

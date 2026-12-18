@@ -582,7 +582,7 @@
  # ---------------------------------------------------------------------------
 --- a/regress/screen-redraw-border-junctions.sh
 +++ b/regress/screen-redraw-border-junctions.sh
-@@ -159,6 +159,43 @@
+@@ -159,6 +159,95 @@
              run(inner, "select-layout", "tiled")
          for status in ("off", "top", "bottom"):
              check_junctions(status)
@@ -623,6 +623,58 @@
 +        run(inner, "set", "status-position", "bottom")
 +        run(inner, "set", "pane-border-bottom", "on")
 +        wait(lambda: bottom_edges_match("└┘"))
++
++        # Transfer progress must keep the same gaps around the pane title.
++        run(inner, "new-window", "exec sleep 1000")
++        run(inner, "set", "pane-border-type", "separate")
++        run(inner, "set", "pane-border-lines", "single")
++        run(inner, "set", "pane-border-status", "top")
++        run(inner, "set", "-w", "@pane-border-progress", "on")
++        run(inner, "set", "pane-border-format",
++            "  #{pane_index}  kael-#{pane_pb_state}  ")
++        run(inner, "split-window", "-h", "exec sleep 1000")
++        pane = run(inner, "display-message", "-p", "-t", ":.0", "#{pane_id}")
++
++        def title_row(state):
++            row = run(outer, "capture-pane", "-p").splitlines()[0]
++            return row if f"kael-{state}" in row else ""
++
++        wait(lambda: title_row("hidden"))
++        assert title_row("hidden").startswith("┌──  0  kael-hidden  ─")
++        run(inner, "respawn-pane", "-k", "-t", pane,
++            "printf 'Progress: 65%%\\r'; exec sleep 1000")
++        wait(lambda: title_row("normal"))
++        row = title_row("normal")
++        assert row.startswith("┌──  0  kael-normal  ─"), row
++
++        # Neither axis may reverse corners owned by an unmarked neighbour.
++        reversed_cells = {}
++        for direction in (("-h",), ("-h", "-b"), ("-v",), ("-v", "-b")):
++            run(inner, "new-window", "exec sleep 1000")
++            run(inner, "set", "pane-border-type", "separate")
++            run(inner, "set", "pane-border-compact", "on")
++            run(inner, "set", "pane-border-status", "top")
++            run(inner, "set", "pane-border-format",
++                "  #{?pane_marked,Marked,Pane} #{pane_index}  ")
++            for style, colour in (("pane-border-style", "red"),
++                    ("pane-active-border-style", "green")):
++                run(inner, "set", style,
++                    f"fg={colour},#{{?pane_marked,reverse,noreverse}}")
++            marked = run(inner, "split-window", "-v", "-P", "-F", "#{pane_id}",
++                "exec sleep 1000")
++            run(inner, "select-pane", "-m", "-t", marked)
++            run(inner, "split-window", *direction, "-t", marked, "exec sleep 1000")
++            titles = {(int(x) + 4, int(y) - 1): "M" if pane == marked else "P"
++                for pane, x, y in map(str.split, run(inner, "list-panes", "-F",
++                    "#{pane_id} #{pane_left} #{pane_top}").splitlines())}
++
++            def split_is_visible():
++                grid = capture()
++                return all(grid.get(pos, ("",))[0] == glyph for pos, glyph in titles.items())
++
++            wait(split_is_visible)
++            reversed_cells[direction] = [pos for pos, cell in capture().items() if cell[2]]
++        assert not any(reversed_cells.values()), reversed_cells
      finally:
          for server in (outer, inner):
              run(server, "kill-server", check=False)
@@ -822,7 +874,7 @@
  	enum pane_lines		 pane_lines;
  	u_int			 i, cell_type;
  	int			 isolates = 0, blank = 0;
-@@ -1462,7 +1557,8 @@
+@@ -1462,18 +1557,28 @@
  		}
  	} else {
  		window_pane_get_border_style(wp, c, &gc);
@@ -831,8 +883,14 @@
 +		window_get_border_cell(wp, pane_lines, cell_type, &gc);
  	}
  
++	/* Separate borders use the style owner's mark, including at corners. */
  	if (!blank &&
-@@ -1473,7 +1569,14 @@
+ 	    span->data.type == REDRAW_SPAN_BORDER &&
+ 	    dctx->marked != NULL &&
+-	    redraw_data_has_pane(&span->data, dctx->marked))
++	    (dctx->border_type == PANE_BORDER_TYPE_JOINED ?
++	    redraw_data_has_pane(&span->data, dctx->marked) : wp == dctx->marked))
+ 		gc.attr ^= GRID_ATTR_REVERSE;
  	if (blank) {
  		gc.attr &= ~GRID_ATTR_CHARSET;
  		utf8_set(&gc.data, ' ');
@@ -848,7 +906,7 @@
  		redraw_draw_border_arrow(dctx, span, &gc);
  
  	if (cell_type == CELL_UD && (dctx->flags & REDRAW_ISOLATES))
-@@ -1481,8 +1584,27 @@
+@@ -1481,8 +1586,27 @@
  	tty_cursor(tty, x, y);
  	if (isolates)
  		tty_puts(tty, REDRAW_END_ISOLATE);
@@ -878,7 +936,7 @@
  	if (isolates)
  		tty_puts(tty, REDRAW_START_ISOLATE);
  }
-@@ -1602,6 +1724,98 @@
+@@ -1602,6 +1726,98 @@
  	tty_draw_line(tty, s, px, span->data.m.py, n, x, y, NULL);
  }
  
@@ -977,7 +1035,7 @@
  /* Draw a span. */
  static void
  redraw_draw_span(struct redraw_draw_ctx *dctx, struct redraw_span *span,
-@@ -1643,6 +1857,9 @@
+@@ -1643,6 +1859,9 @@
  		redraw_draw_menu_span(dctx, span, x, y, width);
  		break;
  	}
@@ -987,7 +1045,7 @@
  }
  
  /* Draw pane lines. */
-@@ -1871,6 +2088,9 @@
+@@ -1871,6 +2090,9 @@
  		dctx->marked = marked_pane.wp;
  	dctx->active = w->active;
  	dctx->border_type = options_get_number(w->options, "pane-border-type");
@@ -997,7 +1055,7 @@
  
  	lines = status_line_size(c);
  	if (options_get_number(oo, "status-position") == 0)
-@@ -2018,7 +2238,8 @@
+@@ -2018,7 +2240,8 @@
  	if (flags & REDRAW_PANE_STATUS) {
  		redraw = 0;
  		TAILQ_FOREACH(loop, &scene->w->panes, entry) {
@@ -1007,7 +1065,7 @@
  				loop->flags |= PANE_NEWSTATUS;
  			else
  				loop->flags &= ~PANE_NEWSTATUS;
-@@ -2027,10 +2248,10 @@
+@@ -2027,10 +2250,10 @@
  			if (width == 0)
  				continue;
  
@@ -1020,7 +1078,7 @@
  		}
  		if (!redraw && !REDRAW_IS_ALL(flags)) {
  			flags &= ~REDRAW_PANE_STATUS;
-@@ -2064,7 +2285,10 @@
+@@ -2064,7 +2287,10 @@
  		    scene->sy);
  	}
  #endif
@@ -1769,7 +1827,7 @@
 +	struct grid_cell	 border_gc, border_style, plain;
 +	struct border_glow	 frame;
 +	struct redraw_span	*status_span = span;
-+	int			 glowing, progress, percent, border_y, leading = 1;
++	int			 glowing, progress, percent, border_y;
  	const char		*fmt;
  	struct format_tree	*ft;
  	struct style_line_entry	*sle = &wp->border_status_line;
@@ -1792,7 +1850,7 @@
  	}
  	gc.attr &= ~GRID_ATTR_CHARSET;
  
-@@ -229,6 +772,33 @@
+@@ -229,6 +772,27 @@
  	format_draw(&ctx, &gc, width, expanded, &sle->ranges, 0);
  
  	screen_write_stop(&ctx);
@@ -1802,16 +1860,10 @@
 +			plain = border_style;
 +			cell_type = redraw_get_status_border_cell_type(&status_span, i);
 +			window_get_border_cell(wp, pane_lines, cell_type, &plain);
-+			if (progress) {
-+				/* Keep the title's leading spaces from breaking the bar. */
-+				if (leading && border_gc.data.size == 1 &&
-+				    border_gc.data.data[0] == ' ')
-+					border_gc = plain;
-+				else
-+					leading = 0;
++			if (progress)
 +				window_pane_border_progress_cell(&frame, percent,
 +				    wp->xoff + 2 + i, border_y, &border_gc);
-+			} else if (grid_cells_equal(&border_gc, &plain))
++			else if (grid_cells_equal(&border_gc, &plain))
 +				window_pane_border_glow_cell(&frame, wp->xoff + 2 + i,
 +				    border_y, &border_gc);
 +			else if (!frame.pulse_all && frame.show_base &&
@@ -1908,3 +1960,23 @@
  window_pane_get_pane_status(struct window_pane *wp)
  {
  	struct window_mode_entry	*wme;
+--- a/cmd-break-pane.c
++++ b/cmd-break-pane.c
+@@ -65,6 +65,17 @@
+ 		return (CMD_RETURN_ERROR);
+ 	}
+ 
++	/* Size the outer frame against the usable window, excluding status. */
++	if (!args_has(args, 'x') && !args_has(args, 'y') &&
++	    !args_has(args, 'X') && !args_has(args, 'Y')) {
++		u_int pad = lines == PANE_LINES_NONE ? 0 : 2;
++		u_int width = w->sx * 4 / 5, height = w->sy * 4 / 5;
++
++		fg->sx = width > pad ? width - pad : PANE_MINIMUM;
++		fg->sy = height > pad ? height - pad : PANE_MINIMUM;
++		fg->xoff = (w->sx - fg->sx) / 2;
++		fg->yoff = (w->sy - fg->sy) / 2;
++	}
+ 	if (layout_floating_args_parse(item, args, lines, w, fg, &cause) != 0) {
+ 		cmdq_error(item, "failed to float pane: %s", cause);
+ 		free(cause);

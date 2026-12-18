@@ -50,10 +50,17 @@ FILL = "━"
 HALF = "╸"
 RAIL = "─"
 WEEK_MINUTES = 7 * 24 * 60
-EFFORT_LABELS = {"default": "def", "medium": "med", "minimal": "min"}
-EFFORT_GRADIENTS = {
-    "max": ("#EBBB81", "#F6D9A0"),
-    "ultra": ("#BFACED", "#E5CDF8"),
+EFFORT_STYLES = {
+    "default": ("def", ("#AE9F86", "#D8C6A7")),
+    "none": ("none", ("#93979C", "#BEC4CB")),
+    "minimal": ("min", ("#91A59F", "#C3D3CE")),
+    "low": ("low", ("#79BC98", "#B5E8CB")),
+    "medium": ("med", ("#65C1C3", "#A8E7E0")),
+    "high": ("high", ("#81AFF0", "#C1DFFF")),
+    "xhigh": ("xhigh", ("#F29F91", "#FFD1AD")),
+    "max": ("max", ("#EBBB81", "#F6D9A0")),
+    "ultra": ("ultra", ("#BFACED", "#E5CDF8")),
+    "persistent": ("persistent", ("#C0A6FF", "#80E6DD")),
 }
 WORD_JOINER = "\N{WORD JOINER}"
 GIT_COMMAND = shutil.which("/usr/bin/git") or "git"
@@ -232,22 +239,19 @@ def model_badge(name, effort, service_tier):
         name_spans.append(text(f"{ULTRAFAST_ICON} ", color))
     name_spans.append(text(name, MODEL_GOLD))
 
-    stops = EFFORT_GRADIENTS.get(effort)
-    if stops is None:
-        caption = f"·{EFFORT_LABELS.get(effort, effort[:10])}" if effort else ""
-        return badge(*name_spans, text(caption, MODEL_EFFORT))
+    if not effort:
+        return badge(*name_spans)
+    effort = effort.lower()
+    style = EFFORT_STYLES.get(effort)
+    if style is None:
+        return badge(*name_spans, text(f"·{compact(effort, 10)}", MODEL_EFFORT))
 
-    return {
-        "type": "row",
-        "props": {"gap": 1, "wrap": "nowrap"},
-        "children": [
-            badge(*name_spans),
-            {
-                "type": "text",
-                "children": list(gradient_spans(effort.upper(), stops, weight="bold")),
-            },
-        ],
-    }
+    caption, stops = style
+    return badge(
+        *name_spans,
+        text("·", MODEL_EFFORT),
+        *gradient_spans(caption, stops, weight="bold"),
+    )
 
 
 def render(state):

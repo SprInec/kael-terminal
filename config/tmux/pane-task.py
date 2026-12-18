@@ -67,13 +67,20 @@ class Pane:
         else:
             self.set(TASK, value)
 
+        # Only the task that still owns this pane can publish its result.
+        if status in ('done', 'fail'):
+            self.call('if-shell', '-F', '-t', self.id,
+                      f'#{{&&:#{{!:#{{window_active}}}},#{{==:#{{{TASK}}},{value}}}}}',
+                      f'set-option -w -t {self.id} @kael-task-notice {status}')
+
     def warn(self):
         self.call('if-shell', '-F', '-t', self.id, '#{!:#{pane_active}}',
                   f'set-option -p -t {self.id} {WARNING} {monotonic_ms()}')
 
     def clear(self):
         self.call('set-option', '-pqu', '-t', self.id, TASK,
-                  ';', 'set-option', '-pqu', '-t', self.id, WARNING)
+                  ';', 'set-option', '-pqu', '-t', self.id, WARNING,
+                  ';', 'set-option', '-wqu', '-t', self.id, '@kael-task-notice')
 
 
 def run_task(pane, command):

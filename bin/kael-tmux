@@ -24,23 +24,33 @@ run_tmux() {
 }
 
 case "${TMUX-}" in
-    */kael-borders,*|*/kael-borders-sixel,*)
+    */kael-borders,*|*/kael-borders-sixel,*|*/kael-borders-kitty,*)
         socket=${TMUX%,*,*}
         run_tmux -S "$socket" "$@"
         ;;
 esac
 
 sixel=
+kitty=
 case "${KAEL_TMUX_MODE:-auto}" in
     plain) ;;
     sixel) sixel=1 ;;
+    kitty) kitty=1 ;;
     auto)
-        case "${TERM_PROGRAM-}:${TABBY_CONFIG_DIRECTORY-}" in
-            Tabby:*|tabby:*|*:?*) sixel=1 ;;
+        case "${TERM_PROGRAM-}" in
+            kitty) kitty=1 ;;
+            Tabby|tabby) sixel=1 ;;
+            *)
+                if [ -n "${KITTY_WINDOW_ID-}" ]; then
+                    kitty=1
+                elif [ -n "${TABBY_CONFIG_DIRECTORY-}" ]; then
+                    sixel=1
+                fi
+                ;;
         esac
         ;;
     *)
-        echo "KAEL_TMUX_MODE 支持 auto、plain 和 sixel。" >&2
+        echo "KAEL_TMUX_MODE 支持 auto、plain、sixel 和 kitty。" >&2
         exit 2
         ;;
 esac
@@ -48,7 +58,13 @@ if [ "$#" -eq 0 ]; then
     set -- new-session -A -s work
 fi
 unset TMUX TMUX_PANE
+if [ -n "$kitty" ]; then
+    unset TABBY_CONFIG_DIRECTORY
+fi
 if [ -n "$sixel" ]; then
     run_tmux -T sixel -L kael-borders-sixel -f "$config/tmux/independent-borders.conf" "$@"
+fi
+if [ -n "$kitty" ]; then
+    run_tmux -T kittygraphics -L kael-borders-kitty -f "$config/tmux/kitty.conf" "$@"
 fi
 run_tmux -L kael-borders -f "$config/tmux/independent-borders.conf" "$@"

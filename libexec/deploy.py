@@ -32,6 +32,7 @@ XDG_DATA = location("XDG_DATA_HOME", HOME / ".local/share")
 XDG_STATE = location("XDG_STATE_HOME", HOME / ".local/state")
 CODEX = location("CODEX_HOME", HOME / ".codex")
 TABBY = location("TABBY_CONFIG_DIRECTORY", XDG_CONFIG / "tabby")
+KITTY = location("KITTY_CONFIG_DIRECTORY", XDG_CONFIG / "kitty")
 ATUIN = location("ATUIN_CONFIG_DIR", location("ATUIN_HOME", HOME / ".atuin"))
 SSHUB = location("SSHUB_CONFIG_DIR", location(
     "SSH_LAUNCHER_CONFIG_DIR",
@@ -148,6 +149,7 @@ def nvim_config_files():
     for relative in ("lazy-lock.json", "lua/config/lazy.lua", "lua/config/options.lua",
                      "lua/plugins/appearance.lua", "lua/plugins/editor.lua",
                      "lua/plugins/markdown.lua", "lua/kael/markdown-sixel.lua",
+                     "lua/kael/markdown-kitty-tmux.lua",
                      "lua/kael/markdown-math.lua", "lua/kael/render-markdown-math.cjs", *extensions):
         mapping[f"nvim/{relative}"] = nvim / relative
     return mapping
@@ -168,13 +170,21 @@ def yazi_plugin_settings(directory):
     return settings
 
 
-def config_files(headless, tabby_modules, tudo_official=False):
+def config_files(headless, tabby_modules, tudo_official=False, terminal="tabby"):
     zsh = os.path.abspath(shutil.which("zsh") or "/usr/bin/zsh")
+    kitty_bin = shutil.which("kitty", path=str(DATA / "bin") + os.pathsep + os.environ.get("PATH", ""))
+    kitty_icon = (Path(kitty_bin).resolve().parent.parent / "share/icons/hicolor/256x256/apps/kitty.png"
+                  if kitty_bin else None)
     tokens = {
         "@@TMUX_STATUS@@": tmux_quote(XDG_CONFIG / "tmux/status.conf"),
         "@@TMUX_BASE@@": tmux_quote(HOME / ".tmux.conf"),
+        "@@TMUX_INDEPENDENT@@": tmux_quote(XDG_CONFIG / "tmux/independent-borders.conf"),
+        "@@TMUX_SESSIONX@@": tmux_quote(DATA / "plugins/tmux-sessionx/sessionx.tmux"),
         "@@ZSH@@": tmux_quote(zsh),
         '"@@TABBY_ZSH@@"': json.dumps(zsh, ensure_ascii=False),
+        "@@KITTY_ZSH@@": zsh,
+        "@@KITTY_BIN@@": kitty_bin or "",
+        "@@KITTY_ICON@@": str(kitty_icon) if kitty_icon else "",
         "@@ADA_PYTHON@@": json.dumps(shutil.which("/usr/bin/python3") or "python3"),
         "@@ADA_SCRIPT@@": json.dumps(str(CODEX / "statusline/ada-usage-statusline/statusline.py"),
                                     ensure_ascii=False),
@@ -183,6 +193,14 @@ def config_files(headless, tabby_modules, tudo_official=False):
         File(ZSHRC, managed_zshrc(), 0o600),
         File(DATA / "bin/kael-tmux", (ROOT / "bin/kael-tmux").read_bytes(), 0o755),
     ]
+    sessionx = ROOT / "vendor/tmux-sessionx"
+    for source in sorted((sessionx / "scripts").glob("*.sh")):
+        files.append(File(DATA / "plugins/tmux-sessionx/scripts" / source.name,
+                          source.read_bytes(), 0o755 if os.access(source, os.X_OK) else 0o644))
+    files.append(File(DATA / "plugins/tmux-sessionx/sessionx.tmux",
+                      (sessionx / "sessionx.tmux").read_bytes(), 0o755))
+    files.append(File(DATA / "plugins/tmux-sessionx/LICENSE",
+                      (sessionx / "LICENSE").read_bytes()))
     if tudo_official:
         tudo_config = location("TUDO_CONFIG", XDG_CONFIG / "tudo/config.json")
         current = read_file(tudo_config)
@@ -208,6 +226,7 @@ def config_files(headless, tabby_modules, tudo_official=False):
         "tmux/tmux.conf": HOME / ".tmux.conf",
         "tmux/status.conf": XDG_CONFIG / "tmux/status.conf",
         "tmux/independent-borders.conf": XDG_CONFIG / "tmux/independent-borders.conf",
+        "tmux/kitty.conf": XDG_CONFIG / "tmux/kitty.conf",
         "tmux/status.py": XDG_CONFIG / "tmux/status.py",
         "tmux/pane-task.py": XDG_CONFIG / "tmux/pane-task.py",
         "starship/starship.toml": XDG_CONFIG / "starship.toml",
@@ -227,27 +246,36 @@ def config_files(headless, tabby_modules, tudo_official=False):
     }
     mapping.update(nvim_config_files())
     if not headless:
-        mapping["tabby/config.yaml"] = TABBY / "config.yaml"
+        if terminal in ("tabby", "both"):
+            mapping["tabby/config.yaml"] = TABBY / "config.yaml"
+            for source in sorted(PLUGINS.rglob("*")):
+                relative = source.relative_to(PLUGINS)
+                if source.is_file() and "node_modules" not in relative.parts:
+                    mapping[str(source.relative_to(CONFIG))] = TABBY / "plugins" / relative
+            for name, dependency in tabby_dependencies().items():
+                target = TABBY / "plugins/node_modules" / name
+                if dependency.startswith("file:"):
+                    if target.is_dir() and not target.is_symlink():
+                        raise ValueError(f"本地 Tabby 插件目录与托管链接冲突：{target}")
+                    files.append(File(target, link=f"../local/{name}"))
+                elif tabby_modules and (target.is_symlink() or not target.is_dir()):
+                    source = tabby_modules.absolute() / name
+                    if not (source / "package.json").is_file():
+                        raise ValueError(f"Tabby 插件未安装：{source}")
+                    files.append(File(target, link=str(source)))
+        if terminal in ("kitty", "both"):
+            mapping["starship/starship-kitty.toml"] = XDG_CONFIG / "starship-kitty.toml"
+            for name in ("kitty.conf", "kael-symbols.conf", "color-icon-map.json",
+                         "dark-theme.auto.conf", "light-theme.auto.conf",
+                         "no-preference-theme.auto.conf"):
+                mapping[f"kitty/{name}"] = KITTY / name
+            if kitty_bin and kitty_icon and kitty_icon.is_file():
+                mapping["kitty/kitty.desktop"] = XDG_DATA / "applications/kitty.desktop"
         yazi_icons = "yazi/plugins/kael-yazi-icons.yazi/main.lua"
         mapping[yazi_icons] = XDG_CONFIG / yazi_icons
         for variant in ("dark", "light"):
             flavor = f"yazi/flavors/kael-icons-{variant}.yazi/flavor.toml"
             files.append(File(XDG_CONFIG / flavor, (CONFIG / flavor).read_bytes()))
-        for source in sorted(PLUGINS.rglob("*")):
-            relative = source.relative_to(PLUGINS)
-            if source.is_file() and "node_modules" not in relative.parts:
-                mapping[str(source.relative_to(CONFIG))] = TABBY / "plugins" / relative
-        for name, dependency in tabby_dependencies().items():
-            target = TABBY / "plugins/node_modules" / name
-            if dependency.startswith("file:"):
-                if target.is_dir() and not target.is_symlink():
-                    raise ValueError(f"本地 Tabby 插件目录与托管链接冲突：{target}")
-                files.append(File(target, link=f"../local/{name}"))
-            elif tabby_modules and (target.is_symlink() or not target.is_dir()):
-                source = tabby_modules.absolute() / name
-                if not (source / "package.json").is_file():
-                    raise ValueError(f"Tabby 插件未安装：{source}")
-                files.append(File(target, link=str(source)))
         for source in sorted((ROOT / "fonts").glob("*/*.ttf")):
             files.append(File(FONT_DIR / source.name, source.read_bytes()))
         license_source = ROOT / "fonts/SauceCodeProNF/LICENSE.txt"
@@ -274,7 +302,35 @@ def journal():
 
 def apply(args):
     changes = []
-    for new in config_files(args.headless, args.tabby_modules, args.tudo_official):
+    files = config_files(args.headless, args.tabby_modules, args.tudo_official, args.terminal)
+    if args.only == "tmux-sessionx":
+        plugin_dir = DATA / "plugins/tmux-sessionx"
+        files = [file for file in files if file.target == HOME / ".tmux.conf" or
+                 plugin_dir in file.target.parents]
+        if not args.headless and args.terminal in ("tabby", "both"):
+            tabby_config = TABBY / "config.yaml"
+            current_tabby = read_file(tabby_config)
+            old_font = b"font: Kael Starship Prompt Icons,Liberation Mono"
+            new_font = b"font: Kael Starship Prompt Icons,SauceCodePro Nerd Font Mono,Liberation Mono"
+            if current_tabby is not None and current_tabby.link is None and old_font in current_tabby.content:
+                files.append(File(tabby_config, current_tabby.content.replace(old_font, new_font, 1),
+                                  current_tabby.mode))
+    elif args.only == "kitty":
+        specific = {
+            DATA / "bin/kael-tmux",
+            DATA / "codex-tabby-preview.py",
+            XDG_CONFIG / "kael-terminal/terminal-tools.zsh",
+            XDG_CONFIG / "starship-kitty.toml",
+            XDG_CONFIG / "starship/git-host.py",
+            XDG_CONFIG / "tmux/kitty.conf",
+            XDG_CONFIG / "nvim/lua/plugins/gitoui.lua",
+            XDG_CONFIG / "nvim/lua/plugins/markdown.lua",
+            XDG_CONFIG / "nvim/lua/kael/markdown-kitty-tmux.lua",
+            XDG_DATA / "applications/kitty.desktop",
+        }
+        files = [file for file in files if file.target in specific or
+                 file.target.parent in (KITTY, FONT_DIR)]
+    for new in files:
         before = read_file(new.target)
         if file_fingerprint(before) != new.fingerprint():
             changes.append((new, before))
@@ -351,11 +407,14 @@ def refresh_fonts(manifest):
         subprocess.run([fc_cache, "-f", str(FONT_DIR)], check=False)
 
 
-def doctor(headless):
+def doctor(headless, terminal):
     paths = os.pathsep.join((str(DATA / "bin"), str(HOME / ".local/bin"), os.environ.get("PATH", "")))
     commands = "zsh tmux codex starship yazi ya ouch tudo zoxide vim fzf eza tree dust btop atuin bat glow gitoui sshub kael-tmux"
     if not headless:
-        commands += " tabby"
+        if terminal in ("tabby", "both"):
+            commands += " tabby"
+        if terminal in ("kitty", "both"):
+            commands += " kitty"
     missing = []
     for command in commands.split():
         executable = shutil.which(command, path=paths)
@@ -366,7 +425,7 @@ def doctor(headless):
     if not os.access(custom_tmux, os.X_OK):
         print(f"定制 tmux    缺失（{custom_tmux}）")
         missing.append("custom tmux")
-    if not headless:
+    if not headless and terminal in ("tabby", "both"):
         for name in tabby_dependencies():
             if not (TABBY / "plugins/node_modules" / name / "package.json").is_file():
                 print(f"Tabby 插件   缺失（{name}）")
@@ -377,14 +436,20 @@ def doctor(headless):
 def main():
     parser = argparse.ArgumentParser(description="部署、检查或回滚 Kael 终端配置")
     parser.add_argument("action", nargs="?", default="apply", choices=("apply", "rollback", "doctor"))
-    parser.add_argument("--headless", action="store_true", help="跳过 Tabby 与桌面字体")
+    parser.add_argument("--headless", action="store_true", help="跳过桌面终端与字体")
+    parser.add_argument("--terminal", choices=("tabby", "kitty", "both"), default="tabby",
+                        help="桌面终端配置（默认：tabby）")
     parser.add_argument("--dry-run", action="store_true", help="预览将变更的文件")
     parser.add_argument("--force", action="store_true", help="回滚时允许覆盖后来修改过的配置")
     parser.add_argument("--tabby-modules", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tudo-official", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--only", choices=("tmux-sessionx", "kitty"),
+                        help="仅部署指定组件及其配置")
     args = parser.parse_args()
+    if args.only == "kitty" and args.terminal == "tabby":
+        args.terminal = "kitty"
     if args.action == "doctor":
-        return doctor(args.headless)
+        return doctor(args.headless, args.terminal)
 
     if not args.dry_run:
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)

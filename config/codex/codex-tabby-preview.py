@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Codex fullscreen with Sixel previews in Tabby and supported tmux panes."""
+"""Run Codex fullscreen with Tabby Sixel or Kitty image previews."""
 
 import fcntl
 import os
@@ -17,6 +17,7 @@ import tty
 
 
 SIXEL_SOCKET = "kael-borders-sixel"
+KITTY_SOCKET = "kael-borders-kitty"
 MUX_VARIABLES = ("TMUX", "TMUX_PANE", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_VERSION")
 
 CODEX_VALUE_OPTIONS = {
@@ -65,6 +66,49 @@ def tabby_terminal_mode():
     if term_program != "tmux" and not os.environ.get("TMUX_PANE"):
         return "direct"
     return None
+
+
+def kitty_terminal_mode():
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        return None
+    if any(os.environ.get(key) for key in MUX_VARIABLES[2:]):
+        return None
+    socket = os.environ.get("TMUX", "").rsplit(",", 2)[0]
+    if socket:
+        if Path(socket).name == KITTY_SOCKET and tmux_can_display_kitty(socket):
+            return "kitty-tmux"
+        return None
+    if (os.environ.get("TERM_PROGRAM", "").lower() == "kitty" or
+            os.environ.get("KITTY_WINDOW_ID")):
+        return "kitty-direct"
+    return None
+
+
+def terminal_mode():
+    if os.environ.get("TERM_PROGRAM", "").lower() == "kitty":
+        return kitty_terminal_mode() or tabby_terminal_mode()
+    return tabby_terminal_mode() or kitty_terminal_mode()
+
+
+def tmux_can_display_kitty(socket):
+    pane = os.environ.get("TMUX_PANE", "")
+    if not re.fullmatch(r"%[0-9]+", pane):
+        return False
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    built_tmux = data / "kael-terminal/bin/tmux"
+    tmux = os.environ.get("KAEL_TMUX_BIN") or (built_tmux if built_tmux.is_file() else "tmux")
+    try:
+        result = subprocess.run(
+            [tmux, "-S", socket, "display-message", "-p", "-t", pane,
+             "#{image_support}\t#{client_termname}\t#{client_termfeatures}\t#{allow-passthrough}"],
+            capture_output=True, text=True, timeout=1, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    fields = result.stdout.strip().split("\t")
+    return (len(fields) == 4 and fields[0] == "1" and fields[1] == "xterm-kitty" and
+            "kittygraphics" in fields[2].split(",") and "RGB" in fields[2].split(",") and
+            fields[3] == "all")
 
 
 def tmux_can_display_sixel(socket):
@@ -122,6 +166,10 @@ def update_window_pixels(fd, cell_width, cell_height):
 
 
 def run_with_preview(arguments, mode, executable):
+    if mode.startswith("kitty-"):
+        command = [executable, "-c", "tui.fullscreen_transcript=true", *arguments]
+        result = subprocess.run(command)
+        return result.returncode if result.returncode >= 0 else 128 - result.returncode
     with tempfile.TemporaryDirectory(prefix="codex-tabby-") as directory:
         # In tmux, keep the pane's key and color capabilities and let tmux parse Sixel natively.
         term = "tmux-sixel" if mode == "tmux" else "xterm-sixel"
@@ -168,10 +216,10 @@ def configure_tabby_window_pixels():
 def main(arguments):
     cli = Path.home() / ".local/bin/codex"
     executable = str(cli) if cli.is_file() and os.access(cli, os.X_OK) else "codex"
-    if arguments[:1] != ["--tabby-default"]:
-        mode = tabby_terminal_mode()
+    if not arguments or arguments[0] not in ("--tabby-default", "--terminal-default"):
+        mode = terminal_mode()
         if mode is None:
-            raise RuntimeError("请在 Tabby 的本地标签页或已启用 Sixel 的 tmux 窗格中运行此脚本。")
+            raise RuntimeError("请在受支持的 Tabby 或 kitty 标签页、tmux 窗格中运行此脚本。")
         data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
         preview = data / "kael-terminal/codex-preview/codex"
         if preview.is_file() and os.access(preview, os.X_OK):
@@ -179,12 +227,12 @@ def main(arguments):
         return run_with_preview(arguments, mode, executable)
 
     arguments = arguments[1:]
-    mode = tabby_terminal_mode() if uses_interactive_preview(arguments) else None
+    mode = terminal_mode() if uses_interactive_preview(arguments) else None
     if mode:
         try:
             return run_with_preview(arguments, mode, executable)
         except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
-            print(f"Tabby 图片预览：{error}", file=sys.stderr)
+            print(f"终端图片预览：{error}", file=sys.stderr)
     os.execvp(executable, [executable, *arguments])
 
 

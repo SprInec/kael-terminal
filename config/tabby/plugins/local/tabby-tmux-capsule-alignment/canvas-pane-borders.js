@@ -135,7 +135,26 @@ function drawHorizontal(context, mask, x, y, width, height, gap, stroke, upper, 
     else context.fillRect(x + stem, lineY + stroke, stroke, inset);
 }
 
-function drawFrames(layer, dimensions, rows, topShift) {
+function drawFrames(layer, dimensions, rows, topShift, pulse) {
+    const pane = pulse?.pane;
+    const tint = pulse && 'rgb(' + pulse.base.map(c => Math.round(c * pulse.brightness)).join(',') + ')';
+    function border(edge, offset, column, row, side) {
+        const native = edgeColor(edge, offset, colors);
+        if (!pane || !native.startsWith('#') || native.length !== 7 ||
+            column < pane.x || column >= pane.x + pane.w) return native;
+        const matches = side === 0 ? row === pane.y + pane.h - 1 :
+            side === 1 ? row === pane.y :
+            row > pane.y && row < pane.y + pane.h - 1 &&
+            (column === pane.x || column === pane.x + pane.w - 1);
+        if (!matches) return native;
+        // Keep unrelated status colours, even on the same pane.
+        const value = parseInt(native.slice(1), 16);
+        const r = value >> 16, g = value >> 8 & 255, b = value & 255;
+        const ratio = Math.max(r, g, b) / Math.max(...pulse.base);
+        const [red, green, blue] = pulse.base;
+        return ratio >= 0.51 && ratio <= 1 && Math.abs(red * ratio - r) <= 1.5 &&
+            Math.abs(green * ratio - g) <= 1.5 && Math.abs(blue * ratio - b) <= 1.5 ? tint : native;
+    }
     const { width, height } = dimensions.device.cell;
     const pixelRatio = dimensions.device.canvas.width / dimensions.css.canvas.width;
     const stroke = Math.min(width, Math.floor(height / 2), Math.max(1, Math.round(pixelRatio)));
@@ -151,17 +170,17 @@ function drawFrames(layer, dimensions, rows, topShift) {
             for (const [column, { edges: [upper, lower, side], offset, mode, boxGlyph, floating }] of columns) {
                 const x = column * width;
                 if (upper) {
-                    context.fillStyle = edgeColor(upper, offset, colors);
+                    context.fillStyle = border(upper, offset, column, row, 0);
                     drawHorizontal(context, upper.mask, x, y, width, height, gap, stroke, true);
                 }
                 if (lower && (mode !== topTitleMode || boxGlyph)) {
-                    context.fillStyle = edgeColor(lower, offset, colors);
+                    context.fillStyle = border(lower, offset, column, row, 1);
                     const inset = titled.has(column) ? Math.floor((height - stroke) / 2) : gap;
                     drawHorizontal(context, lower.mask, x, y, width, height, gap, stroke, false,
                         inset + (row === 0 && !floating ? topShift : 0));
                 }
                 if (side) {
-                    context.fillStyle = edgeColor(side, offset, colors);
+                    context.fillStyle = border(side, offset, column, row, 2);
                     const stem = side.mask & right ? width - gap - stroke : gap;
                     const length = side.mask & down ? height : Math.floor(height / 2);
                     context.fillRect(x + stem, y + (side.mask & up ? 0 : height - length), stroke, length);
@@ -182,7 +201,7 @@ function withCanvasPaneBorders(layer, dimensions, rows, title, draw) {
     const titleOffset = (title.canvas ? title.headroom : 0) - title.shift;
     layer._drawBackground = function (first, last) {
         drawBackground.call(this, first, last);
-        drawFrames(this, dimensions, rows, title.shift);
+        drawFrames(this, dimensions, rows, title.shift, title.pulse);
     };
     layer._drawChars = function (cell, column, row) {
         const frame = rows.get(row)?.get(column);

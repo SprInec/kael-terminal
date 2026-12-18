@@ -1,0 +1,203 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { statusParts, liquid, prefixWidth, plot } =
+    require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/status-motion');
+
+function fixture(prefix) {
+    const cells = [];
+    const add = (s, fg, bg = 1, bold = false) => {
+        for (const text of s) {
+            cells.push({ text, foreground: fg, background: bg, bold });
+            if (text === '中') cells.push({ text: '', foreground: fg, background: bg });
+        }
+    };
+    add('  demo ', 2, 3);
+    const sessionEnd = cells.length;
+    add('', 3);
+    if (prefix) add('  PFX ', 4, 5);
+    add(' 0 ', 0x7f8d72);
+    add('中', 0x929e85);
+    add('●', 0x85e6bd);
+    add(' 12 logs ', 7, 8, true);
+    add('', 8);
+    add('  ', undefined);
+    add(' main ', 7);
+    add('●', 0xd7c183);
+    add(' │  CPU ', 7);
+    add('······', 0x48533e);
+    add('▁', 0xa59f78);
+    add('▁   8%', 0xa5a378);
+    add(' │ 󰢮 ', 7);
+    add('████████ 100%', 0x62ffce);
+    return { sessionEnd, barBackground: 1, cells };
+}
+
+test('status geometry handles wide labels, multi-digit indices, prefix and Git dots', () => {
+    const a = statusParts(fixture(false)), b = statusParts(fixture(true));
+    assert.equal(a.active.id, '12');
+    assert.equal(a.active.left, 6);
+    assert.equal(b.prefix, 8);
+    assert.deepEqual(a.active, b.active);
+    assert.equal(b.dots.length, 1);
+    assert.equal(b.dots[0].col - a.dots[0].col, 8);
+    assert.equal(statusParts({ cells: [] }), null);
+});
+
+test('sparklines keep missing readings blank and distinguish low usage within one height bin', () => {
+    const { graphs } = statusParts(fixture(true));
+    assert.equal(graphs.length, 2);
+    assert.deepEqual(graphs[0].values, [null, null, null, null, null, null, 0.04, 0.08]);
+    assert.deepEqual(graphs[1].values, Array(8).fill(1));
+});
+
+test('liquid tab stretches both ways and elastic prefix settles without queued frames', () => {
+    const a = { left: 0, right: 8 }, b = { left: 24, right: 35 };
+    for (const [from, to] of [[a,b], [b,a]]) {
+        assert.deepEqual(liquid(from, to, 0), from);
+        const mid = liquid(from, to, 90);
+        assert(mid.right - mid.left > 11);
+        assert.deepEqual(liquid(mid, from, 0), mid);
+        assert.deepEqual(liquid(from, to, 320), to);
+    }
+    assert(prefixWidth(0,8,60) > 8);
+    assert.equal(prefixWidth(0,8,165),8);
+    assert.equal(prefixWidth(8,0,165),0);
+});
+
+test('pixel graphs reclaim every unused digit while the next field stays anchored', () => {
+    for (const gpu of [false, true]) {
+        for (const pct of [0, 9, 10, 99, 100, 99, 9]) {
+            const status = fixture(false);
+            const start = status.cells.findIndex(c => c.text === '');
+            const columns = 12 - String(pct + '%').length;
+            const text = (gpu ? '󰢮 GPU ' : ' CPU ') + '⣀'.repeat(columns) + ' ' + pct + '% │';
+            status.cells.splice(start, status.cells.length, ...Array.from(text, c => ({
+                text: c, background: 1, foreground: gpu ? 0x629f80 : 0x859f78,
+            })));
+            const [graph] = statusParts(status).graphs;
+            assert.equal(graph.columns, columns);
+            assert.equal(graph.values.length, 2 * columns);
+            assert.equal(graph.values.at(-1), pct / 100);
+            assert.deepEqual(graph.values.slice(0, 2), [0.03, 0.04]);
+            assert.equal(graph.col + columns + 1 + (pct + '%').length, start + 19);
+            for (const scale of [1, 1.25, 2]) {
+                const rects = [];
+                const ctx = {
+                    save() {}, restore() {}, beginPath() {}, rect() {}, clip() {},
+                    fillRect(...args) { rects.push(args); },
+                };
+                const width = Math.round(9 * scale), height = Math.round(18 * scale);
+                plot(ctx, { ...graph, bar: 1 }, { width, height, scale }, Infinity);
+                assert.deepEqual(rects.shift(), [graph.col * width, 0, columns * width, height]);
+                for (const [x, y, w, h] of rects) {
+                    assert([x,y,w,h].every(Number.isInteger));
+                    assert(x >= graph.col * width && x + w <= (graph.col + columns) * width);
+                    assert(y >= 0 && y + h <= height);
+                    assert.equal(w, h);
+                }
+            }
+        }
+    }
+});
+
+test('window index changes distinguish membership from renames, selection and clipping', () => {
+    const { windowChange } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/status-motion');
+    const state = statusParts(fixture(false));
+    assert.deepEqual(state.windows.map(w => w.id), ['0', '12']);
+    const expanded = { ...state, windows: [state.windows[0], { id: '7', left: 6, right: 12 }, state.windows[1]] };
+    assert.equal(windowChange(state, expanded).item.id, '7');
+    assert.equal(windowChange(state, expanded).adding, true);
+    assert.equal(windowChange(expanded, state).adding, false);
+    assert.equal(windowChange(state, statusParts(fixture(true))), null);
+    assert.equal(windowChange(state, { ...expanded, session: 'other' }), null);
+    assert.equal(windowChange(state, { ...expanded, windows: [{ id: '2', left: 1 }, ...state.windows] }), null);
+});
+
+test('resource rolls and dividers ignore percentages in directory names and git state', () => {
+    const { reservedColumns } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/status-motion');
+    const fixtureRow = fixture(false);
+    const suffix = Array.from(' │  MEM 37% │  DSK 8% │  0.08 │  92% │  17:28',
+        text => ({ text, foreground: 0xa5bb8b, background: 1 }));
+    fixtureRow.cells.push(...suffix);
+    const parts = statusParts(fixtureRow);
+    assert.equal(parts.dividers.length, 7);
+    assert.deepEqual(parts.numbers.map(n => n.digits), ['8', '100', '37', '8']);
+    for (const n of parts.numbers) assert.equal(fixtureRow.cells[n.end].text, '%');
+    const roll = { start: 50, from: { digits: '100' }, to: { digits: '9' } };
+    assert.equal(reservedColumns(roll, 100), 2);
+    assert.equal(reservedColumns(roll, 260), 0);
+});
+
+test('theme interpolation can retarget mid-flight and settles the background last', () => {
+    const { rgbMix, themeAt } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/status-motion');
+    const from = { accent: 0xb1e969, bar: 0x171b16, tab: 0x293322 };
+    const theme = { accent: 0xffe1ea, bar: 0x21191e, tab: 0x392630 };
+    const state = { theme: { from, start: 0 }, parts: { theme } };
+    assert.equal(rgbMix(0, 0xffffff, 0.5), 0x808080);
+    const mid = themeAt(state, 150);
+    assert.equal(mid.accent, rgbMix(from.accent, theme.accent, 0.5));
+    assert.equal(themeAt(state, 300).accent, theme.accent);
+    assert.notEqual(themeAt(state, 300).bar, theme.bar);
+    assert.equal(themeAt(state, 620).bar, theme.bar);
+    const redirected = { theme: { from: mid, start: 150 }, parts: { theme: from } };
+    assert.deepEqual(themeAt(redirected, 150), mid);
+});
+
+test('oversized icons retain their own ink on both sides without crossing a segment boundary', () => {
+    const { inkOwner } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/status-motion');
+    const cells = [
+        { text: '', background: 1, icon: true },
+        { text: ' ', background: 1 },
+        { text: '', background: 1, icon: true },
+        { text: ' ', background: 2 },
+        { text: '', background: 2, icon: true },
+        { text: '5', background: 2 },
+    ];
+    assert.equal(inkOwner(cells, 1, -1), 0);
+    assert.equal(inkOwner(cells, 1, 1), 2);
+    assert.equal(inkOwner(cells, 3, -1), 3);
+    assert.equal(inkOwner(cells, 3, 1), 4);
+    assert.equal(inkOwner(cells, 5, -1), 5);
+});
+
+test('inactive dividers keep native columns across prefix changes and exclude lookalikes', () => {
+    for (const prefix of [false, true]) {
+        const status = fixture(prefix);
+        const first = statusParts(status);
+        const col = first.tabs + first.active.right;
+        status.cells.splice(col, 0, { text: '', thin: true, background: 1, foreground: 0x48533e },
+            { text: '', thin: false, background: 1, foreground: 0x929e85 });
+        const parts = statusParts(status);
+        assert.deepEqual(parts.separators, [col]);
+        assert.deepEqual(parts.active, first.active);
+        assert.deepEqual(parts.dots, first.dots);
+    }
+});
+
+test('Powerline tabs nest around the session or Prefix arrow with equal gaps at both ends', () => {
+    const { tabBounds } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/status-motion');
+    for (const scale of [1, 1.25, 2]) {
+        const width = Math.round(9 * scale);
+        const g = { width, scale };
+        for (const origin of [10 * width, 18 * width]) {
+            const first = tabBounds(origin, origin + 9 * width, origin, g);
+            const gap = Math.round(scale * 1.5);
+            assert.equal(first.left + width, origin + gap);
+            assert.equal(first.right, origin + 9 * width - gap);
+            const middle = tabBounds(origin + 9 * width, origin + 19 * width, origin, g);
+            assert.equal(middle.left - first.right, 2 * gap);
+            assert.equal(middle.right, origin + 19 * width - gap);
+            let previous = 0;
+            for (let i = 0; i <= 9 * width; i++) {
+                const bounds = tabBounds(origin, origin + i, origin, g);
+                const size = bounds.right - bounds.left;
+                assert(size >= previous);
+                if (i === 0) assert.equal(size, 0);
+                previous = size;
+                assert(Number.isInteger(bounds.left) && Number.isInteger(bounds.right));
+            }
+        }
+    }
+});

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SPESBOT · Matrix</title>
+<style>body{margin:0;background:#010906}canvas{display:block;width:100vw;height:100vh}</style>
+<canvas aria-label="SPESBOT 字符雨屏保"></canvas>
+<script src="../config/tabby/plugins/local/tabby-tmux-capsule-alignment/matrix-saver.js"></script>
+<script>
+const canvas = document.querySelector('canvas');
+const ctx = canvas.getContext('2d');
+let draw, last = -Infinity, start = performance.now();
+function layout() {
+    canvas.width = innerWidth;
+    canvas.height = innerHeight;
+    draw = matrixSaver(ctx, innerWidth, innerHeight);
+}
+function tick(now) {
+    if (now - last >= 32) {
+        draw((now - start) / 1000);
+        last = now;
+    }
+    requestAnimationFrame(tick);
+}
+layout();
+addEventListener('resize', layout);
+addEventListener('click', () => { start = performance.now(); });
+requestAnimationFrame(tick);
+</script>
+</html>

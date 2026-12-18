@@ -319,7 +319,8 @@ terminal:
   paletteHarmonious: true
   rightClick: 'off'
   cursor: underline
-  font: Kael Starship Prompt Icons,Liberation Mono
+  cursorBlink: true
+  font: Kael Starship Prompt Icons,SauceCodePro Nerd Font Mono,Liberation Mono
   sixel: true
 appearance:
   colorSchemeMode: auto
@@ -335,6 +336,18 @@ appearance:
     }
 enableAnalytics: false
 enableWelcomeTab: false
+cursorTrail:
+  enabled: false
+kaelEffects:
+  liquidCursor: true
+  typingGlow: true
+  enterFeedback: true
+  deleteFall: true
+  enabled: true
+  paneMotion: true
+  statusMotion: true
+  attachReveal: true
+  idleSeconds: 120
 pluginBlacklist:
 - quick-cmds
 - sftp-plus

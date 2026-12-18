@@ -16,14 +16,23 @@ local function open_gitoui(cwd)
     if tmux ~= "" then
       local report = vim.system({
         tmux, "-S", socket, "display-message", "-p", "-t", pane,
-        "#{sixel_support} #{session_id}:#{window_id} #{client_termfeatures}",
+        "#{image_support} #{session_id}:#{window_id} #{client_termfeatures}",
       }, { text = true, timeout = 1000 }):wait()
       local target, features = (report.stdout or ""):match("^1 (%$%d+:@%d+) ([^\n]+)")
-      if report.code == 0 and target and vim.tbl_contains(vim.split(features, ","), "sixel") then
-        -- A tmux window lets the outer terminal draw Gitoui's Sixel images.
+      local renderer
+      if report.code == 0 and target then
+        local available = vim.split(features, ",")
+        if vim.tbl_contains(available, "kittygraphics") then
+          renderer = "kitty-unicode"
+        elseif vim.tbl_contains(available, "sixel") then
+          renderer = "sixel"
+        end
+      end
+      if renderer then
+        -- A separate tmux window keeps the image renderer on the outer terminal.
         local launched = vim.system({
           tmux, "-S", socket, "new-window", "-a", "-t", target,
-          "-n", "Gitoui", "-c", cwd, "--", gitoui, "--graph-renderer=sixel",
+          "-n", "Gitoui", "-c", cwd, "--", gitoui, "--graph-renderer=" .. renderer,
         }, { text = true, timeout = 1000 }):wait()
         if launched.code == 0 then
           return

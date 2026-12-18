@@ -1,0 +1,5 @@
+# Kitty gets its own server so Codex can use pane-local Kitty placeholders.
+source-file @@TMUX_INDEPENDENT@@
+set -g allow-passthrough all
+# Color logos use Kitty's Emoji variation aliases; they occupy two cells.
+set -g @status-cli-icon '#{?#{==:#{pane_pid}:#{pane_current_command}:codex,#{E:@status-cli}}, @@CODEX_COLOR_ICON@@,#{?#{==:#{pane_pid}:#{pane_current_command}:claude,#{E:@status-cli}}, @@CLAUDE_COLOR_ICON@@,}}'

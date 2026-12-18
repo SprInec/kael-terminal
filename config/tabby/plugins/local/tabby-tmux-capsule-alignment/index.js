@@ -3,6 +3,7 @@
 const { Injectable, NgModule } = require('@angular/core');
 const { TerminalDecorator } = require('tabby-terminal');
 const { attachCapsuleAlignment } = require('./renderer');
+const { attachEffects } = require('./effects');
 
 class CapsuleAlignmentDecorator extends TerminalDecorator {
     constructor() {
@@ -12,8 +13,14 @@ class CapsuleAlignmentDecorator extends TerminalDecorator {
 
     attach(tab) {
         if (this.adapters.has(tab)) return;
-        const adapter = attachCapsuleAlignment(tab.frontend);
-        if (adapter) this.adapters.set(tab, adapter);
+        const adapter = attachCapsuleAlignment(tab.frontend, tab.config?.store?.kaelEffects);
+        if (adapter) {
+            const effects = attachEffects(tab.frontend.xterm, tab.config?.store?.kaelEffects, adapter.visibleFrames);
+            this.adapters.set(tab, { dispose() {
+                effects?.dispose();
+                adapter.dispose();
+            } });
+        }
     }
 
     detach(tab) {

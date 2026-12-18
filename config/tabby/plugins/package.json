@@ -1,6 +1,7 @@
 {
   "dependencies": {
     "tabby-background": "^2.2.4",
+    "tabby-cursor-trail": "0.2.1",
     "tabby-highlight": "^3.0.0",
     "tabby-sftp-plus": "^3.2.1",
     "tabby-sync-output": "file:./local/tabby-sync-output",

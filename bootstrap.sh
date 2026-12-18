@@ -2,16 +2,18 @@
 set -Eeuo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 desktop=1
+terminal=tabby
 dry_run=0
 use_apt=1
 for argument in "$@"; do
     case "$argument" in
         --headless) desktop=0 ;;
+        --terminal=tabby|--terminal=kitty|--terminal=both) terminal=${argument#*=} ;;
         --dry-run) dry_run=1 ;;
         --skip-apt) use_apt=0 ;;
         --with-sshub) : ;; # SSHub is now built by default; keep old commands working.
         -h|--help)
-            echo '用法：./bootstrap.sh [--headless] [--dry-run] [--skip-apt]'
+            echo '用法：./bootstrap.sh [--terminal=tabby|kitty|both] [--headless] [--dry-run] [--skip-apt]'
             exit 0
             ;;
         *) echo "未知参数：$argument" >&2; exit 2 ;;
@@ -41,9 +43,10 @@ if (( desktop )); then
     packages+=(fontconfig fonts-liberation xclip wl-clipboard chafa)
 fi
 tabby_version=1.0.238
+kitty_version=0.51.1
 codex_version=0.171.0
 release_manifest="$root/libexec/releases.tsv"
-deploy_args=(--tudo-official)
+deploy_args=(--tudo-official --terminal "$terminal")
 if (( !desktop )); then
     deploy_args+=(--headless)
 fi
@@ -51,8 +54,9 @@ if (( dry_run )); then
     if (( use_apt )); then
         printf 'APT 依赖：%s\n' "${packages[*]}"
     fi
-    awk -v machine="$machine" -v desktop="$desktop" \
-        '$2 == machine && ($1 != "tabby" || desktop) { print $1, $4 }' "$release_manifest"
+    awk -v machine="$machine" -v desktop="$desktop" -v terminal="$terminal" \
+        '$2 == machine && ($1 != "tabby" && $1 != "kitty" ||
+          desktop && (terminal == "both" || $1 == terminal)) { print $1, $4 }' "$release_manifest"
     printf '构建定制 tmux、Gitoui 和 SSHub，安装 Codex %s。\n' "$codex_version"
     exec "$root/install.sh" --dry-run "${deploy_args[@]}"
 fi
@@ -82,7 +86,7 @@ if ! command -v zsh >/dev/null; then
     echo '未找到 zsh，请先安装并确保它在 PATH 中。' >&2
     exit 1
 fi
-if (( desktop && !use_apt )) && ! command -v tabby >/dev/null; then
+if (( desktop && !use_apt )) && [[ $terminal == tabby || $terminal == both ]] && ! command -v tabby >/dev/null; then
     echo '使用 --skip-apt 时请预装 Tabby，或同时指定 --headless。' >&2
     exit 1
 fi
@@ -134,9 +138,15 @@ while read -r tool architecture checksum url; do
     [[ $architecture == "$machine" ]] || continue
     stage="安装 $tool"
     if [[ $tool == tabby ]]; then
-        (( desktop && use_apt )) || continue
+        (( desktop && use_apt )) && [[ $terminal == tabby || $terminal == both ]] || continue
         if [[ $(dpkg-query -W -f='${Version}' tabby-terminal 2>/dev/null || :) == "$tabby_version" ]] &&
            command -v tabby >/dev/null; then
+            continue
+        fi
+    fi
+    if [[ $tool == kitty ]]; then
+        (( desktop )) && [[ $terminal == kitty || $terminal == both ]] || continue
+        if [[ $(kitty --version 2>/dev/null || :) == "kitty $kitty_version "* ]]; then
             continue
         fi
     fi
@@ -158,6 +168,9 @@ while read -r tool architecture checksum url; do
             *) tar -xf "$asset" -C "$extraction" ;;
         esac
         case "$tool" in
+            kitty)
+                cp -a "$extraction"/. "$staged/"
+                ;;
             node)
                 cp -a "$extraction"/node-v*/. "$staged/"
                 ;;
@@ -178,6 +191,10 @@ while read -r tool architecture checksum url; do
         mv -T -- "$staged" "$release"
     fi
     case "$tool" in
+        kitty)
+            link_command "$release/bin/kitty" kitty
+            link_command "$release/bin/kitten" kitten
+            ;;
         node)
             link_command "$release/bin/node" node
             link_command "$release/bin/npm" npm
@@ -214,7 +231,7 @@ stage='构建 Gitoui'
 "$root/vendor/gitoui/build.sh" "$data/bin/gitoui"
 stage='构建 SSHub'
 "$root/vendor/sshub/build.sh" "$data/bin/sshub"
-if (( desktop )); then
+if (( desktop )) && [[ $terminal == tabby || $terminal == both ]]; then
     stage='安装 Tabby 插件'
     plugins="$root/config/tabby/plugins"
     hash=$(cd "$plugins" && find package.json package-lock.json local -type f -print0 |
@@ -223,7 +240,7 @@ if (( desktop )); then
     if [[ ! -d $registry ]]; then
         mkdir "$work/tabby-plugins"
         cp -a "$plugins/package.json" "$plugins/package-lock.json" "$plugins/local" "$work/tabby-plugins/"
-        npm ci --prefix "$work/tabby-plugins" --ignore-scripts --no-fund --no-audit
+        npm ci --prefix "$work/tabby-plugins" --legacy-peer-deps --ignore-scripts --no-fund --no-audit
         mv -T -- "$work/tabby-plugins" "$registry"
     fi
     deploy_args+=(--tabby-modules "$registry/node_modules")
@@ -231,7 +248,7 @@ fi
 stage='部署配置'
 "$root/install.sh" "${deploy_args[@]}"
 if (( desktop )); then
-    printf '\n安装完成。新开 Tabby 或运行 exec zsh -l 加载配置。\n'
+    printf '\n安装完成。新开 %s 或运行 exec zsh -l 加载配置。\n' "$terminal"
 else
     printf '\n安装完成。运行 exec zsh -l 加载配置。\n'
 fi

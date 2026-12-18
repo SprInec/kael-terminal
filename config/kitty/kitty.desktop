@@ -1,0 +1,16 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=kitty
+GenericName=Terminal emulator
+Comment=Kael terminal profile in kitty
+TryExec=@@KITTY_BIN@@
+StartupNotify=true
+Exec=@@KITTY_BIN@@
+Icon=@@KITTY_ICON@@
+Categories=System;TerminalEmulator;
+X-TerminalArgExec=--
+X-TerminalArgTitle=--title
+X-TerminalArgAppId=--class
+X-TerminalArgDir=--working-directory
+X-TerminalArgHold=--hold

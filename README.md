@@ -8,9 +8,9 @@
 [![支持 Ubuntu 和 Debian](https://img.shields.io/badge/Linux-Ubuntu%20%2B%20Debian-355E8D?style=flat-square)](#系统要求)
 [![支持 x86_64 和 aarch64](https://img.shields.io/badge/Arch-x86__64%20%2B%20aarch64-635B9A?style=flat-square)](#系统要求)
 
-适用于 Ubuntu 和 Debian 的终端工作环境。用 Zsh 和 Starship 导航项目，在定制 tmux 中保留会话，通过 Yazi、Vim、Neovim 和 Gitoui 浏览文件、编辑代码与审查提交。桌面安装提供 Tabby、Sixel 图像显示和配套字体，服务器可使用无桌面模式。
+适用于 Ubuntu 和 Debian 的终端工作环境。用 Zsh 和 Starship 导航项目，在定制 tmux 中保留会话，通过 Yazi、Vim、Neovim 和 Gitoui 浏览文件、编辑代码与审查提交。桌面可选 Tabby 的 Sixel 或 kitty 的图像协议，服务器可使用无桌面模式。
 
-[安装](#安装) · [Shell 与目录导航](#shell-与目录导航) · [文件查找与阅读](#文件查找与阅读) · [tmux 会话](#tmux-会话) · [Tabby 桌面终端](#tabby-桌面终端) · [编辑器](#编辑器) · [Git 与 Gitoui](#git-与-gitoui) · [Codex CLI](#codex-cli) · [任务与笔记](#任务与笔记) · [系统工具与运行时](#系统工具与运行时) · [配置与维护](#配置与维护)
+[安装](#安装) · [Shell 与目录导航](#shell-与目录导航) · [文件查找与阅读](#文件查找与阅读) · [tmux 会话](#tmux-会话) · [Tabby 桌面终端](#tabby-桌面终端) · [kitty 桌面终端](#kitty-桌面终端) · [编辑器](#编辑器) · [Git 与 Gitoui](#git-与-gitoui) · [Codex CLI](#codex-cli) · [任务与笔记](#任务与笔记) · [系统工具与运行时](#系统工具与运行时) · [配置与维护](#配置与维护)
 
 </div>
 
@@ -23,7 +23,7 @@
 | 系统与架构 | 使用 APT 的 Ubuntu 或 Debian，`x86_64` 或 `aarch64` |
 | 安装入口 | Git、Bash 和 Python 3.10 或更新版本。用日常账户运行，脚本会在安装系统软件包时调用 `sudo` |
 | 网络 | 完整安装需要访问 APT 软件源、GitHub、Node.js 下载站、npm 和 Cargo 软件包源 |
-| 桌面环境 | 默认安装 Tabby 和字体。部署前退出正在运行的 Tabby |
+| 桌面环境 | 默认安装 Tabby 和字体；可用 `--terminal=kitty` 或 `--terminal=both` 选择 kitty。部署前退出正在运行的终端 |
 | Rust 工具链 | 默认构建 Gitoui 和 SSHub，需预装 Rust 与 Cargo。Gitoui 要求 Rust 1.88+；两者已用 1.97.1 验证 |
 | 可选组件 | 自行安装 Neovim 和 Tree-sitter CLI。已有 `~/anaconda3` 时可使用 Conda |
 
@@ -45,9 +45,11 @@ exec zsh -l
 | 场景 | 命令 | 结果 |
 | --- | --- | --- |
 | 完整桌面安装 | `./bootstrap.sh` | 安装系统依赖和固定版本工具，构建 tmux、Gitoui、SSHub，部署 Tabby、配置与字体 |
+| kitty 桌面安装 | `./bootstrap.sh --terminal=kitty` | 安装固定版本 kitty，并部署 Kitty 配置与通用工具；`--terminal=both` 同时安装 Tabby |
 | 无桌面安装 | `./bootstrap.sh --headless` | 同样安装命令行工具并构建 Gitoui、SSHub，跳过 Tabby、桌面字体和 Yazi 字形插件 |
-| 系统依赖已备齐 | `./bootstrap.sh --skip-apt` | 跳过 APT，继续下载、构建和部署。提前准备 Python 3.10+、`zsh`、`libdbus-1-dev` 和 Rust/Cargo，桌面模式还需要 `tabby` |
+| 系统依赖已备齐 | `./bootstrap.sh --skip-apt` | 跳过 APT，继续下载、构建和部署。提前准备 Python 3.10+、`zsh`、`libdbus-1-dev` 和 Rust/Cargo；选择 Tabby 时还需预装 `tabby` |
 | 仅部署配置 | `./install.sh` 或 `./install.sh --headless` | 写入配置。桌面模式部署本地 Tabby 插件，第三方 npm 插件由完整安装提供 |
+| 仅适配已有 kitty | `./install.sh --only kitty` | 只部署 kitty 配置、字体和必要的 Shell、tmux、Codex、Gitoui 入口 |
 | 检查安装 | `./install.sh doctor` 或 `./install.sh doctor --headless` | 列出主要可执行文件的位置，并按模式检查定制 tmux 和 Tabby 插件 |
 
 `--dry-run` 适用于安装预览和配置部署。部署会备份要替换的用户文件与链接，包括现有的 Codex 和 Tabby 配置。若需要手动备齐 APT 依赖，先用不带 `--skip-apt` 的预览查看依赖清单。桌面安装完成后运行 `tabby`，打开的本地配置默认使用 Zsh 登录 Shell。
@@ -61,7 +63,7 @@ exec zsh -l
 | 固定下载包 | Starship 1.26.0、Yazi 和 `ya` 26.9.1、ouch 0.8.3、Tudo 1.1.0、zoxide 0.10.0、fzf 0.75.0、eza 0.23.5、dust 1.2.6、btop 1.4.8、Atuin 18.24.3、bat 0.26.1、Glow 3.0.0、Node.js 22.23.5（含 npm） |
 | npm | Codex CLI 0.171.0 |
 | 本地构建 | tmux 使用随仓库分发的独立边框源码快照和 Kael 补丁；Gitoui 0.5.5 和 SSHub 0.22.3 使用固定源码与本地补丁 |
-| 桌面组件 | Tabby 1.0.238、4 个锁定版本的 npm 插件、2 个本地插件、2 套字体 |
+| 桌面组件 | Tabby 1.0.238 或 kitty 0.51.1；Tabby 有 5 个锁定版本的 npm 插件和 2 个本地插件，两种终端均使用配套字体 |
 
 安装器校验下载包的 SHA-256。可在 [下载清单](libexec/releases.tsv)和 [Tabby 插件锁文件](config/tabby/plugins/package-lock.json)中查询版本。
 
@@ -138,6 +140,8 @@ kael-tmux attach-session -t dev
 
 第一条命令新建或进入 `dev`。按 `Ctrl+B`、`d` 暂离后，再运行其余命令查看和恢复会话。在 tmux 外直接运行 `kael-tmux` 会新建或进入 `work`。已位于 Kael 会话时，启动器复用当前套接字，通常可直接运行 `kael-tmux list-windows` 或 `kael-tmux list-panes`。
 
+按 `Ctrl+B`、`Shift+O` 打开 SessionX 弹窗，可模糊搜索并预览会话。当前会话的右侧预览列出窗口和窗格，其他会话还显示近期输出。按 `Enter` 切换；输入新名称后按 `Enter` 可创建会话，按 `?` 切换预览。插件固定在 [vendor/tmux-sessionx/](vendor/tmux-sessionx/) 并随配置部署，无需 TPM；外观和快捷键在 [tmux.conf](config/tmux/tmux.conf) 中设置。
+
 | 按 `Ctrl+B` 后再按 | 操作 |
 | --- | --- |
 | `c`、`n` 或 `p` | 新建窗口，或切换到下一个／上一个窗口 |
@@ -149,9 +153,9 @@ kael-tmux attach-session -t dev
 | `d` | 暂离会话 |
 | `?` | 查看当前键绑定 |
 
-### 边框、状态栏与 Sixel
+### 边框、状态栏与图像
 
-平铺和浮动窗格均使用独立边框。右键窗格可分屏、交换、标记或调整浮动窗格的大小与位置。活动窗格同时满足多个状态时，基础边框颜色按下表从上到下取第一个匹配项。
+平铺和浮动窗格均使用独立边框。按 `Ctrl+B` 再按大写 `F`，或在右键菜单选择 Float，可将活动窗格切换为居中的悬浮窗。默认外框宽、高分别为 tmux 工作区宽、高的 80%，不含状态栏，按整列和整行取整。可以手动移动或调整大小，切回平铺时按当前布局归位。右键窗格可分屏、交换、标记或调整浮动窗格的大小与位置。活动窗格同时满足多个状态时，基础边框颜色按下表从上到下取第一个匹配项。
 
 | 窗格状态 | 边框颜色 | 触发条件与效果 |
 | --- | --- | --- |
@@ -168,12 +172,18 @@ kael-tmux attach-session -t dev
 
 底部状态栏沿用活动窗格基础边框的强调色，显示会话、窗口、前缀状态和当前路径，并读取本机的 Git、CPU、内存、磁盘、主机名和时间信息。窄窗口会压缩字段，识别到前台 Codex 或 Claude 时会显示相应标识。
 
-普通模式使用 `kael-borders`，Sixel 图像模式使用 `kael-borders-sixel`。Tabby 下自动选择 Sixel。可在 tmux 外用 `KAEL_TMUX_MODE=plain kael-tmux new-session -A -s dev` 强制普通模式，或在支持 Sixel 的客户端用 `KAEL_TMUX_MODE=sixel kael-tmux new-session -A -s dev` 选择图像模式。查看对应会话时须使用相同模式。
+Tabby Canvas 中，新建窗口的标签展开，关闭时收拢，耗时 235 毫秒。活动标签与左侧会话、Prefix 使用相同的箭头轮廓。非活动标签之间的小箭头两端渐隐，高亮滑过时自动淡出。柔光偶尔斜向扫过整个活动标签，文字和图标保持清晰。会话标签和图标随活动窗格配色在 300 毫秒内过渡，渐变背景用 620 毫秒跟随。资源字段之间使用两端渐隐的细线。CPU、GPU、内存和磁盘百分比只滚动变化的数位，上升时向上，下降时向下，百分号保持静止。
 
-在会话内运行下列命令检查图像能力和当前窗格。客户端支持 Sixel 时，第一条输出中的两项应包含 `1` 和 `sixel`。
+活动窗口底色在 320 毫秒内拉伸并滑到目标标签。按下 `Ctrl+B` 时，Prefix 标识在 165 毫秒内弹性展开，退出前缀模式时收回。CPU 和 NVIDIA GPU 采用 btop 风格点阵，每秒约更新一次。百分比为一、二、三位数时，图表分别显示最近 20、18、16 次采样。只留一格分隔，百分比右侧保持对齐。多张显卡取最高利用率，读不到 GPU 数据时隐藏该项。空间不足时优先收起曲线，其他渲染器使用盲文点阵字符。
+
+非活动窗口的琥珀色光点表示后台活动，橙红色表示响铃，薄荷绿和红色分别表示 Kael 任务成功和失败。任务结果来自 `kael-tmux task run` 或显式的 `done`、`fail` 事件。进入窗口后通知清除。将 `kaelEffects.statusMotion` 设为 `false` 并重启 Tabby 可恢复原生静态状态栏。
+
+普通模式使用 `kael-borders`，Tabby 的 Sixel 模式使用 `kael-borders-sixel`，kitty 图像模式使用 `kael-borders-kitty`。启动器会按终端自动选择，也可在 tmux 外设置 `KAEL_TMUX_MODE=plain|sixel|kitty`。三个模式使用不同套接字，查看原有会话时须使用相同模式。kitty 模式允许 Kitty 图像透传，以供全屏 Codex 预览使用。
+
+在会话内运行下列命令检查图像能力和当前窗格。图像构建的第一项应为 `1`；Tabby 客户端应包含 `sixel`，kitty 客户端应包含 `kittygraphics`。
 
 ```sh
-kael-tmux display-message -p '#{sixel_support} #{client_termfeatures}'
+kael-tmux display-message -p '#{image_support} #{client_termfeatures} #{allow-passthrough}'
 kael-tmux list-panes -F '#{pane_index} #{pane_title} #{pane_current_command}'
 ```
 
@@ -201,6 +211,22 @@ kael-tmux -V
 | `Alt+W`、`Alt+A`、`Alt+S`、`Alt+D` | 在 Tabby 窗格间切换焦点 |
 | `Ctrl+Alt+Enter` | 最大化或恢复当前 Tabby 窗格 |
 
+Tabby Canvas 默认启用液态光标。下划线两端平直。移动一两格时光标轻微伸缩。远距离移动和跨 tmux 分屏时，光标快速接近落点，拖影沿光标轮廓收拢，抵达目标后恢复窗格裁剪。程序可以请求下划线、竖线或方块，启用光标闪烁时采用 1.8 秒呼吸周期。失焦、系统开启减少动态效果、独立全屏编辑器或识别到 Vim 标题时使用原生光标。将 `config.yaml` 中的 `kaelEffects.liquidCursor` 设为 `false` 并重启 Tabby 可单独关闭。
+
+输入文字后，新上屏的字形会泛起约 245 毫秒的微光。中文输入法在选字提交后触发。粘贴和无回显输入不会主动触发，跨行或回显超过 350 毫秒时会跳过。将 `kaelEffects.typingGlow` 设为 `false` 并重启 Tabby 可单独关闭。
+
+回车提交命令时，光标先收缩再舒展，柔光沿命令上方 Starship 信息行的图标和文字笔画从右向左传递，旧光标淡出。空命令只有光标脉冲，`clear` 沿用清屏坠落。支持 Starship 信息行折行，输入的命令和自动建议保持原色。其他可识别的 Shell 提示符只显示光标反馈。将 `kaelEffects.enterFeedback` 设为 `false` 并重启 Tabby 可单独关闭。
+
+按 Backspace、Delete 或用 Ctrl+U、Ctrl+K、Ctrl+W 删除文字时，已删除的可见字符会从原位加速下落，约 0.35 秒后淡出。只处理终端实际收到、在 400 毫秒内回显的同行删除。Tabby 已占用的快捷键仍按原绑定执行。将 `kaelEffects.deleteFall` 设为 `false` 并重启可单独关闭。
+
+按 Ctrl+L 或提交以单词 `clear` 结尾的行时，可见文字会以原来的前景色坠落，清屏后最多可见 0.6 秒。普通 Tabby 覆盖当前可视区域，Kael tmux 仅覆盖光标所在的分屏。若备用屏幕上的边框信息不完整，则跳过本次动画。当前窗格连续 120 秒无输入后，全屏字符雨仅使用 `SPESBOTspesbot` 中的大小写字母，各列以不同速度竖直落下。[在浏览器中预览屏保](examples/spesbot.html)（本地打开，点击重播）。移动鼠标或打字即可退出，首次按键仍会发送到终端。在 `config.yaml` 中将 `kaelEffects.idleSeconds` 设为 `0` 可关闭屏保，将 `kaelEffects.enabled` 设为 `false` 可关闭清屏、屏保和分屏效果。修改后重启 Tabby。光标拖尾单独设置。
+
+Tabby 首次显示 Kael tmux 会话时（包括 `tmux attach` 和新建并进入会话），一道冰青色光带在 700 毫秒内从整个终端的中心向四周展开，包括标题、分割线和状态栏。闪动的符号沿同一道光带还原为原色文字。按键或点击可跳过，切换窗口与重绘不会重播。在 `kaelEffects` 下设置 `attachReveal: false` 并重启 Tabby 可单独关闭。
+
+Kael tmux 新建活动窗格时，微光从共享分割线的中点向两端展开，沿边框双向描边，原色微粒聚成提示符和文字。边框在 400 毫秒内完成描边与轻闪。若 Shell 较慢，插件在分屏后 1.1 秒内等待首批可见文字，随后单独播放 210 毫秒的聚合动画。开始输入即可跳过。关闭活动窗格时，文字从左到右碎成原色微粒，向右上方飘散。动画持续 520 毫秒，只覆盖原窗格的正文区域。切换焦点时流光在 0.3 秒内逐段点亮边框并避开标题。整圈亮起后，边框在 0.2 秒内轻闪一次，再从最亮处进入 4 秒呼吸周期。调整大小时只有移动的边缘轻微回弹。按 `Ctrl+B` 再按 `z` 切换最大化时，窗格沿纵向弧形轮廓舒展，左右并排时从下向上展开，380 毫秒后铺满工作区。再次操作沿原路径收回，动画中途可直接折返。文字保持原始像素大小，光标随内容移动，底部状态栏不参与缩放。切换 tmux 窗口时，新旧窗口按编号向左或向右同步滑动，耗时 320 毫秒。滑动途中切回原窗口会从当前位置折返。底部状态栏保持原位。切换焦点时，所有窗格的正文对比度和饱和度保持一致。按键或点击会立即结束过渡。
+
+这些效果依赖 Tabby Canvas、Kael 的独立边框和默认状态栏。悬浮和还原使用与 Zoom 相同的 380 毫秒纵向弧形过渡。拖动、手动缩放或边框不完整时跳过悬浮切换动画。将 `kaelEffects.paneMotion` 设为 `false` 可关闭整组分屏效果。修改后重启 Tabby。
+
 ### Tabby 插件
 
 桌面 Bootstrap 安装下表中的插件。启动后可在 **设置 → 插件** 核对。终端装饰插件随标签页加载，调整插件启用状态后重启 Tabby。
@@ -208,13 +234,31 @@ kael-tmux -V
 | 插件 | 用途 | 使用方法 |
 | --- | --- | --- |
 | `tabby-background` 2.2.4 | 背景图与界面字体 | 在插件设置添加背景。仓库中的背景列表为空，界面字体设为 SauceCodePro Nerd Font |
+| `tabby-cursor-trail` 0.2.1 | Kitty 风格光标拖影 | 默认关闭，可在 **设置 → Cursor trail** 启用 |
 | `tabby-highlight` 3.0.0 | 关键词着色与文本替换 | 在设置中查看高亮和替换配置，用 `printf '%s\n' 'ERROR WARN INFO' '错误 警告 信息'` 检查输出。按需选择或调整配置 |
 | `tabby-sftp-plus` 3.2.1 | SSH 标签页中的双栏文件管理、上传下载、书签和传输日志 | 当前配置禁用了 `sftp-plus`。启用后重启 Tabby，连接 SSH，在标签页工具栏打开 **SFTP+** |
 | `tabby-windy-quick-commands` 2.1.4 | 保存、查找并发送常用命令 | 按 `Ctrl+P` 打开抽屉，先保存 `git status --short` 并发送到当前终端。`Ctrl+Alt+H` 切换快捷键提示 |
 | `tabby-sync-output` 1.0.0 | 合并 DEC 2026 同步输出，减少 tmux 重绘时的光标闪动 | 自动应用。启动 `kael-tmux` 后切换窗格即可观察效果 |
-| `tabby-tmux-capsule-alignment` 1.0.0 | Canvas 下划线位置、状态栏色块、紧凑窗格边框和细线绘制 | 自动应用。在 Tabby 中运行 `kael-tmux` 并分屏，查看底部状态与边框 |
+| `tabby-tmux-capsule-alignment` 1.0.0 | Canvas 下划线位置、状态栏色块、紧凑窗格边框、细线绘制和光标闪烁 | 自动应用。tmux 边框动画重绘时，光标仍按 Tabby 的闪烁设置工作 |
 
 本地插件代码包含同步输出适配器与帧缓冲器，以及分别处理下划线、状态栏、窗格边框和细线的 Canvas 模块。`quick-cmds` 在禁用名单中，快捷命令由 Windy 插件提供。配置也保存了可选插件的键位，单独安装 AgentDeck 后可用 `Ctrl+L` 聚焦列表，使用兼容的 `tmuxPlugin` 时可用 `Ctrl+Shift+[` 或 `Ctrl+Shift+]` 切换窗口。[插件清单与本地代码](config/tabby/plugins/) · [SFTP+ 说明](https://github.com/10D24D/Tabby-SFTP-Plus) · [Windy Quick Commands 说明](https://github.com/windyy0/tabby-windy-quick-commands)
+
+## kitty 桌面终端
+
+运行 `kitty` 打开 Zsh 登录 Shell。`./bootstrap.sh --terminal=kitty` 可在新机器安装固定版本；本机已安装 kitty 时，用 `./install.sh --only kitty --dry-run` 预览，再运行 `./install.sh --only kitty`，最后用 `./install.sh doctor --terminal kitty` 检查。配置沿用 Tabby 的明暗调色板，以 Liberation Mono 显示 12.5 pt 正文，并增加行高、减轻深色背景下的笔画粗细。Kael 字体显示普通与多色图标；Starship 的彩色图标统一保留一个文字间隔。默认使用下划线光标，关闭拖尾。GNOME 的普通浅色外观使用 `no-preference-theme.auto.conf`。
+
+| 按键 | 操作 |
+| --- | --- |
+| `Ctrl+Shift+T` / `Ctrl+Shift+W` | 新建／关闭标签页 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab`、`Alt+1` 至 `Alt+0` | 切换或定位标签页 |
+| `Ctrl+D` / `Ctrl+S` | 在右侧／下方创建 kitty 窗格 |
+| `Alt+W/A/S/D` | 在 kitty 窗格间移动焦点 |
+| `Ctrl+Alt+Enter` | 临时放大窗格，再按一次恢复 |
+| `Ctrl+F` | 打开滚动历史，可在分页器中搜索 |
+
+kitty 的 `splits` 布局管理窗格；`Ctrl+A` 和 `Ctrl+W` 仍可供 Zsh 或 TUI 使用。
+
+在 kitty 中启动 `kael-tmux` 会进入专用的 Kitty 图像会话。Gitoui 的 Neovim 快捷键会在 tmux 中选择 `kitty-unicode` 渲染器；`md-render.nvim` 在 tmux 中使用直接上传适配器，以匹配定制 tmux 的图像协议实现。Codex 图片预览依赖 `./vendor/codex/build.sh` 产生的预览版，并要求 tmux 模式中开启全屏转录；`codex --no-alt-screen` 仍使用普通文本模式。从 Tabby 启动 Kitty 时，Kitty 子进程会清除旧的 tmux、Tabby 和 `NO_COLOR` 环境标记。Tabby 的关键词高亮、快捷命令与 Canvas 修饰插件没有直接对应的 kitty 插件。[Kitty 配置](config/kitty/) · [tmux Kitty 配置](config/tmux/kitty.conf)
 
 ## 编辑器
 
@@ -286,7 +330,7 @@ Kael 使用 Catppuccin Mocha 的定制配色，定制 Lualine、Snacks、Blink�
 | trouble.nvim | 汇总诊断与列表 | `Space x x` 打开诊断面板 |
 | todo-comments.nvim | 标记并检索 TODO、FIXME 等注释 | `Space s t` 打开 TODO 选择器 |
 | persistence.nvim | 保存和恢复编辑会话 | `Space q s` 恢复当前目录的会话 |
-| md-render.nvim | 在 Neovim 中实时预览 Markdown。Tabby 下通过 Sixel 显示图片，需要 FFmpeg 和 Chafa，Mermaid 还需要 `mmdc` | `Space m s` 打开右侧预览，切到预览窗口后按 `Ctrl+w c` 关闭，`Space m v` 切换当前窗口的源码和预览 |
+| md-render.nvim | 在 Neovim 中实时预览 Markdown。Tabby 下通过 Sixel 显示图片，需要 FFmpeg 和 Chafa；kitty 在 tmux 中改用 Kitty 协议直接上传。Mermaid 还需要 `mmdc` | `Space m s` 打开右侧预览，切到预览窗口后按 `Ctrl+w c` 关闭，`Space m v` 切换当前窗口的源码和预览 |
 | markdown.nvim | 编辑列表和任务，按标题导航 | `Space m n` 续写列表，`Space m x` 勾选任务，`Space m o` 打开目录 |
 | mkdnflow.nvim | 编辑表格，跟随笔记链接 | `Space m t f` 对齐表格，`Space m t r` 加行，`Space m t c` 加列，`Space m l` 跟随笔记链接 |
 | markdown-preview.nvim | 在浏览器中实时预览 Markdown | `Space m p` 切换预览，安装预览依赖需要 Node.js 和 npm |
@@ -329,7 +373,7 @@ gitoui --version
 gitoui --graph-renderer ascii -n 100
 ```
 
-安装路径为 `${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/gitoui`。Kael Zsh 会优先使用这个带补丁的版本；可用 `type -a gitoui` 检查实际执行路径。配置关闭 Gitoui 的自动更新检查，因为官方更新会安装未带本地补丁的二进制文件。只重建 Gitoui 时运行 `./vendor/gitoui/build.sh`。支持 Sixel 的客户端可运行 `gitoui --graph-renderer sixel`。LazyVim 的 Gitoui 快捷键会在兼容的 Sixel tmux 会话中打开新窗口，其他会话使用 Snacks 终端与文本图。
+安装路径为 `${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/gitoui`。Kael Zsh 会优先使用这个带补丁的版本；可用 `type -a gitoui` 检查实际执行路径。配置关闭 Gitoui 的自动更新检查，因为官方更新会安装未带本地补丁的二进制文件。只重建 Gitoui 时运行 `./vendor/gitoui/build.sh`。Tabby 可运行 `gitoui --graph-renderer sixel`；kitty 直连时用 `kitty`，在 tmux 内用 `kitty-unicode`，默认的 `auto` 会自行选择。LazyVim 的 Gitoui 快捷键会在兼容的 tmux 会话中按图像能力选择渲染器并打开新窗口，其他会话使用 Snacks 终端与文本图。
 
 | 要做什么 | 操作 |
 | --- | --- |
@@ -358,7 +402,7 @@ codex
 | --- | --- |
 | Codex 配置 | 部署到 `${CODEX_HOME:-$HOME/.codex}/config.toml`。随仓库提供 Ada 主题、`gpt-6.2-sol` 和 `xhigh` 推理设置，模型可用性取决于登录账户 |
 | Ada 状态栏提供器 | Python MCP 提供器显示当前模型、推理强度、可用的周额度和上下文余量，以及 Git 改动。打开仓库中的交互会话即可查看 |
-| Tabby 图片预览 | Zsh 包装器在 Tabby 本地标签页或兼容的 Sixel tmux 窗格中优先用 `~/.local/bin/codex` 启动全屏预览。用 `codex --no-alt-screen` 可保留终端滚动历史 |
+| 终端图片预览 | Zsh 包装器在 Tabby/Sixel 或 kitty/Kitty 图像环境中优先使用已构建的预览版启动全屏预览。用 `codex --no-alt-screen` 可保留终端滚动历史 |
 
 安装自适应侧栏预览需要 Rust 1.99.1 和 `libcap-dev`、`libssl-dev` 开发包。用以下命令构建并手动启动预览版。侧栏图片会随可用宽高等比缩放，长边上限为 768 像素。
 
@@ -413,14 +457,15 @@ tudo
 
 ### 配置位置
 
-下表使用默认目录。部署接受 `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME`、`XDG_CACHE_HOME`；Zsh 入口跟随 `ZDOTDIR`，Codex 和 Tabby 可使用 `CODEX_HOME`、`TABBY_CONFIG_DIRECTORY`，Atuin 配置路径优先取 `ATUIN_CONFIG_DIR`，其次取 `ATUIN_HOME`。
+下表使用默认目录。部署接受 `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME`、`XDG_CACHE_HOME`；Zsh 入口跟随 `ZDOTDIR`，Codex、Tabby 和 kitty 可分别使用 `CODEX_HOME`、`TABBY_CONFIG_DIRECTORY` 和 `KITTY_CONFIG_DIRECTORY`，Atuin 配置路径优先取 `ATUIN_CONFIG_DIR`，其次取 `ATUIN_HOME`。
 
 | 模块 | 仓库入口 | 默认部署位置 |
 | --- | --- | --- |
 | Zsh | [config/zsh/](config/zsh/) | `~/.zshrc` 加载 `~/.config/kael-terminal/terminal-tools.zsh`，个人设置写入同目录的 `local.zsh` |
-| Starship / Atuin | [starship](config/starship/) · [atuin](config/atuin/) | `~/.config/starship.toml`、`~/.config/starship/git-host.py`、`~/.atuin/config.toml` |
+| Starship / Atuin | [starship](config/starship/) · [atuin](config/atuin/) | `~/.config/starship.toml`、kitty 专用的 `~/.config/starship-kitty.toml`、`~/.config/starship/git-host.py`、`~/.atuin/config.toml` |
 | tmux | [config/tmux/](config/tmux/) · [启动器](bin/kael-tmux) | `~/.tmux.conf`、`~/.config/tmux/`、`~/.local/share/kael-terminal/bin/kael-tmux` |
 | Tabby | [config/tabby/](config/tabby/) | `~/.config/tabby/config.yaml` 和 `~/.config/tabby/plugins/`，包含插件链接 |
+| kitty | [config/kitty/](config/kitty/) | `~/.config/kitty/kitty.conf`、自动明暗主题与用户应用菜单入口 |
 | Vim / Neovim | [vim](config/vim/) · [nvim](config/nvim/) | `~/.vimrc`、`~/.config/nvim/` |
 | Yazi / Glow / btop | [yazi](config/yazi/) · [glow](config/glow/) · [btop](config/btop/) | `~/.config/` 下各自的应用目录 |
 | ouch | [下载清单](libexec/releases.tsv) · [Yazi 插件配置](config/yazi/plugin-settings/ouch/) | `~/.local/share/kael-terminal/bin/ouch`，补全和手册位于同一 Kael 数据目录的 `share/` 下 |
@@ -432,13 +477,14 @@ tudo
 
 ### 字体与资源生成
 
-无需构建即可使用随桌面部署提供的字体。**Kael Starship Prompt Icons** 包含工具图标、单色警告与闪电字形，并补充 tmux、Yazi 和 Neovim 所需的符号。**SauceCodePro Nerd Font Mono** 提供常规和粗体的等宽 Nerd Font 字形，也是部分生成脚本的来源。**Liberation Mono** 是 Tabby 配置中的普通字符后备字体。
+无需构建即可使用随桌面部署提供的字体。**Kael Starship Prompt Icons** 包含工具图标、闪电字形及 tmux、Yazi 和 Neovim 所需的符号。警告符号 `⚠️` 交给普通文字字体链回退显示；Liberation Mono 本身不包含该字形。**Kael Kitty Color Icons** 为 kitty 的 Starship 与 tmux 状态栏提供多色图标变体；kitty 将较少使用的算盘 Emoji `🧮` 用作这些变体的基字符。**SauceCodePro Nerd Font Mono** 提供常规和粗体的等宽 Nerd Font 字形，也是部分生成脚本的来源。**Liberation Mono** 是 kitty 的正文字体，也是 Tabby 的普通字符后备字体。
 
-如果要改字形，准备 Python 3.11 或更新版本，在虚拟环境中用 `python -m pip install fonttools` 安装依赖。写入仓库字体的脚本执行后，用 `git status --short` 检查生成内容，再重新部署字体并重开 Tabby。
+如果要改字形，准备 Python 3.11 或更新版本，在虚拟环境中用 `python -m pip install fonttools` 安装依赖。写入仓库字体的脚本执行后，用 `git status --short` 检查生成内容，再重新部署字体并重开终端。
 
 | 脚本 | 用法 | 输出 |
 | --- | --- | --- |
-| [build-terminal-icons.py](libexec/build-terminal-icons.py) | `python3 libexec/build-terminal-icons.py /tmp/kael-font-preview` | 向指定目录生成带单色警告和闪电的常规与粗体字库 |
+| [build-terminal-icons.py](libexec/build-terminal-icons.py) | `python3 libexec/build-terminal-icons.py /tmp/kael-font-preview` | 向指定目录生成补充闪电等符号的常规与粗体字库；警告符号由普通文字字体链回退显示 |
+| [build-kitty-color-icons.py](libexec/build-kitty-color-icons.py) | `python3 libexec/build-kitty-color-icons.py` | 从原字体和 Starship 配置重新生成 Kitty 彩色字库、图标映射、Starship 配置与 tmux 状态图标 |
 | [size-starship-monochrome-icons.py](libexec/size-starship-monochrome-icons.py) | `python3 libexec/size-starship-monochrome-icons.py` | 按 Starship 配置将单色图标调整到参考大小，更新仓库字体 |
 | [build-yazi-icons.py](libexec/build-yazi-icons.py) | `python3 libexec/build-yazi-icons.py /path/to/yazi/yazi-config/preset` | 从 Yazi 的 preset 生成配套字体、明暗图标配置和 Lua 别名 |
 | [build-nvim-statusline-icons.py](libexec/build-nvim-statusline-icons.py) | 安装 Neovim 和 LazyVim 插件后，运行 `python3 libexec/build-nvim-statusline-icons.py`。用 `--help` 查看如何指定插件路径 | 读取 mini.icons 和 Which-key，更新仓库字体与 Neovim 图标清单 |
@@ -457,8 +503,8 @@ tudo
 | --- | --- |
 | 新命令找不到 | 用 `./install.sh doctor` 查看安装路径，执行 `exec zsh -l` 后用 `command -v 工具名` 确认。Neovim 需单独检查版本 |
 | 找不到 tmux 会话 | 从启动会话时的终端运行 `kael-tmux list-sessions`，或在 tmux 外用原来的 `KAEL_TMUX_MODE` 选择对应套接字。可用 `KAEL_TMUX_BIN` 指向兼容构建 |
-| 图标缺失或边框错位 | 用 `fc-match 'Kael Starship Prompt Icons'` 确认字体。Tabby 设置应使用 xterm Canvas、Kael 字体和本地边框插件。修改后重启 Tabby |
-| Gitoui 或 Codex 图片只显示文本或不可用 | 在 Tabby 中启用 Sixel，并在 tmux 中查询 `#{sixel_support}` 和 `#{client_termfeatures}`。Gitoui 可用 `--graph-renderer ascii` 查看文本提交图 |
+| 图标缺失或边框错位 | 用 `fc-match 'Kael Starship Prompt Icons'` 确认字体。Tabby 检查 xterm Canvas 与本地边框插件；kitty 检查 `symbol_map`。修改后重启终端 |
+| Gitoui 或 Codex 图片只显示文本或不可用 | 在 tmux 中查询 `#{image_support}`、`#{client_termfeatures}`；Tabby 应有 `sixel`，kitty 应有 `kittygraphics`，Codex 还需 `allow-passthrough=all` 与预览版。Gitoui 可用 `--graph-renderer ascii` 查看文本图 |
 | Neovim 未加载 LazyVim 或语言功能 | 检查 `nvim --version`、`tree-sitter --version`、`:Lazy`、`:checkhealth` 和 `:Mason`。有自定义 Neovim 配置时先检查部署预览 |
 | Tabby 第三方插件缺失 | 退出 Tabby 后运行桌面 `./bootstrap.sh`，再用 `./install.sh doctor` 检查链接与插件文件 |
 | TUI 收不到某个组合键 | 在 Tabby **设置 → 快捷键**检查按键是否已绑定。例如 `Ctrl+S` 用于向下分屏，`Ctrl+Space` 用于切换窗口显示。调整冲突项后再试 |

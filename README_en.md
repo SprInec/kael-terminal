@@ -8,9 +8,9 @@
 [![Ubuntu and Debian support](https://img.shields.io/badge/Linux-Ubuntu%20%2B%20Debian-355E8D?style=flat-square)](#system-requirements)
 [![x86_64 and aarch64 support](https://img.shields.io/badge/Arch-x86__64%20%2B%20aarch64-635B9A?style=flat-square)](#system-requirements)
 
-A terminal workspace for Ubuntu and Debian. Navigate projects with Zsh and Starship, keep work running in a customized tmux session, and browse files, edit code, and review commits with Yazi, Vim, Neovim, and Gitoui. Desktop setup includes Tabby, Sixel image rendering, and matching fonts. Headless setup is available for servers.
+A terminal workspace for Ubuntu and Debian. Navigate projects with Zsh and Starship, keep work running in a customized tmux session, and browse files, edit code, and review commits with Yazi, Vim, Neovim, and Gitoui. Desktop setup can use Tabby with Sixel or kitty with the Kitty graphics protocol. Headless setup is available for servers.
 
-[Installation](#installation) · [Shell and navigation](#shell-and-navigation) · [Finding and reading files](#finding-and-reading-files) · [tmux sessions](#tmux-sessions) · [Tabby desktop terminal](#tabby-desktop-terminal) · [Editors](#editors) · [Git and Gitoui](#git-and-gitoui) · [Codex CLI](#codex-cli) · [Tasks and notes](#tasks-and-notes) · [System tools and runtimes](#system-tools-and-runtimes) · [Configuration and maintenance](#configuration-and-maintenance)
+[Installation](#installation) · [Shell and navigation](#shell-and-navigation) · [Finding and reading files](#finding-and-reading-files) · [tmux sessions](#tmux-sessions) · [Tabby desktop terminal](#tabby-desktop-terminal) · [kitty desktop terminal](#kitty-desktop-terminal) · [Editors](#editors) · [Git and Gitoui](#git-and-gitoui) · [Codex CLI](#codex-cli) · [Tasks and notes](#tasks-and-notes) · [System tools and runtimes](#system-tools-and-runtimes) · [Configuration and maintenance](#configuration-and-maintenance)
 
 </div>
 
@@ -23,7 +23,7 @@ A terminal workspace for Ubuntu and Debian. Navigate projects with Zsh and Stars
 | OS and architecture | Ubuntu or Debian with APT, on `x86_64` or `aarch64` |
 | Installer | Git, Bash, and Python 3.10 or later. Run as your regular user. The script calls `sudo` for system package installation |
 | Network | Full installation needs access to APT repositories, GitHub, Node.js downloads, npm, and the Cargo registry |
-| Desktop environment | The default installer sets up Tabby and fonts. Quit Tabby before deployment |
+| Desktop environment | The default installer sets up Tabby and fonts. Use `--terminal=kitty` or `--terminal=both` to select kitty. Quit running terminals before deployment |
 | Rust toolchain | The default installation builds Gitoui and SSHub. Install Rust and Cargo first. Gitoui requires Rust 1.88+; both builds were tested with 1.97.1 |
 | Optional components | Install Neovim and the Tree-sitter CLI separately. Conda integration uses an existing `~/anaconda3` installation |
 
@@ -45,9 +45,11 @@ On an SSH host or a system without a desktop, preview with `./bootstrap.sh --hea
 | Scenario | Command | Result |
 | --- | --- | --- |
 | Full desktop installation | `./bootstrap.sh` | Installs system dependencies and pinned tools, builds tmux, Gitoui, and SSHub, then deploys Tabby, configuration, and fonts |
+| kitty desktop installation | `./bootstrap.sh --terminal=kitty` | Installs pinned kitty and deploys its configuration and shared tools; `--terminal=both` installs Tabby too |
 | Headless installation | `./bootstrap.sh --headless` | Also installs command-line tools and builds Gitoui and SSHub, skipping Tabby, desktop fonts, and the Yazi glyph plugin |
-| System dependencies already installed | `./bootstrap.sh --skip-apt` | Skips APT and continues with downloads, builds, and deployment. Requires Python 3.10+, `zsh`, `libdbus-1-dev`, and Rust/Cargo. Desktop mode also requires `tabby` |
+| System dependencies already installed | `./bootstrap.sh --skip-apt` | Skips APT and continues with downloads, builds, and deployment. Requires Python 3.10+, `zsh`, `libdbus-1-dev`, and Rust/Cargo. Tabby mode also requires `tabby` |
 | Configuration only | `./install.sh` or `./install.sh --headless` | Deploys configuration. Desktop mode deploys the local Tabby plugins. The full installer supplies third-party npm plugins |
+| Adapt an existing kitty | `./install.sh --only kitty` | Deploys kitty configuration, fonts, and the required Shell, tmux, Codex, and Gitoui entry points |
 | Check installation | `./install.sh doctor` or `./install.sh doctor --headless` | Reports the locations of the main executables and checks the custom tmux build and applicable Tabby plugins |
 
 Use `--dry-run` to preview installation or configuration deployment. Deployment backs up user files and links it replaces, including existing Codex and Tabby configuration. To prepare the APT dependencies manually, run the preview without `--skip-apt` to see the package list. After desktop installation, launch `tabby`. Its default local profile opens a Zsh login shell.
@@ -61,7 +63,7 @@ These versions come from the repository's download manifest and build scripts. S
 | Pinned downloads | Starship 1.26.0, Yazi and `ya` 26.9.1, ouch 0.8.3, Tudo 1.1.0, zoxide 0.10.0, fzf 0.75.0, eza 0.23.5, dust 1.2.6, btop 1.4.8, Atuin 18.24.3, bat 0.26.1, Glow 3.0.0, Node.js 22.23.5 with npm |
 | npm | Codex CLI 0.171.0 |
 | Local build | tmux from the bundled independent-borders source and Kael patch; Gitoui 0.5.5 and SSHub 0.22.3 from pinned sources and local patches |
-| Desktop components | Tabby 1.0.238, four pinned npm plugins, two local plugins, and two bundled font families |
+| Desktop components | Tabby 1.0.238 or kitty 0.51.1; Tabby has five pinned npm plugins and two local plugins, and both terminals use the bundled fonts |
 
 The installer checks the SHA-256 of download archives. See the [download manifest](libexec/releases.tsv) and [Tabby plugin lockfile](config/tabby/plugins/package-lock.json).
 
@@ -138,6 +140,8 @@ kael-tmux attach-session -t dev
 
 The first command creates or attaches to `dev`. Detach with `Ctrl+B`, then `d`. Use the remaining commands to list and resume sessions. Running `kael-tmux` without arguments outside tmux creates or attaches to `work`. Inside a Kael session, the launcher uses the current socket, so `kael-tmux list-windows` and `kael-tmux list-panes` operate on the active server.
 
+Press `Ctrl+B`, then `Shift+O` to open the SessionX popup and fuzzy-search sessions with previews. The preview lists windows and panes for the current session, and recent output for other sessions. Press `Enter` to switch; type a new name and press `Enter` to create a session, or press `?` to toggle the preview. The plugin is pinned in [vendor/tmux-sessionx/](vendor/tmux-sessionx/) and deployed with the configuration, without TPM. Its appearance and shortcut are set in [tmux.conf](config/tmux/tmux.conf).
+
 | Press after `Ctrl+B` | Action |
 | --- | --- |
 | `c`, `n`, or `p` | Create a window, or switch to the next or previous one |
@@ -149,9 +153,9 @@ The first command creates or attaches to `dev`. Detach with `Ctrl+B`, then `d`. 
 | `d` | Detach |
 | `?` | Show the active key bindings |
 
-### Pane borders, status line, and Sixel
+### Pane borders, status line, and images
 
-Tiled and floating panes have independent borders. Right-click a pane to split, swap, mark, or move and resize floating panes. When more than one state applies to the active pane, the first matching row determines its base border color.
+Tiled and floating panes have independent borders. Press `Ctrl+B`, then uppercase `F`, or choose Float from the context menu to center the pane at 80% of the workspace width and height. These dimensions include the frame, exclude the status bar and round down to whole cells. The pane remains movable and resizable. Right-click a pane to split, swap, mark, or move and resize floating panes. When more than one state applies to the active pane, the first matching row determines its base border color.
 
 | Pane state | Border color | Trigger and effect |
 | --- | --- | --- |
@@ -168,12 +172,18 @@ When tmux detects transfer progress, the border fills clockwise. Run `kael-tmux 
 
 The bottom status line takes its accent from the active pane's base border. It shows the session, windows, prefix state, and current path, and reads local Git status, CPU, memory, disk, hostname, and time. The layout contracts in narrow terminals and shows a Codex or Claude icon when it recognizes the foreground process.
 
-Plain mode uses `kael-borders`. Sixel mode uses `kael-borders-sixel` and is selected automatically inside Tabby. From outside tmux, run `KAEL_TMUX_MODE=plain kael-tmux new-session -A -s dev` to select plain mode, or `KAEL_TMUX_MODE=sixel kael-tmux new-session -A -s dev` from a Sixel-capable client. Use the same mode to find the session again.
+In Tabby Canvas, window labels expand and contract over 235 ms. The active tab follows the same Powerline contour as the session and Prefix badges. Small, tapered chevrons between inactive tabs fade as the highlight passes. A soft diagonal sheen occasionally crosses the full active label behind its text and icons. The session badge and icons interpolate to the active pane palette over 300 ms, and the background gradient follows over 620 ms. Tapered separators divide the resource fields. Changed digits in CPU, GPU, memory and disk usage roll upward on increases and downward on decreases, keeping the percent sign stationary.
 
-Inside a session, run these commands to check image support and inspect the current panes. For a Sixel-capable client, the first command should report `1` and include `sixel` in the feature list.
+The active window highlight stretches and slides for 320 ms. The Prefix badge expands and retracts in 165 ms. CPU and NVIDIA GPU pixel graphs update about once a second. One-, two- and three-digit percentages leave room for 20, 18 and 16 samples respectively, with one separating space and a fixed right edge. The GPU percentage uses the busiest device. No GPU reading means no GPU segment. Narrow terminals hide graphs first. Other renderers use Braille dot patterns.
+
+Inactive windows show an amber dot for activity, salmon for a bell, mint for successful Kael tasks and red for failures. Task results come from `kael-tmux task run` or explicit `done` and `fail` events. Visiting the window clears its notification. Set `kaelEffects.statusMotion` to `false` and restart Tabby for native static status rendering.
+
+Plain mode uses `kael-borders`, Tabby Sixel mode uses `kael-borders-sixel`, and kitty graphics mode uses `kael-borders-kitty`. The launcher selects a mode from the terminal automatically. Outside tmux, set `KAEL_TMUX_MODE=plain|sixel|kitty` to override it. The three modes use separate sockets, so use the same mode to reattach. Kitty mode enables image passthrough for fullscreen Codex previews.
+
+Inside a session, run these commands to check image support and inspect the current panes. The first value should be `1`; Tabby should report `sixel` and kitty should report `kittygraphics` in the feature list.
 
 ```sh
-kael-tmux display-message -p '#{sixel_support} #{client_termfeatures}'
+kael-tmux display-message -p '#{image_support} #{client_termfeatures} #{allow-passthrough}'
 kael-tmux list-panes -F '#{pane_index} #{pane_title} #{pane_current_command}'
 ```
 
@@ -201,6 +211,22 @@ Run `tabby` to open the default `/usr/bin/zsh -l` profile. It uses xterm Canvas,
 | `Alt+W`, `Alt+A`, `Alt+S`, `Alt+D` | Move focus among Tabby panes |
 | `Ctrl+Alt+Enter` | Maximize or restore the current Tabby pane |
 
+Tabby Canvas enables a liquid cursor by default. The underline has square ends. One or two cells of movement produce a slight stretch. On longer moves and tmux pane switches, the cursor approaches its target quickly while a trail follows its shape and fades. Pane clipping resumes on arrival. Applications can request an underline, bar or block. Blinking uses a 1.8-second breathing cycle. Unfocused terminals, reduced motion, standalone alternate screens and detected Vim pane titles use the native cursor. Set `kaelEffects.liquidCursor` to `false` in `config.yaml` and restart Tabby to disable it.
+
+Newly typed glyphs glow for 245 ms after they appear. IME text triggers the glow on commit. Pasting and input without echo do not trigger it. Line wraps and echoes delayed by more than 350 ms are skipped. Set `kaelEffects.typingGlow` to `false` and restart Tabby to disable it.
+
+On Enter, the cursor contracts and expands, a highlight travels from right to left over the Starship information line above the command, and the old cursor fades out. Empty commands only pulse. The `clear` command keeps its falling text effect. Wrapped Starship headers are followed across visible lines. The command and autosuggestions stay unchanged. Other recognized shell prompts receive cursor feedback only. Set `kaelEffects.enterFeedback` to `false` and restart Tabby to disable it.
+
+Backspace, Delete, Ctrl+U, Ctrl+K and Ctrl+W make deleted visible characters fall and fade in about 350 ms. This applies to same-line edits that reach the terminal and echo within 400 ms. Tabby shortcuts keep their existing bindings. Set `kaelEffects.deleteFall` to `false` and restart Tabby to disable it.
+
+Pressing Ctrl+L or submitting a line ending in the word `clear` makes visible text fall in its original colors for up to 0.6 seconds. This covers the visible terminal in Tabby and only the focused pane in Kael tmux. It skips the animation when pane borders are unavailable on the alternate screen. After 120 seconds of inactivity, full-screen rain uses only the letters in `SPESBOTspesbot`, falling vertically at different speeds. Open the [local preview](examples/spesbot.html) in a browser and click to replay. Move the mouse or type to dismiss them. The first key still reaches the terminal. In `config.yaml`, set `kaelEffects.idleSeconds` to `0` to disable the screensaver or `kaelEffects.enabled` to `false` to disable clearing, the screensaver and pane effects. Restart Tabby after editing. Cursor trails have separate settings.
+
+When Tabby first displays a Kael tmux session, including `tmux attach` and newly created sessions, a single 700 ms cyan wave reveals the original text from the center of the terminal out to all four corners, including titles, dividers and the status bar. Type or click to skip. Window changes and redraws do not replay the animation. Set `attachReveal: false` under `kaelEffects` and restart Tabby to disable it.
+
+New active Kael tmux panes open from the midpoint of the divider. Two lights trace the frame in opposite directions, while particles gather into the original text. The border finishes with a soft flash at 400 ms. If the shell is slow, the plugin waits up to 1.1 seconds after the split for visible text and plays the 210 ms assembly independently. Typing skips the effect. When the active pane closes, its text dissolves from left to right into grains of the original ink colors. The particles drift upward and right for 520 ms, clipped to the original pane interior. A 300 ms sweep lights the focused border section by section, skipping the title. The whole border flashes once over 200 ms, then starts a four-second breathing cycle at peak brightness. Only the moving edge rebounds on resize. Press `Ctrl+B`, then `z`, to expand a pane vertically along a curved silhouette (upward for side-by-side panes) over 380 ms. Restore follows the same path in reverse, including mid-animation. Text stays at native resolution and the cursor travels with it. The status bar stays outside the animation. Both tmux windows slide together by index over 320 ms. Switching back mid-slide reverses the transition from its current position. The status bar stays in place. All panes retain the same text contrast and saturation when focus changes. Typing or clicking interrupts a transition.
+
+These effects use Tabby Canvas, Kael independent borders and the default status bar. Float and tile use the same 380 ms vertical curve as Zoom. Dragging, manual resizing and incomplete frames skip this transition. Set `kaelEffects.paneMotion` to `false` to disable the group. Restart Tabby after editing.
+
 ### Tabby plugins
 
 Desktop Bootstrap installs the plugins below. Verify them under **Settings → Plugins**. Terminal decorators load with the tab. Restart Tabby after changing which plugins are enabled.
@@ -208,13 +234,31 @@ Desktop Bootstrap installs the plugins below. Verify them under **Settings → P
 | Plugin | Purpose | How to use it |
 | --- | --- | --- |
 | `tabby-background` 2.2.4 | Background images and UI font | Add a background in the plugin settings. The repository starts with an empty background list and selects SauceCodePro Nerd Font for the UI |
+| `tabby-cursor-trail` 0.2.1 | Kitty-style cursor trail | Disabled by default. Enable under **Settings → Cursor trail** |
 | `tabby-highlight` 3.0.0 | Keyword highlighting and text replacement | Review the highlight and replacement profiles in Settings. Test the output with `printf '%s\n' 'ERROR WARN INFO' '错误 警告 信息'` and select or adjust the profiles as needed |
 | `tabby-sftp-plus` 3.2.1 | Dual-pane file management, uploads, downloads, bookmarks, and transfer logs in SSH tabs | The supplied configuration disables `sftp-plus`. Enable it, restart Tabby, connect over SSH, and open **SFTP+** from the tab toolbar |
 | `tabby-windy-quick-commands` 2.1.4 | Save, find, and send reusable commands | Open the drawer with `Ctrl+P`. Try saving `git status --short` and sending it to the active terminal. Use `Ctrl+Alt+H` for shortcut hints |
 | `tabby-sync-output` 1.0.0 | Batches DEC 2026 synchronized output to reduce cursor flicker during tmux redraws | Applies automatically. Run `kael-tmux` and switch panes to see it in use |
-| `tabby-tmux-capsule-alignment` 1.0.0 | Positions Canvas underlines and renders status backgrounds, compact borders, and thin lines | Applies automatically. Start `kael-tmux` in Tabby and split a pane to see the status line and borders |
+| `tabby-tmux-capsule-alignment` 1.0.0 | Positions Canvas underlines and renders status backgrounds, compact borders, thin lines, and cursor blinking | Applies automatically. The cursor keeps blinking during animated tmux border redraws |
 
 The local plugin sources include the synchronized output adapter and frame buffer, plus Canvas modules for underlines, the status line, pane borders, and thin lines. `quick-cmds` is disabled, and Windy provides quick commands. The configuration also includes shortcuts for separately installed plugins. In AgentDeck, `Ctrl+L` focuses the list. With a compatible `tmuxPlugin`, use `Ctrl+Shift+[` or `Ctrl+Shift+]` to change windows. [Plugin manifest and local sources](config/tabby/plugins/) · [SFTP+ guide](https://github.com/10D24D/Tabby-SFTP-Plus/blob/main/README.en.md) · [Windy Quick Commands guide](https://github.com/windyy0/tabby-windy-quick-commands/blob/main/README.en.md)
+
+## kitty desktop terminal
+
+Run `kitty` for a Zsh login shell. On a new machine, `./bootstrap.sh --terminal=kitty` installs the pinned release. If kitty is already installed, preview with `./install.sh --only kitty --dry-run`, run `./install.sh --only kitty`, and check it with `./install.sh doctor --terminal kitty`. The configuration carries over Tabby's light and dark palettes, uses Liberation Mono for 12.5 pt text, increases line height, and makes strokes lighter on dark backgrounds. Kael fonts provide ordinary and multicolor icons; Starship color icons use one consistent text gap. It uses an underline cursor with trails disabled. GNOME's ordinary light appearance uses `no-preference-theme.auto.conf`.
+
+| Key | Action |
+| --- | --- |
+| `Ctrl+Shift+T` / `Ctrl+Shift+W` | Open or close a tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Alt+1` through `Alt+0` | Move between or select tabs |
+| `Ctrl+D` / `Ctrl+S` | Split a kitty window to the right or below |
+| `Alt+W/A/S/D` | Move focus among kitty windows |
+| `Ctrl+Alt+Enter` | Zoom the active window, then restore it |
+| `Ctrl+F` | Open scrollback for searching in the pager |
+
+Kitty's `splits` layout manages panes. `Ctrl+A` and `Ctrl+W` remain available to Zsh and TUI applications.
+
+Running `kael-tmux` in kitty opens a dedicated Kitty graphics session. Gitoui's Neovim shortcut selects `kitty-unicode` inside tmux. Inside tmux, `md-render.nvim` uses a direct-upload adapter compatible with this custom tmux build. Codex image previews require the preview build from `./vendor/codex/build.sh` and fullscreen transcript mode inside tmux; `codex --no-alt-screen` still uses ordinary text mode. When kitty starts from Tabby, its child processes clear inherited tmux, Tabby, and `NO_COLOR` markers. Tabby's keyword highlighting, quick commands, and Canvas decorator plugins have no direct kitty counterpart. [kitty configuration](config/kitty/) · [tmux kitty configuration](config/tmux/kitty.conf)
 
 ## Editors
 
@@ -286,7 +330,7 @@ This table covers the direct entries in the [plugin lockfile](config/nvim/lazy-l
 | trouble.nvim | Presents diagnostics and other lists | Press `Space x x` to open diagnostics |
 | todo-comments.nvim | Highlights and finds TODO and FIXME comments | Press `Space s t` to open the TODO picker |
 | persistence.nvim | Saves and restores editing sessions | Press `Space q s` to restore the current directory's session |
-| md-render.nvim | Live Markdown preview in Neovim. Inline images in Tabby use Sixel and need FFmpeg and Chafa. Mermaid also needs `mmdc` | `Space m s` opens the preview on the right, `Ctrl+w c` closes it when focused, and `Space m v` switches the current window between source and preview |
+| md-render.nvim | Live Markdown preview in Neovim. Tabby images use Sixel and need FFmpeg and Chafa; kitty uses direct Kitty uploads inside tmux. Mermaid also needs `mmdc` | `Space m s` opens the preview on the right, `Ctrl+w c` closes it when focused, and `Space m v` switches the current window between source and preview |
 | markdown.nvim | Edits lists and tasks and navigates by heading | `Space m n` adds a list item, `Space m x` toggles a task, and `Space m o` opens the outline |
 | mkdnflow.nvim | Edits tables and follows notebook links | `Space m t f` formats the table, `Space m t r` adds a row, `Space m t c` adds a column, and `Space m l` follows a notebook link |
 | markdown-preview.nvim | Shows a live Markdown preview in the browser | `Space m p` toggles preview. Installing preview dependencies requires Node.js and npm |
@@ -329,7 +373,7 @@ gitoui --version
 gitoui --graph-renderer ascii -n 100
 ```
 
-The build installs to `${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/gitoui`. Kael Zsh prioritizes this patched binary; use `type -a gitoui` to check the resolved path. The configuration disables Gitoui's automatic update check because upstream updates install a binary without the local patches. Run `./vendor/gitoui/build.sh` to rebuild Gitoui alone. In a Sixel-capable client, run `gitoui --graph-renderer sixel`. The LazyVim shortcuts open a separate window in a compatible Sixel tmux session. Other sessions use a Snacks terminal with a text graph.
+The build installs to `${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/gitoui`. Kael Zsh prioritizes this patched binary; use `type -a gitoui` to check the resolved path. The configuration disables Gitoui's automatic update check because upstream updates install a binary without the local patches. Run `./vendor/gitoui/build.sh` to rebuild Gitoui alone. Use `gitoui --graph-renderer sixel` in Tabby, `kitty` directly in kitty, or `kitty-unicode` inside tmux; the default `auto` selects the suitable renderer. The LazyVim shortcuts select the image renderer from tmux's client capabilities and open a separate window. Other sessions use a Snacks terminal with a text graph.
 
 | Task | Action |
 | --- | --- |
@@ -358,7 +402,7 @@ Try “List this repository's installation entry points and explain how desktop 
 | --- | --- |
 | Codex configuration | Deploys to `${CODEX_HOME:-$HOME/.codex}/config.toml`. It selects the Ada theme, `gpt-6.2-sol`, and `xhigh` reasoning. Model availability depends on the signed-in account |
 | Ada status line provider | A Python MCP provider displays model and reasoning details, available weekly quota and context, and Git changes. Open an interactive session in a repository to see it |
-| Tabby image preview | The Zsh wrapper prefers `~/.local/bin/codex` for full-screen previews in local Tabby tabs and compatible Sixel tmux panes. Use `codex --no-alt-screen` to keep terminal scrollback |
+| Terminal image preview | The Zsh wrapper prefers the preview build for fullscreen images in Tabby/Sixel or kitty/Kitty graphics environments. Use `codex --no-alt-screen` to keep terminal scrollback |
 
 The responsive sidebar build requires Rust 1.99.1 and the `libcap-dev` and `libssl-dev` development packages. The commands below build and launch the preview manually. Sidebar images scale proportionally to the available width and height, up to 768 pixels on the longest edge.
 
@@ -413,14 +457,15 @@ System dependencies also include APT, CA certificates and curl, tar/unzip/xz, ch
 
 ### Configuration locations
 
-The table uses default paths. Deployment recognizes `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME`. The Zsh entry point follows `ZDOTDIR`, Codex and Tabby can use `CODEX_HOME` and `TABBY_CONFIG_DIRECTORY`, and the Atuin path uses `ATUIN_CONFIG_DIR` before `ATUIN_HOME`.
+The table uses default paths. Deployment recognizes `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME`. The Zsh entry point follows `ZDOTDIR`; Codex, Tabby, and kitty can use `CODEX_HOME`, `TABBY_CONFIG_DIRECTORY`, and `KITTY_CONFIG_DIRECTORY`. The Atuin path uses `ATUIN_CONFIG_DIR` before `ATUIN_HOME`.
 
 | Component | Repository source | Default deployment location |
 | --- | --- | --- |
 | Zsh | [config/zsh/](config/zsh/) | `~/.zshrc` sources `~/.config/kael-terminal/terminal-tools.zsh`. Put personal settings in `local.zsh` beside it |
-| Starship / Atuin | [starship](config/starship/) · [atuin](config/atuin/) | `~/.config/starship.toml`, `~/.config/starship/git-host.py`, `~/.atuin/config.toml` |
+| Starship / Atuin | [starship](config/starship/) · [atuin](config/atuin/) | `~/.config/starship.toml`, kitty's `~/.config/starship-kitty.toml`, `~/.config/starship/git-host.py`, `~/.atuin/config.toml` |
 | tmux | [config/tmux/](config/tmux/) · [Launcher](bin/kael-tmux) | `~/.tmux.conf`, `~/.config/tmux/`, `~/.local/share/kael-terminal/bin/kael-tmux` |
 | Tabby | [config/tabby/](config/tabby/) | `~/.config/tabby/config.yaml` and `~/.config/tabby/plugins/`, including plugin links |
+| kitty | [config/kitty/](config/kitty/) | `~/.config/kitty/kitty.conf`, automatic light/dark themes, and a user application-menu entry |
 | Vim / Neovim | [vim](config/vim/) · [nvim](config/nvim/) | `~/.vimrc`, `~/.config/nvim/` |
 | Yazi / Glow / btop | [yazi](config/yazi/) · [glow](config/glow/) · [btop](config/btop/) | Each application's directory under `~/.config/` |
 | ouch | [Download manifest](libexec/releases.tsv) · [Yazi plugin settings](config/yazi/plugin-settings/ouch/) | `~/.local/share/kael-terminal/bin/ouch`, with completion and manuals under `share/` in the same Kael data directory |
@@ -432,13 +477,14 @@ The table uses default paths. Deployment recognizes `XDG_CONFIG_HOME`, `XDG_DATA
 
 ### Fonts and glyph generation
 
-Desktop deployment ships ready-to-use fonts. **Kael Starship Prompt Icons** includes tool logos, monochrome warning and lightning glyphs, and symbols for tmux, Yazi, and Neovim. **SauceCodePro Nerd Font Mono** supplies regular and bold monospace glyphs and serves as a source for glyph scripts. **Liberation Mono** is Tabby's fallback for ordinary text.
+Desktop deployment ships ready-to-use fonts. **Kael Starship Prompt Icons** includes tool logos, lightning glyphs, and symbols for tmux, Yazi, and Neovim. The standard text font fallback renders the warning symbol `⚠️`; Liberation Mono itself does not contain that glyph. **Kael Kitty Color Icons** provides multicolor variants for Starship and the tmux status line in kitty; this profile reserves the uncommon abacus Emoji `🧮` as the variation base. **SauceCodePro Nerd Font Mono** supplies regular and bold monospace glyphs and serves as a source for glyph scripts. **Liberation Mono** is kitty's text font and Tabby's fallback for ordinary text.
 
-To change glyphs, use Python 3.11 or later and install the dependency in a virtual environment with `python -m pip install fonttools`. For generators that modify repository fonts, check the results with `git status --short`, redeploy the fonts, and relaunch Tabby.
+To change glyphs, use Python 3.11 or later and install the dependency in a virtual environment with `python -m pip install fonttools`. For generators that modify repository fonts, check the results with `git status --short`, redeploy the fonts, and relaunch the terminal.
 
 | Script | Usage | Output |
 | --- | --- | --- |
-| [build-terminal-icons.py](libexec/build-terminal-icons.py) | `python3 libexec/build-terminal-icons.py /tmp/kael-font-preview` | Writes regular and bold fonts with monochrome warning and lightning glyphs to the specified directory |
+| [build-terminal-icons.py](libexec/build-terminal-icons.py) | `python3 libexec/build-terminal-icons.py /tmp/kael-font-preview` | Writes regular and bold fonts with added lightning glyphs; the standard text font fallback renders the warning symbol |
+| [build-kitty-color-icons.py](libexec/build-kitty-color-icons.py) | `python3 libexec/build-kitty-color-icons.py` | Regenerates the Kitty color font, icon map, Starship profile, and tmux status icons from the original font and configuration |
 | [size-starship-monochrome-icons.py](libexec/size-starship-monochrome-icons.py) | `python3 libexec/size-starship-monochrome-icons.py` | Sizes monochrome glyphs against a reference and updates the repository fonts |
 | [build-yazi-icons.py](libexec/build-yazi-icons.py) | `python3 libexec/build-yazi-icons.py /path/to/yazi/yazi-config/preset` | Builds the fonts, light and dark icon flavors, and Lua aliases from Yazi's presets |
 | [build-nvim-statusline-icons.py](libexec/build-nvim-statusline-icons.py) | Run `python3 libexec/build-nvim-statusline-icons.py` after installing Neovim and the LazyVim plugins. Use `--help` to see how to specify plugin paths | Reads mini.icons and Which-key, then updates the repository fonts and Neovim glyph manifest |
@@ -457,8 +503,8 @@ The [Starship icon manifest](config/starship/icon-sources.json) records the sour
 | --- | --- |
 | A new command is missing | Use `./install.sh doctor` to check installation paths, run `exec zsh -l`, then confirm with `command -v TOOL`. Check the Neovim version separately |
 | A tmux session is missing | Run `kael-tmux list-sessions` from the client used to start it, or select the original `KAEL_TMUX_MODE` from outside tmux. Use `KAEL_TMUX_BIN` to select a compatible build |
-| Glyphs are missing or borders are misaligned | Run `fc-match 'Kael Starship Prompt Icons'`. In Tabby, check xterm Canvas, the Kael font, and the local border plugin. Restart Tabby after changing these settings |
-| Gitoui or Codex image rendering is unavailable | Enable Sixel in Tabby and check `#{sixel_support}` and `#{client_termfeatures}` in tmux. Gitoui supports `--graph-renderer ascii` for a text graph |
+| Glyphs are missing or borders are misaligned | Run `fc-match 'Kael Starship Prompt Icons'`. In Tabby, check xterm Canvas and the border plugin; in kitty, check `symbol_map`. Restart the terminal after changing these settings |
+| Gitoui or Codex image rendering is unavailable | Check `#{image_support}` and `#{client_termfeatures}` in tmux. Tabby should report `sixel`, kitty should report `kittygraphics`; Codex also needs `allow-passthrough=all` and the preview build. Gitoui supports `--graph-renderer ascii` for a text graph |
 | LazyVim or a language feature is missing | Check `nvim --version`, `tree-sitter --version`, `:Lazy`, `:checkhealth`, and `:Mason`. Review the deployment preview if you already have a custom Neovim configuration |
 | A third-party Tabby plugin is missing | Quit Tabby and run desktop `./bootstrap.sh`. Then use `./install.sh doctor` to check links and plugin files |
 | A TUI misses a key combination | Open Tabby's **Settings → Hotkeys** to check for conflicts. For example, `Ctrl+S` splits the pane below and `Ctrl+Space` toggles window visibility. Change the conflicting binding and try again |

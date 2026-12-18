@@ -15,8 +15,11 @@ function readCells(line, cell, columns) {
     const cells = [];
     for (let column = 0; column < columns; column++) {
         if (!line.getCell(column, cell)) break;
+        const text = cell.getChars();
         cells.push({
-            text: cell.getChars(),
+            text,
+            icon: largerIcons.has(text) || logos.has(text) || gitSymbols.has(text),
+            bold: Boolean(cell.isBold()),
             background: cell.isBgRGB() ? cell.getBgColor() : undefined,
             foreground: cell.isFgRGB() ? cell.getFgColor() : undefined,
         });
@@ -54,7 +57,7 @@ function findTmuxStatus(line, cell, columns, buffer, row) {
     }
     markArrows(cells, barBackground, segmentColors);
     const paneCell = buffer.getLine(buffer.viewportY + row - 1)?.getCell(0, cell);
-    return { cells, barBackground, segmentColors, alignToPane: paneEdges.has(paneCell?.getChars()) };
+    return { cells, sessionEnd, barBackground, segmentColors, alignToPane: paneEdges.has(paneCell?.getChars()) };
 }
 
 function findYaziStatus(line, cell, columns) {
@@ -139,7 +142,34 @@ function drawSegments(context, { cells, barBackground, segmentColors, geometry }
     context.restore();
 }
 
-function drawStatusIcon(layer, cell, column, cells, { width, height, centerY, inset }, isLogo) {
+// The session terminal has a thin rectangular frame. Snap both edges to
+// device pixels so font hinting cannot soften just one side at fractional DPI.
+function drawSessionIcon(ctx, column, width, height, centerY, inset, scale, foreground) {
+    const weight = Math.max(1, Math.round(scale));
+    const size = Math.min(Math.round(width * 1.55), height - 2 * inset - 2 * weight);
+    if (size < 10 * weight) return false;
+    const x = Math.round((column + 0.5) * width - size / 2);
+    const y = Math.round(centerY - size / 2);
+    const side = size - weight;
+    ctx.fillStyle = ctx.strokeStyle = color(foreground);
+    ctx.fillRect(x, y + weight, weight, size - 2 * weight);
+    ctx.fillRect(x + side, y + weight, weight, size - 2 * weight);
+    ctx.fillRect(x + weight, y, size - 2 * weight, weight);
+    ctx.fillRect(x + weight, y + side, size - 2 * weight, weight);
+    const mid = Math.round(size / 2), arm = Math.round(size * 0.19);
+    const start = x + Math.round(size * 0.23);
+    ctx.lineWidth = Math.max(weight, size * 0.105);
+    ctx.lineJoin = 'miter';
+    ctx.beginPath();
+    ctx.moveTo(start, y + mid - arm);
+    ctx.lineTo(start + arm, y + mid);
+    ctx.lineTo(start, y + mid + arm);
+    ctx.stroke();
+    ctx.fillRect(x + mid, y + mid + arm - weight, Math.round(size * 0.28), weight);
+    return true;
+}
+
+function drawStatusIcon(layer, cell, column, cells, { width, height, centerY, inset, scale }, isLogo) {
     const { text, foreground } = cells[column];
     if (foreground === undefined || cell.isInverse() || cell.isDim() || cell.isInvisible()) return false;
 
@@ -147,6 +177,8 @@ function drawStatusIcon(layer, cell, column, cells, { width, height, centerY, in
     const context = layer._ctx;
     context.save();
     try {
+        if (text === '' && cells[column - 1]?.text === ' ' && cells[column + 1]?.text === ' ' &&
+            drawSessionIcon(context, column, width, height, centerY, inset, scale, foreground)) return true;
         context.font = font;
         context.textBaseline = 'alphabetic';
         context.textAlign = 'left';

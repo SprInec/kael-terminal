@@ -31,7 +31,8 @@ for patch in \
     tabby-sixel-and-smooth-graph.patch \
     terminal-graph-antialiasing.patch \
     compact-footer.patch \
-    utf8-dialog-input.patch
+    utf8-dialog-input.patch \
+    kitty-rendering.patch
 do
     patch --directory "$work/source" --strip=1 --batch --forward --fuzz=0 --input "$src/$patch"
 done

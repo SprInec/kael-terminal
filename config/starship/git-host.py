@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Show the provider of the current branch's remote, using local Git data only."""
+import json
 import os
 import re
 import subprocess
+from pathlib import Path
 from urllib.parse import urlsplit
 
 
@@ -37,7 +39,16 @@ def provider_icon():
         host = match[1] if match else ""
     for provider, icon in (("gitlab", "\uf296"), ("github", "\uf09b")):
         if re.search(r"(?:^|[.-])" + provider + r"(?:[.-]|$)", host.lower()):
-            return icon
+            if not os.environ.get("STARSHIP_CONFIG", "").endswith("starship-kitty.toml"):
+                return icon
+            kitty_dir = Path(os.environ.get("KITTY_CONFIG_DIRECTORY") or
+                             Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "kitty")
+            try:
+                mapping = json.loads((kitty_dir / "color-icon-map.json").read_text(encoding="utf-8"))
+                selector = int(mapping[f"U+{ord(icon):04X}"][2:], 16)
+            except (OSError, ValueError, KeyError):
+                return icon
+            return chr(0x1F9EE) + chr(selector)
 
 
 def main():

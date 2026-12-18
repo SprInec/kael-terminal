@@ -4,6 +4,9 @@ const { patchCanvasLightBorders } = require('./canvas-light-borders');
 const { patchCanvasUnderline } = require('./canvas-underline');
 const { findStatuses, withCanvasStatuses } = require('./canvas-status');
 const { attachPaneBorders, withCanvasPaneBorders } = require('./canvas-pane-borders');
+const { attachStatusMotion } = require('./status-motion');
+const { attachPaneMotion } = require('./pane-motion');
+const { attachLiquidCursor } = require('./liquid-cursor');
 
 const leftCap = '\ue0b6';
 const rightCap = '\ue0b4';
@@ -190,7 +193,6 @@ function prepareTopTitleCanvas(layer, dimensions, headroom, existing) {
     canvas.style.width = `${dimensions.css.canvas.width}px`;
     canvas.style.height = `${height / scale}px`;
     if (canvas.parentElement !== parent) parent.appendChild(canvas);
-    canvas.getContext('2d').clearRect(0, 0, source.width, height);
     return canvas;
 }
 
@@ -221,29 +223,46 @@ function raiseStatusRow(layer, dimensions, row, shift) {
 
 function patchCanvasCursor(renderer) {
     const layer = renderer._renderLayers?.find(layer => typeof layer._clearCursor === 'function');
-    if (typeof layer?._clearAll !== 'function') return;
+    if (typeof layer?._clearAll !== 'function' ||
+        typeof layer.handleGridChanged !== 'function' || typeof layer._render !== 'function') return;
 
     const clearCursor = layer._clearCursor;
+    const handleGridChanged = layer.handleGridChanged;
     const clear = function () {
         // A cursor on the trailing half of a wide glyph can paint pixels even
         // though xterm records a cell width of zero and clears an empty rectangle.
         if (this._state?.width === 0 && this._state.style) this._clearAll();
         return clearCursor.call(this);
     };
+    const drawWithoutRestartingBlink = function () {
+        // Animated tmux borders redraw the grid many times per second while the
+        // cursor stays put. xterm's default handler restarts its 600 ms blink
+        // timer on every redraw, so the cursor never reaches the hidden phase.
+        // Cursor moves still use xterm's unchanged handleCursorMove path.
+        const blink = this._cursorBlinkStateManager?.value;
+        if (blink && !blink.isPaused && this._optionsService?.rawOptions?.cursorBlink) {
+            return this._render(false);
+        }
+        return handleGridChanged.apply(this, arguments);
+    };
     // Clear any marks left before the decorator attached, then reset cursor state.
     layer._clearAll();
     layer._clearCursor();
     layer._clearCursor = clear;
+    layer.handleGridChanged = drawWithoutRestartingBlink;
     return () => {
         if (layer._clearCursor === clear) layer._clearCursor = clearCursor;
+        if (layer.handleGridChanged === drawWithoutRestartingBlink) layer.handleGridChanged = handleGridChanged;
     };
 }
 
-function attachCapsuleAlignment(frontend) {
+function attachCapsuleAlignment(frontend, settings) {
     const terminal = frontend?.xterm;
     const service = terminal?._core?._renderService;
     if (!service?.setRenderer) return null;
     const paneBorders = attachPaneBorders(terminal);
+    const statusMotion = attachStatusMotion(terminal, settings);
+    const motion = paneBorders && attachPaneMotion(terminal, settings);
     const mouse = terminal._core._mouseService;
     const reportMouse = mouse?.getMouseReportCoords;
     let shiftedFooter;
@@ -260,10 +279,13 @@ function attachCapsuleAlignment(frontend) {
     function patchRenderer(renderer) {
         unpatchRenderer?.();
         unpatchRenderer = undefined;
+        motion?.reset();
+        statusMotion?.reset();
         shiftedFooter = undefined;
         terminal.element?.classList.remove('kael-compact-frames');
         if (!renderer?.renderRows) return;
         const unpatchCursor = patchCanvasCursor(renderer);
+        const liquid = attachLiquidCursor(terminal, renderer, settings);
         const original = renderer.renderRows;
         let topTitleCanvas;
         const renderRows = function (first, last) {
@@ -325,6 +347,14 @@ function attachCapsuleAlignment(frontend) {
                 }
             }
             const title = { shift: topShift, headroom: topHeadroom, canvas: topTitleCanvas };
+            if (first === 0 && last >= row - 1) {
+                liquid?.update(frames);
+                motion?.update(layer?._ctx?.canvas, frames, title, footerShift, layer?._themeService?.colors, dimensions.device.cell);
+            }
+            title.pulse = motion?.focusPulse();
+            if (first === 0 && topTitleCanvas) {
+                topTitleCanvas.getContext('2d').clearRect(0, 0, topTitleCanvas.width, topTitleCanvas.height);
+            }
             const draw = frames ? () => withCanvasPaneBorders(layer, dimensions, frames, title, drawNative) : drawNative;
             if (statuses?.size) {
                 const result = withCanvasStatuses(this, layer, statuses, draw);
@@ -333,8 +363,10 @@ function attachCapsuleAlignment(frontend) {
                     const shift = Math.round(footerShift * dimensions.css.cell.height / dimensions.device.cell.height);
                     shiftedFooter = { row, shift, start: Math.ceil(row * dimensions.css.cell.height - shift) };
                 }
+                if (last >= row) statusMotion?.update(layer._ctx.canvas, statuses.get(row), footerShift);
                 return result;
             }
+            if (last >= row) statusMotion?.reset();
             if (last < row) return draw();
             const capsules = findCapsules(terminal, row);
             if (!capsules.length) return draw();
@@ -343,6 +375,7 @@ function attachCapsuleAlignment(frontend) {
         };
         renderer.renderRows = renderRows;
         unpatchRenderer = () => {
+            liquid?.dispose();
             unpatchCursor?.();
             topTitleCanvas?.remove();
             if (renderer.renderRows === renderRows) renderer.renderRows = original;
@@ -358,8 +391,11 @@ function attachCapsuleAlignment(frontend) {
     patchRenderer(service._renderer?.value);
     terminal.refresh(0, terminal.rows - 1);
     return {
+        visibleFrames: () => paneBorders?.visibleFrames(0, terminal.rows - 1),
         dispose() {
             unpatchRenderer?.();
+            motion?.dispose();
+            statusMotion?.dispose();
             paneBorders?.dispose();
             terminal.element?.classList.remove('kael-compact-frames');
             if (mouse?.getMouseReportCoords === reportShiftedMouse) mouse.getMouseReportCoords = reportMouse;
@@ -368,4 +404,4 @@ function attachCapsuleAlignment(frontend) {
     };
 }
 
-module.exports = { attachCapsuleAlignment };
+module.exports = { attachCapsuleAlignment, patchCanvasCursor };

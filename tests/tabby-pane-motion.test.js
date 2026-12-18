@@ -1,0 +1,329 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { dockGeometry, readLayout, transition, attachPaneMotion, sweepStrength, sandGrains, slideOffsets, closingPane, pulseBrightness, focusBase, flashDim } =
+    require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/pane-motion');
+
+// Geometry recorded from Kael tmux at 100x30. The two right panes share row 14.
+const whole = [0, 0, 100, 29];
+const left = [0, 0, 51, 29], right = [51, 0, 49, 29];
+const upper = [51, 0, 49, 15], lower = [51, 14, 49, 15];
+
+function framesFor(rects) {
+    const frames = new Map();
+    function edge(x, y, side, mask) {
+        if (!frames.has(y)) frames.set(y, new Map());
+        const line = frames.get(y);
+        if (!line.has(x)) line.set(x, { edges: [] });
+        line.get(x).edges[side] = { mask };
+    }
+    for (const [x, y, w, h] of rects) {
+        for (let i = 0; i < w; i++) {
+            const mask = i === 0 ? 2 : i === w - 1 ? 1 : 3;
+            edge(x + i, y, 1, mask);
+            edge(x + i, y + h - 1, 0, mask);
+        }
+        for (let i = 1; i < h - 1; i++) {
+            edge(x, y + i, 2, 14);
+            edge(x + w - 1, y + i, 2, 13);
+        }
+    }
+    return frames;
+}
+
+function terminal([x, y], index = 0, zoom = false) {
+    const status = '  demo  ' + index + ' cat ' + (zoom ? '' : '');
+    const active = {
+        cursorX: x + 1, cursorY: y + 1, baseY: 0, viewportY: 0,
+        getLine: row => row === 29 ? {
+            getCell: i => ({ getChars: () => status[i] ?? '', isBold: () => true, isInvisible: () => false, getWidth: () => 1 }),
+            translateToString: (_, i, j) => status.slice(i, j),
+        } : undefined,
+    };
+    return { rows: 30, cols: 100, buffer: { active } };
+}
+
+test('compact borders distinguish focus, layout changes, zoom and window switches', () => {
+    const layout = (panes, active, index, zoom) =>
+        readLayout(terminal(active, index, zoom), framesFor(panes));
+    const initial = layout([whole], whole);
+    const two = layout([left, right], right);
+    const three = layout([left, upper, lower], lower);
+    const focus = layout([left, upper, lower], left);
+    const zoom = layout([whole], whole, 0, true);
+    const resized = layout([[0, 0, 55, 29], [55, 0, 45, 15], [55, 14, 45, 15]], left);
+    assert.deepEqual(three.active, { x: 51, y: 14, w: 49, h: 15 });
+    assert.equal(transition(null, initial), null);
+    assert.equal(transition(initial, two), 'split');
+    assert.equal(transition(two, three), 'split');
+    assert.equal(transition(three, focus), 'focus');
+    assert.equal(transition(focus, zoom), 'zoom');
+    assert.equal(transition(zoom, focus), 'restore');
+    assert.equal(transition(focus, resized), 'resize');
+    assert.equal(transition(three, two), 'close');
+    assert.equal(transition(two, layout([whole], whole, 12)), 'window');
+    assert.equal(transition(two, layout([left, right], right)), null);
+    assert.equal(transition(two, { ...two, rows: 31 }), null);
+    const partial = framesFor([whole]);
+    partial.delete(28);
+    assert.equal(readLayout(terminal(whole), partial), null);
+    const floating = framesFor([whole]);
+    floating.get(0).get(0).floating = true;
+    assert.equal(readLayout(terminal(whole), floating), null);
+});
+
+test('focus adds only a transient border canvas and never dims pane contents', () => {
+    const term = terminal(left);
+    const media = new EventTarget();
+    const cuts = [], images = [], centers = [];
+    let tick;
+    const host = {
+        clientWidth: 900, clientHeight: 510, children: [],
+        appendChild(el) { el.parentElement = this; this.children.push(el); },
+    };
+    const doc = Object.assign(new EventTarget(), {
+        defaultView: {
+            AbortController, performance: { now: () => 0 }, matchMedia: () => media,
+            requestAnimationFrame(fn) { tick = fn; return 1; }, cancelAnimationFrame() { tick = null; },
+        },
+        createElement(tag) {
+            return {
+                tag, children: [], style: {}, appendChild: host.appendChild,
+                setAttribute() {},
+                remove() { this.parentElement.children = this.parentElement.children.filter(el => el !== this); },
+                getContext() { return {
+                    canvas: this, clearRect(...args) { cuts.push(args); }, save() {}, restore() {},
+                    createLinearGradient() { return { addColorStop() {} }; },
+                    createRadialGradient() { return { addColorStop() {} }; },
+                    translate(x, y) { centers.push([x, y]); }, scale() {}, rect() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, bezierCurveTo() {}, closePath() {}, stroke() {}, strokeRect() { cuts.push(this.globalAlpha); }, beginPath() {}, roundRect() {}, clip() {},
+                    fillText() {}, fillRect() {}, fill() {}, drawImage(...args) { images.push(args); },
+                }; },
+            };
+        },
+    });
+    const live = { parentElement: host, isConnected: true, width: 900, height: 510 };
+    term.element = Object.assign(new EventTarget(), { ownerDocument: doc });
+    let switchBuffer;
+    term.onResize = () => ({ dispose() {} });
+    term.buffer.onBufferChange = fn => { switchBuffer = fn; return { dispose() {} }; };
+    const motion = attachPaneMotion(term);
+    const frames = framesFor([left, right]);
+    motion.update(live, frames);
+    assert.equal(host.children.length, 0);
+    motion.update(live, frames);
+    assert.equal(host.children.length, 0);
+    term.buffer.active.cursorX = 53;
+    frames.get(0).get(55).mode = 1;
+    const title = { headroom: 4, shift: 6, canvas: {} };
+    motion.update(live, frames, title, 5);
+    assert.deepEqual(host.children.map(el => el.tag), ['canvas']);
+    assert.equal(host.children[0].height, 493 + 4 - 5);
+    tick(120);
+    assert(cuts.some(([x, , width]) => x === 55 * 9 && width === 9), 'leave title text clear');
+    assert.equal(images.length, 0, 'focus requires no screenshot');
+    tick(390);
+    assert(cuts.includes(0.38), 'a single full-border flash follows the sweep');
+    term.element.dispatchEvent(new Event('keydown'));
+    assert.equal(host.children.length, 0);
+    assert.equal(tick, null);
+    term.buffer.active = terminal(whole, 0, true).buffer.active;
+    motion.update(live, framesFor([whole]), title, 5);
+    assert.deepEqual(images[0], [live, 0, 4]);
+    assert.deepEqual(images[1], [title.canvas, 0, 0]);
+    tick(120);
+    const slices = images.filter(args => args.length === 9);
+    assert.equal(slices.length, 1, 'a single unscaled body without overlaid straight rails');
+    for (const [, , , sw, sh, , , dw, dh] of slices) {
+        assert.equal(sw, dw, 'preserve glyph width');
+        assert.equal(sh, dh, 'preserve glyph height');
+    }
+    // A second Ctrl+B, z reverses the same animation instead of jumping
+    // to a completed zoom and restarting a full-length restore.
+    term.element.dispatchEvent(Object.assign(new Event('keydown'), { key: 'b', ctrlKey: true }));
+    term.element.dispatchEvent(Object.assign(new Event('keydown'), { key: 'z' }));
+    assert.equal(host.children.length, 1);
+    term.buffer.active = terminal(right).buffer.active;
+    motion.update(live, frames, title, 5);
+    assert.equal(host.children.length, 1);
+    tick(125);
+    assert.equal(host.children.length, 0);
+    term.buffer.active = terminal(left).buffer.active;
+    media.matches = true;
+    media.dispatchEvent(new Event('change'));
+    motion.update(live, frames);
+    assert.equal(host.children.length, 0);
+    media.matches = false;
+    term.buffer.active.type = 'alternate';
+    switchBuffer();
+    motion.update(live, new Map());
+    motion.update(live, frames);
+    assert.equal(host.children[0].className, 'kael-attach-reveal');
+    assert.equal(host.children[0].width, live.width);
+    assert.equal(host.children[0].height, live.height, 'include status bar on entry');
+    tick(350);
+    assert.deepEqual(centers, [[450, 255], [450, 255]], 'one viewport center, independent of panes');
+    tick(699);
+    assert.equal(host.children.length, 1);
+    tick(700);
+    assert.equal(host.children.length, 0);
+    motion.reset();
+    motion.update(live, frames);
+    assert.equal(host.children.length, 0, 'ordinary refresh must not replay the entrance');
+    switchBuffer();
+    motion.update(live, frames);
+    assert.equal(host.children.length, 1);
+    motion.dispose();
+    assert.equal(host.children.length, 0);
+});
+
+test('the swept path stays at peak through every corner until the full lap ends', () => {
+    for (const [perimeter, tail] of [[20, 6], [160, 32], [400, 48]]) {
+        assert.equal(sweepStrength(perimeter, perimeter, 0), 0);
+        for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+            const head = t * perimeter;
+            assert.equal(sweepStrength(head, perimeter, t), 1);
+            assert.equal(sweepStrength(head / 2, perimeter, t), 1);
+            assert.equal(sweepStrength(0, perimeter, t), 1);
+            if (t === 1) continue;
+            assert(Math.abs(sweepStrength(head + tail * 0.08, perimeter, t) - 0.5) < 1e-10);
+            assert.equal(sweepStrength(head + tail, perimeter, t), 0);
+        }
+    }
+});
+
+test('sand comes only from the closing pane, including branched layouts', () => {
+    const top = [0, 0, 100, 15], bottom = [0, 14, 100, 15];
+    const layout = (panes, active) => readLayout(terminal(active), framesFor(panes));
+    for (const [old, active, next] of [
+        [[left, right], left, [whole]], [[left, right], right, [whole]],
+        [[top, bottom], top, [whole]], [[top, bottom], bottom, [whole]],
+        [[left, upper, lower], lower, [left, right]],
+        [[left, upper, lower], upper, [left, right]],
+        [[left, upper, lower], left, [top, bottom]],
+    ]) {
+        const before = layout(old, active);
+        assert.equal(closingPane(before, layout(next, next[0])), before.active);
+    }
+    assert.equal(closingPane(layout([left, upper, lower], left), layout([whole], whole)), null);
+});
+
+test('sand preserves ink colours even on a corner and ignores blank backgrounds', () => {
+    const data = new Uint8ClampedArray(16 * 8 * 4);
+    for (const background of [12, 245]) {
+        data.fill(background);
+        for (let i = 3; i < data.length; i += 4) data[i] = 255;
+        assert.deepEqual(sandGrains(data, 16, 8, 8, 8), []);
+        data.set([65, 200, 255, 255], 0);
+        data.set([234, 39, 53, 255], 4 * (16 * 4 + 12));
+        const grains = sandGrains(data, 16, 8, 8, 8);
+        assert.deepEqual(grains.map(g => g.color), [0x41c8ff, 0xea2735]);
+        assert(grains[0].start < grains[1].start);
+        assert(grains.every(g => g.dx > 0 && g.start >= 0 && g.start + g.life < 1));
+        assert.equal(sandGrains(data, 16, 8, 8, 8, 1).length, 1);
+    }
+});
+
+test('both slide directions meet on one pixel boundary and reverse without jumping', () => {
+    for (const width of [900, 1365, 2560]) {
+        for (const dir of [-1, 1]) {
+            let previous = 0;
+            for (let i = 0; i <= 100; i++) {
+                const t = i / 100;
+                const { outgoing, incoming } = slideOffsets(width, dir, t);
+                assert.equal(incoming - outgoing, dir * width);
+                assert(Number.isInteger(incoming));
+                assert(Math.abs(outgoing) >= previous);
+                const reverse = slideOffsets(width, -dir, 1 - t);
+                assert(Math.abs(reverse.incoming - outgoing) <= 1);
+                assert(Math.abs(reverse.outgoing - incoming) <= 1);
+                previous = Math.abs(outgoing);
+            }
+            assert.equal(previous, width);
+        }
+    }
+});
+
+test('300 ms sweep and 200 ms flash both finish at the native peak', () => {
+    const term = terminal(left);
+    const layout = readLayout(term, framesFor([left, right]));
+    assert.equal(flashDim(0), 0);
+    assert.equal(flashDim(90), 0.38);
+    assert(flashDim(140) < flashDim(90));
+    assert.equal(flashDim(200), 0);
+    assert.equal(pulseBrightness(500), 1);
+    assert.equal(pulseBrightness(2500), 0.52);
+    assert.equal(pulseBrightness(4500), 1);
+    assert.equal(pulseBrightness(300), 1);
+    assert(pulseBrightness(1000) < pulseBrightness(500));
+    for (const rgb of [0xb1e969, 0xffe1ea, 0xb69cff]) {
+        const channels = [16, 8, 0].map(n => rgb >> n & 255);
+        term.buffer.active.getLine = () => ({ getCell: () => ({
+            isBold: () => true, isFgRGB: () => true, getFgColor: () => rgb,
+        }) });
+        const dim = channels.map(c => Math.round(c * 0.52).toString(16).padStart(2, '0')).join('');
+        assert.deepEqual(focusBase(term, layout, '02' + dim), channels);
+        assert.equal(focusBase(term, layout, '027ccbff'), undefined);
+    }
+});
+
+test('Dock silhouette expands vertically for side-by-side, stacked and nested panes', () => {
+    const full = { x: 0, y: 0, w: 1365, h: 767 };
+    for (const [pane, reversed] of [
+        [{ x: 0, y: 0, w: 520, h: 767 }, true],
+        [{ x: 520, y: 0, w: 845, h: 767 }, true],
+        [{ x: 0, y: 0, w: 1365, h: 330 }, false],
+        [{ x: 0, y: 330, w: 1365, h: 437 }, true],
+        [{ x: 894, y: 411, w: 471, h: 356 }, true],
+        [{ x: 400, y: 176, w: 27, h: 48 }, false],
+    ]) {
+        const at = t => dockGeometry(pane, full.w, full.h, t);
+        assert.deepEqual(at(0).box, pane);
+        assert.deepEqual(at(1).box, full);
+        assert.equal(at(0.5).box.y, at(0.5).a);
+        assert.equal(at(0.5).box.h, at(0.5).b - at(0.5).a);
+        assert.equal(at(0.5).reversed, reversed);
+        assert(at(0.5).neckStart > at(0.5).start);
+        assert(at(0.5).neckEnd < at(0.5).end);
+        for (let i = 0; i <= 100; i++) {
+            const { box, a, b, neckStart, neckEnd } = at(i / 100);
+            assert(b > a && neckEnd > neckStart);
+            assert(box.x >= 0 && box.y >= 0 && box.w > 0 && box.h > 0);
+            assert(box.x + box.w <= full.w && box.y + box.h <= full.h);
+        }
+    }
+});
+
+test('a complete floating frame slides out and back without treating dragging as tiling', () => {
+    const rect = [10, 3, 80, 23];
+    function floatingPane(bounds) {
+        const frames = framesFor([whole]);
+        for (const [y, row] of framesFor([bounds])) {
+            for (const [x, value] of row) frames.get(y).set(x, { ...value, floating: true });
+        }
+        return readLayout(terminal(bounds), frames);
+    }
+    const normal = readLayout(terminal(right), framesFor([left, right]));
+    const out = floatingPane(rect);
+    assert.deepEqual(out.active, { x: 10, y: 3, w: 80, h: 23 });
+    assert.equal(transition(normal, out), 'float');
+    assert.equal(transition(out, normal), 'tile');
+    assert.equal(transition(out, floatingPane([4, 4, 52, 18])), null);
+});
+
+test('floating motion starts at the tile and ends exactly at the positioned floating frame', () => {
+    const { floatingGeometry } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/pane-motion');
+    const tile = { x: 520, y: 180, w: 480, h: 300 };
+    const target = { x: 100, y: 50, w: 800, h: 400 };
+    for (const [t, rect] of [[0, tile], [1, target]]) {
+        const frame = floatingGeometry(tile, target, t);
+        assert.deepEqual([frame.start, frame.end, frame.a, frame.b],
+            [rect.x, rect.x + rect.w, rect.y, rect.y + rect.h]);
+        assert.equal(frame.neckStart, frame.start);
+        assert.equal(frame.neckEnd, frame.end);
+    }
+    for (let i = 0; i < 100; i++) {
+        const f = floatingGeometry(tile, target, i / 100);
+        assert(f.a < f.b && f.start < f.end && f.neckStart < f.neckEnd);
+    }
+});
