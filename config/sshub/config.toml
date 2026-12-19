@@ -1,5 +1,6 @@
 [appearance]
 active_theme = "kael"
+transparent_sshub_background = true
 disable_animation = true
 
 [ping]

@@ -89,7 +89,7 @@ def git_field(label, clean, muted, foreground):
         colour = clean if token == '✓' else GIT_COLOURS.get(token[0], muted)
         spans.append((' ' + token[0], colour, True))
         if len(token) > 1:
-            spans.append((token[1:], colour))
+            spans.append((token[1:], colour, True))
     return field(3, spans)
 
 
@@ -424,9 +424,10 @@ def preview_rows(kind, path, columns, rows):
         counts = []
         for token in suffix.split():
             name = GIT_NAMES[token[0]]
-            counts.append(paint(name + ' ' + token, GIT_COLOURS[token[0]], token[0] == '='))
+            counts.append(paint(name + ' ', GIT_COLOURS[token[0]]) +
+                           paint(token, GIT_COLOURS[token[0]], True))
         if not any(token[0] not in '⇡⇣' for token in suffix.split()):
-            result.append(paint('✓ 工作区干净', accent))
+            result.append(paint('✓', accent, True) + paint(' 工作区干净', accent))
         group, used = [], 0
         for count in counts:
             size = width(re.sub(r'#\[[^]]*\]', '', count))
