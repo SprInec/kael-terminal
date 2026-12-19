@@ -76,7 +76,7 @@ test('compact borders distinguish focus, layout changes, zoom and window switche
 test('focus adds only a transient border canvas and never dims pane contents', () => {
     const term = terminal(left);
     const media = new EventTarget();
-    const cuts = [], images = [], centers = [], stops = [];
+    const cuts = [], images = [], accents = [];
     let tick;
     const host = {
         clientWidth: 900, clientHeight: 510, children: [],
@@ -95,9 +95,9 @@ test('focus adds only a transient border canvas and never dims pane contents', (
                 getContext() { return {
                     canvas: this, clearRect(...args) { cuts.push(args); }, save() {}, restore() {},
                     createLinearGradient() { return { addColorStop() {} }; },
-                    createRadialGradient() { return { addColorStop(_, color) { stops.push(color); } }; },
-                    translate(x, y) { centers.push([x, y]); }, scale() {}, rect() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, bezierCurveTo() {}, closePath() {}, stroke() {}, strokeRect() { cuts.push(this.globalAlpha); }, beginPath() {}, roundRect() {}, clip() {},
-                    fillText() {}, fillRect() {}, fill() {}, drawImage(...args) { images.push(args); },
+                    createRadialGradient() { assert.fail('entry should not paint a halo'); },
+                    translate() {}, scale() {}, rect() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, bezierCurveTo() {}, closePath() {}, stroke() {}, strokeRect() { cuts.push(this.globalAlpha); }, beginPath() {}, roundRect() {}, clip() {},
+                    fillText() { accents.push([this.fillStyle, this.globalAlpha]); }, fillRect() {}, fill() {}, drawImage(...args) { images.push(args); },
                 }; },
             };
         },
@@ -155,18 +155,21 @@ test('focus adds only a transient border canvas and never dims pane contents', (
     assert.equal(host.children.length, 0);
     media.matches = false;
     term.buffer.active.type = 'alternate';
+    const getLine = term.buffer.active.getLine;
+    const blank = { getChars: () => ' ', isInvisible: () => false, getWidth: () => 1 };
+    term.buffer.active.getLine = row => getLine(row) ?? { getCell: () => blank };
     switchBuffer();
     motion.update(live, new Map());
     motion.update(live, frames);
     assert.equal(host.children[0].className, 'kael-attach-reveal');
     assert.equal(host.children[0].width, live.width);
     assert.equal(host.children[0].height, live.height, 'include status bar on entry');
-    tick(350);
-    assert.ok(stops.includes('#b1e969'));
-    assert.deepEqual(centers, [[450, 255], [450, 255]], 'one viewport center, independent of panes');
-    tick(699);
+    tick(400);
+    assert.ok(accents.length > 550, 'a dense wave crosses even an empty 100x30 grid');
+    assert.ok(accents.some(([color, alpha]) => color === '#b1e969' && alpha === 1));
+    tick(799);
     assert.equal(host.children.length, 1);
-    tick(700);
+    tick(800);
     assert.equal(host.children.length, 0);
     motion.reset();
     motion.update(live, frames);
@@ -550,8 +553,8 @@ test('attach hides the first frame and reveals each layer once, with early cance
     for (const el of [live, title, status]) assert.match(el.style.maskImage, /transparent, transparent/);
     const image = layer('xterm-image-layer', 255);
     host.appendChild(image);
-    tick(350);
-    assert.match(live.style.maskImage, /black 53\./);
+    tick(400);
+    assert.match(live.style.maskImage, /black 50\./);
     assert.equal(image.style.maskImage, live.style.maskImage);
     assert.notEqual(status.style.maskImage, live.style.maskImage);
     assert.notEqual(title.style.maskImage, live.style.maskImage);
@@ -576,12 +579,12 @@ test('attach hides the first frame and reveals each layer once, with early cance
     update(new Map());
     const fitted = framesFor([[0, 0, 51, 30], [51, 0, 49, 30]]);
     update(fitted);
-    tick(350);
+    tick(400);
     assert.equal(host.children.at(-1), reveal);
-    assert.match(live.style.maskImage, /black 53\./);
+    assert.match(live.style.maskImage, /black 50\./);
     assert.equal(reveal.height, live.height + 4);
     assert.ok(status.style.maskImage.includes(`ellipse 50% ${50 * reveal.height / status.height}%`));
-    tick(700);
+    tick(800);
     resize();
     update(fitted);
     assert.equal(tick, undefined, 'later resizes must not replay entry');

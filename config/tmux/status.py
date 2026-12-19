@@ -87,7 +87,9 @@ def git_field(label, clean, muted, foreground):
     spans = [(icon + ' ', muted), (branch, foreground, True)]
     for token in tokens:
         colour = clean if token == '✓' else GIT_COLOURS.get(token[0], muted)
-        spans.append((' ' + token, colour, token.startswith('=')))
+        spans.append((' ' + token[0], colour, True))
+        if len(token) > 1:
+            spans.append((token[1:], colour))
     return field(3, spans)
 
 

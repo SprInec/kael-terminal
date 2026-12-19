@@ -658,13 +658,16 @@ function slide(ctx, old, live, direction, t, style) {
 function entryRows(term) {
     const buf = term.buffer.active;
     const rows = [];
-    const stride = Math.max(1, Math.ceil(term.cols * term.rows / 6500));
+    const stride = Math.max(1, Math.ceil(term.cols * term.rows / 13000));
     for (let y = 0; y < term.rows; y++) {
         const line = buf.getLine(buf.baseY + y);
         const cells = [];
-        for (let x = 0; line && x < term.cols; x += stride) {
+        for (let x = y % stride; line && x < term.cols; x += stride) {
             const cell = line.getCell(x);
-            if (!cell || cell.isInvisible() || !cell.getWidth() || !cell.getChars().trim()) continue;
+            if (!cell || cell.isInvisible() || !cell.getWidth()) continue;
+            // Fill half the blank cells with a stable pattern as the glyphs change.
+            const hash = Math.imul(x * 101 + y * 37, 0x9e3779b1);
+            if (!cell.getChars().trim() && ((hash ^ (hash << 13)) < 0)) continue;
             cells.push(x);
         }
         rows.push(cells);
@@ -696,7 +699,7 @@ function entryMask(host, live, overlay, head, win) {
     observer?.observe(host, { childList: true });
     return {
         reveal(front, band) {
-            const edge = front + band * 0.44;
+            const edge = front + band * 0.24;
             stops = edge <= 0 ? 'transparent, transparent' :
                 `black ${100 * front}%, transparent ${100 * edge}%`;
             apply();
@@ -711,34 +714,17 @@ function entryMask(host, live, overlay, head, win) {
 function revealEntry(ctx, rows, style, t) {
     const { cw, ch, head, light } = style;
     const { width, height } = ctx.canvas;
-    const symbols = '01<>/+=:·⠂⠒⠢';
+    const symbols = '01<>/+=:{}[]#&*%';
     const beam = light ? '#54851c' : '#b1e969';
     const tip = light ? '#304e12' : '#edffd5';
-    const step = Math.floor(t * 21);
+    const step = Math.floor(t * 20);
     // Normalize each axis to the viewport: all four edges are reached
     // together on wide terminals, and the last pixels are the four corners.
     const rx = width / 2, ry = height / 2;
-    const band = 0.34;
+    const band = 0.40;
     const front = (0.6 * smooth(t) + 0.4 * t) * (Math.SQRT2 + band) - band;
-    const outer = Math.max(0.0001, front + band);
-    const inner = Math.max(0, front);
-    const stop = phase => clamp((front + phase * band - inner) / (outer - inner));
-    ctx.save();
-    ctx.translate(rx, ry);
-    ctx.scale(rx, ry);
     style.mask.reveal(front, band);
-    // A faint moving edge keeps the expansion visible on empty panes.
-    const rim = ctx.createRadialGradient(0, 0, inner, 0, 0, outer);
-    rim.addColorStop(0, 'transparent');
-    rim.addColorStop(stop(0.19), beam);
-    rim.addColorStop(stop(0.25), tip);
-    rim.addColorStop(stop(0.29), beam);
-    rim.addColorStop(1, 'transparent');
-    ctx.fillStyle = rim;
-    ctx.globalAlpha = 0.12 * Math.sin(Math.PI * t);
-    ctx.fillRect(-1, -1, 2, 2);
-    ctx.restore();
-    ctx.font = Math.round(ch * 0.72) + 'px monospace';
+    ctx.font = 'bold ' + Math.round(Math.min(ch * 0.85, cw * 1.6)) + 'px monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (let row = 0; row < rows.length; row++) {
@@ -749,9 +735,9 @@ function revealEntry(ctx, rows, style, t) {
             const phase = (Math.hypot((x - rx) / rx, dy) - front) / band;
             if (phase <= 0 || phase >= 1) continue;
             const seed = Math.imul(col * 101 + row * 37 + step, 0x9e3779b1) >>> 12;
-            ctx.globalAlpha = Math.sin(Math.PI * phase) * (0.65 + (seed % 5) * 0.085);
-            ctx.fillStyle = phase < 0.36 ? tip : beam;
-            ctx.fillText(symbols[seed % symbols.length], x, y);
+            ctx.globalAlpha = Math.min(1, phase / 0.24, (1 - phase) / 0.4);
+            ctx.fillStyle = phase < 0.32 ? tip : beam;
+            ctx.fillText(symbols[(seed ^ (seed >>> 8)) % symbols.length], x, y);
         }
     }
 }
@@ -797,7 +783,7 @@ function paint(ctx, kind, t, old, live, before, after, style) {
     ctx.restore();
 }
 
-const duration = { attach: 700, focus: sweepMs + flashMs, split: openingMs, close: 520, zoom: 380, restore: 380, float: 380, tile: 380, resize: 240, window: 320 };
+const duration = { attach: 800, focus: sweepMs + flashMs, split: openingMs, close: 520, zoom: 380, restore: 380, float: 380, tile: 380, resize: 240, window: 320 };
 
 // The sweep masks only the unswept part of a full-brightness border.
 // Start the breathing cycle from the peak after the brief dimming overlay.
