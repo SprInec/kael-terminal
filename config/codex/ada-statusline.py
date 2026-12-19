@@ -3,6 +3,7 @@
 from functools import lru_cache
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,7 @@ TOOL = {
 
 # Foreground accents over the terminal default background.
 BORDER = "#5D5D5D"
-MODEL_GOLD = "#EFCC88"
+MODEL_GOLD = ("#D5AE76", "#FFE6AB", "#E9C48C")
 FAST_GOLD = "#C5A267"
 FAST_ICON = "\uf0e7"
 ULTRAFAST_ICON = "\U000f0241"
@@ -39,10 +40,10 @@ REMOVED = "#F47880"
 LOW = "#EFBE86"
 CRITICAL = "#F1A2AE"
 METER_GRADIENTS = {
-    WEEKLY: ("#819A91", "#C9E1D8"),
-    CONTEXT: ("#4A9873", "#B5E8CB"),
-    LOW: ("#BB814B", "#FFD39E"),
-    CRITICAL: ("#C26777", "#FFB4BF"),
+    WEEKLY: ("#637F78", "#9DBFB4", "#D8F2E8"),
+    CONTEXT: ("#38795F", "#70C49A", "#BCF4D3"),
+    LOW: ("#A26A40", "#E5A55D", "#FFE0AB"),
+    CRITICAL: ("#A65065", "#ED8292", "#FFC4CB"),
 }
 BAR_CELLS = 5
 FILL = "━"
@@ -154,7 +155,7 @@ def mix_rgb(start, end, progress):
     return "#%02X%02X%02X" % rgb
 
 
-def gradient_spans(value, stops, weight="normal"):
+def gradient_spans(value, stops, weight="normal", *, peak=None, single=0.5):
     glyphs = []
     for character in value:
         if glyphs and (
@@ -165,10 +166,17 @@ def gradient_spans(value, stops, weight="normal"):
         else:
             glyphs.append(character)
 
-    start, end = (bytes.fromhex(stop[1:]) for stop in stops)
+    colors = [bytes.fromhex(stop[1:]) for stop in stops]
     for index, glyph in enumerate(glyphs):
-        progress = index / (len(glyphs) - 1) if len(glyphs) > 1 else 0.5
-        yield text(glyph, mix_rgb(start, end, progress), weight)
+        progress = index / (len(glyphs) - 1) if len(glyphs) > 1 else single
+        if peak is not None:
+            # Place the warm highlight over the version even on long model names.
+            progress = (0.5 * progress / peak if progress <= peak else
+                        0.5 + 0.5 * (progress - peak) / (1 - peak))
+        position = progress * (len(colors) - 1)
+        segment = min(int(position), len(colors) - 2)
+        color = mix_rgb(colors[segment], colors[segment + 1], position - segment)
+        yield text(glyph, color, weight)
 
 
 def meter(label, left, accent):
@@ -187,12 +195,12 @@ def meter(label, left, accent):
     full_cells, half_cell = divmod(units, 2)
     fill = FILL * full_cells + HALF * half_cell
     track = RAIL * (BAR_CELLS - full_cells - half_cell)
-    colored_fill = gradient_spans(fill, METER_GRADIENTS[color]) if fill else ()
+    colored_fill = gradient_spans(fill, METER_GRADIENTS[color], single=1) if fill else ()
     return (
         text(f"{label} ", accent),
         *colored_fill,
         text(track, TRACK),
-        text(f" {value}", color, weight="bold"),
+        text(f" {value:>4}", color, weight="bold"),
     )
 
 
@@ -236,7 +244,12 @@ def model_badge(name, effort, service_tier):
         # The host polls once a second. Only the lightning changes color.
         color = ULTRAFAST_COLORS[int(time.monotonic()) % len(ULTRAFAST_COLORS)]
         name_spans.append(text(f"{ULTRAFAST_ICON} ", color))
-    name_spans.append(text(name, MODEL_GOLD))
+    version = re.search(r"\d+(?:\.\d+)*", name)
+    peak = 0.5
+    if version and len(name) > 1:
+        center = (version.start() + version.end() - 1) / 2
+        peak = min(0.75, max(0.25, center / (len(name) - 1)))
+    name_spans.extend(gradient_spans(name, MODEL_GOLD, peak=peak))
 
     if not effort:
         return badge(*name_spans)

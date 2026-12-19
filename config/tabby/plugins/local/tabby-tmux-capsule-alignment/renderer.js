@@ -6,6 +6,7 @@ const { findStatuses, withCanvasStatuses } = require('./canvas-status');
 const { attachPaneBorders, withCanvasPaneBorders } = require('./canvas-pane-borders');
 const { attachStatusMotion } = require('./status-motion');
 const { attachPaneMotion } = require('./pane-motion');
+const { attachCodexMeters } = require('./codex-meters');
 const { withCodexInput } = require('./codex-input');
 const { withGitouiIcons } = require('./gitoui-icons');
 const { attachLiquidCursor } = require('./liquid-cursor');
@@ -288,10 +289,10 @@ function attachCapsuleAlignment(frontend, settings) {
         if (!renderer?.renderRows) return;
         const unpatchCursor = patchCanvasCursor(renderer);
         const liquid = attachLiquidCursor(terminal, renderer, settings);
+        const codexMeters = attachCodexMeters(terminal, settings);
         const original = renderer.renderRows;
         let topTitleCanvas;
         const renderRows = function (first, last) {
-            const drawNative = () => original.call(this, first, last);
             const row = terminal.rows - 1;
             const layer = this._renderLayers?.[0];
             patchCanvasLightBorders(layer?._charAtlas);
@@ -303,7 +304,12 @@ function attachCapsuleAlignment(frontend, settings) {
                 glyphs._vertices?.attributes?.length === 11 * terminal.cols * terminal.rows;
             const dimensions = this.dimensions;
             if ((!canvas && !webgl) || !dimensions?.css?.cell?.height ||
-                !(dimensions?.device?.cell?.height >= 4) || !(dimensions.device.cell.width >= 1)) return drawNative();
+                !(dimensions?.device?.cell?.height >= 4) || !(dimensions.device.cell.width >= 1)) return original.call(this, first, last);
+            const drawNative = () => {
+                const result = original.call(this, first, last);
+                if (canvas) codexMeters?.update(layer, dimensions, first, last);
+                return result;
+            };
             let frames = canvas ? paneBorders?.visibleFrames(first, last) : undefined;
             // tmux may deliver the initial border metadata in several writes.
             // Leave other alternate-screen applications on partial redraws.
@@ -386,6 +392,7 @@ function attachCapsuleAlignment(frontend, settings) {
         };
         renderer.renderRows = renderRows;
         unpatchRenderer = () => {
+            codexMeters?.dispose();
             liquid?.dispose();
             unpatchCursor?.();
             topTitleCanvas?.remove();
