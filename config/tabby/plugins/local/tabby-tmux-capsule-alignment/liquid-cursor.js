@@ -9,8 +9,8 @@ function shape(style, col, row, width, cw, ch, scale) {
     const thickness = Math.round(clamp(ch * 0.125, 2, 3) * scale) / scale;
     const w = Math.min(width, 2) * cw;
     const x = col * cw, y = row * ch;
-    if (style === 'bar') return { x, y, w: thickness, h: ch };
-    if (style === 'block') return { x, y, w, h: ch };
+    if (style === 'bar') return { x, y: y + thickness, w: thickness, h: ch - thickness };
+    if (style === 'block') return { x, y: y + thickness, w, h: ch - thickness };
     // Align the bottom edge and paint fractional coverage only on the top pixel.
     const line = Math.ceil(1.5 * scale) / scale;
     const extra = Math.round(cw * 0.12 * scale) / scale;
@@ -175,17 +175,18 @@ function attachLiquidCursor(term, renderer, settings = {}) {
         const light = ((bg >> 16) * 0.21 + ((bg >> 8) & 255) * 0.72 + (bg & 255) * 0.07) > 150;
         const underline = style === 'underline';
         const block = style === 'block';
-        const color = underline ? (light ? '#345569' : '#effffa') : '#ffffff';
+        const color = light ? '#345569' : '#effffa';
+        const tint = light ? '#188798' : '#abf9ff';
         const appearance = style + ':' + light + ':' + scale;
         if (glow !== appearance) {
-            ink.style.borderRadius = underline ? '0' : '2px';
+            ink.style.borderRadius = '0';
             const fraction = (1.5 * scale) % 1;
             const edge = Math.round(fraction * 255).toString(16).padStart(2, '0');
-            const line = fraction ? `linear-gradient(to bottom,${color}${edge} 0 ${1 / scale}px,${color} ${1 / scale}px)` : color;
-            ink.style.background = underline ? line : block ? color + '99' : color;
+            const vertical = fraction ? `linear-gradient(to bottom,${color}${edge} 0 ${1 / scale}px,${color} ${1 / scale}px)` : color;
+            const horizontal = fraction ? `linear-gradient(to right,${color}${edge} 0 ${1 / scale}px,${color} ${1 / scale}px)` : color;
+            ink.style.background = underline ? vertical : block ? `linear-gradient(${color}22,${tint}35),${color}77` : horizontal;
             ink.style.boxShadow = underline ? 'none' : light ?
-                '0 0 0 1px #38434d99' : '0 0 3px #ffffff85';
-            const tint = underline ? (light ? '#188798' : '#abf9ff') : color;
+                '0 0 0 1px #38434d99' : `0 0 3px ${tint}85`;
             trail.style.background = `linear-gradient(var(--direction),${color}00,${tint}85 45%,${color})`;
             glow = appearance;
         }

@@ -2,6 +2,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,6 +11,10 @@ path = Path(__file__).resolve().parents[1] / 'config/tmux/status.py'
 spec = importlib.util.spec_from_file_location('kael_status', path)
 status = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(status)
+
+
+def plain(rendered):
+    return re.sub(r'#\[[^]]*\]', '', rendered)
 
 
 class StatusTest(unittest.TestCase):
@@ -31,7 +36,7 @@ class StatusTest(unittest.TestCase):
     def test_width_budget_and_no_gpu(self):
         def output(columns, gpu):
             with patch.object(status, 'telemetry', return_value=([5, 90, 100], gpu)), \
-                    patch.object(status, 'git_status', return_value=('分支', '')):
+                    patch.object(status, 'git_status', return_value=('分支', '', '')):
                 text = status.render('/tmp', columns, '/', 'kael', 'b1e969')
             return re.sub(r'#\[[^]]*\]', '', text)
         self.assertIn('GPU ·········⢀ 0%', output(237, [0]))
@@ -40,6 +45,84 @@ class StatusTest(unittest.TestCase):
         self.assertNotRegex(output(105, [0]), r'[\u2800-\u28ff]')
         for columns in (30, 60, 90, 110, 128, 150, 160, 205, 237):
             self.assertLessEqual(status.width(output(columns, [0])), columns - 12)
+
+    def test_project_breadcrumbs_and_conflict_priority(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(status, 'telemetry', return_value=([99], [8])), \
+                patch.object(status, 'git_status', return_value=(
+                    'feature/payments', '=3 −1 !2 +3 ?4 ⇡5 ⇣6', '')):
+            root = Path(directory) / '仓库'
+            leaf = root / 'shared' / '目录'
+            leaf.mkdir(parents=True)
+            (root / '.git').mkdir()
+            for columns in range(38, 261):
+                styled = status.render(leaf, columns, '/', 'kael', 'b1e969')
+                label = plain(styled)
+                self.assertLessEqual(status.width(label), columns - 18 - max(12, columns // 5))
+                self.assertIn('=3', label)
+                self.assertIn('range=control|3', styled)
+                if columns > 55:
+                    self.assertIn('payments', label)
+            self.assertIn(' 仓库 › shared › 目录', label)
+            self.assertIn('range=control|2', styled)
+            for colour in status.GIT_COLOURS.values():
+                self.assertIn(colour, styled)
+
+    def test_hover_rows_are_literal_and_fit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            leaf = Path(directory) / '中文 | #[bold]'
+            leaf.mkdir()
+            (leaf / 'a').touch()
+            rows = status.preview_rows('path', leaf, 45, 16)
+            self.assertIn('文件  1', plain(''.join(rows)))
+            self.assertNotIn('|', ''.join(rows))
+            self.assertNotIn('#[bold]', ''.join(rows))
+            for row in rows:
+                self.assertLessEqual(status.width(plain(row)), 39)
+
+    def test_git_counts(self):
+        output = ('# branch.head main\n# branch.ab +2 -1\n'
+                  '1 MM file\n1 .D deleted\n1 D. staged-delete\n2 R. rename\nu UU conflict\n? new\n')
+        with patch.object(status, 'git_metadata', return_value=Path('.git')), \
+                patch.object(status.shutil, 'which', return_value='git'), \
+                patch.object(status.subprocess, 'run') as run, \
+                patch.object(status, 'telemetry', return_value=([], [])):
+            run.return_value.returncode = 0
+            run.return_value.stdout = output
+            self.assertIn(' main =1 −2 !1 +2 ?1 ⇡2 ⇣1', plain(status.render('/tmp', 237, '/')))
+            run.return_value.stdout = '# branch.head main\n# branch.ab +0 -0\n'
+            self.assertIn(' main ✓', plain(status.render('/tmp', 237, '/')))
+
+    def test_git_provider_tracks_active_branch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+
+            def git(*args):
+                subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                                '-c', 'commit.gpgsign=false', *args], cwd=repo, check=True,
+                               stdout=subprocess.DEVNULL)
+
+            git('init', '-b', 'main')
+            git('commit', '--allow-empty', '-m', 'base')
+            git('remote', 'add', 'origin', 'https://github.com/org/repo.git')
+            git('remote', 'add', 'work', 'git@gitlab.example.org:org/repo.git')
+            self.assertEqual(status.git_status(repo), ('main', '', ''))
+            for name, icon in [('origin', ''), ('work', '')]:
+                git('update-ref', f'refs/remotes/{name}/main', 'HEAD')
+                git('branch', '--set-upstream-to', f'{name}/main')
+                self.assertEqual(status.git_status(repo), ('main', '', icon))
+                with patch.object(status, 'telemetry', return_value=([], [])):
+                    self.assertIn(' main ✓ ' + icon, plain(status.render(directory, 180, '/')))
+            git('remote', 'set-url', 'work', 'https://example.org/github/repo.git')
+            self.assertEqual(status.git_status(repo), ('main', '', ''))
+
+    def test_git_label_width(self):
+        self.assertEqual(status.git_label('main', '!2 +12 ⇡3', 13), ' main !2…')
+        self.assertEqual(status.git_label('main', '!2 ⇡3', 12, ''), ' main !2 ⇡3')
+        for limit in range(8, 29):
+            label = status.git_label('分支/feature', '=1 −2 !2 +12 ?3 ⇡2 ⇣1', limit)
+            self.assertLessEqual(status.width(label), limit)
+            self.assertNotRegex(label, r'[=−!?+⇡⇣](?![0-9])')
 
     def test_graph_reclaims_percentage_padding(self):
         for gpu in (False, True):

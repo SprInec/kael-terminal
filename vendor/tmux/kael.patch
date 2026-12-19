@@ -1981,7 +1981,7 @@
  		cmdq_error(item, "failed to float pane: %s", cause);
  		free(cause);
 diff --git a/screen-redraw.c b/screen-redraw.c
-index 3e9d56d..17f0ac7 100644
+index 3e9d56d..192e4e0 100644
 --- a/screen-redraw.c
 +++ b/screen-redraw.c
 @@ -217,6 +217,10 @@ struct redraw_line {
@@ -1995,7 +1995,7 @@ index 3e9d56d..17f0ac7 100644
  	struct client		*c;
  	struct window		*w;
  	struct redraw_line	*lines;
-@@ -1087,7 +1091,145 @@ redraw_build_cells(struct redraw_build_ctx *bctx)
+@@ -1087,7 +1091,147 @@ redraw_build_cells(struct redraw_build_ctx *bctx)
  	TAILQ_FOREACH_REVERSE(wp, &w->z_index, window_panes_zindex, zentry)
  		redraw_mark_pane(bctx, wp);
  	redraw_mark_two_pane_colours(bctx);
@@ -2024,9 +2024,9 @@ index 3e9d56d..17f0ac7 100644
 +	scene->prefix_hint = c->prefix_hint_visible;
 +	if (scene->preview && !scene->prefix_hint && bctx->sx >= 22 &&
 +	    bctx->sy >= 6 && bctx->w->modal == NULL) {
-+		if (scene->preview >= PREVIEW_GPU) {
-+			sx = scene->preview == PREVIEW_CPU ? 64 : 44;
-+			sy = scene->preview == PREVIEW_CPU && c->resource_lines > 6 ?
++		if (scene->preview >= PREVIEW_FIRST_RESOURCE) {
++			sx = scene->preview == PREVIEW_GPU ? 44 : 64;
++			sy = scene->preview != PREVIEW_GPU && c->resource_lines > 6 ?
 +			    c->resource_lines + 2 : 8;
 +			if (sx > bctx->sx - 2)
 +				sx = bctx->sx - 2;
@@ -2073,8 +2073,10 @@ index 3e9d56d..17f0ac7 100644
 +		screen_write_puts(&ctx, &gc, "%*s", (int)sx, "");
 +	}
 +	screen_write_cursormove(&ctx, 0, 0, 0);
-+	if (scene->preview >= PREVIEW_GPU)
-+		label = xstrdup(scene->preview == PREVIEW_CPU ?
++	if (scene->preview >= PREVIEW_FIRST_RESOURCE)
++		label = xstrdup(scene->preview == PREVIEW_PATH ? " 路径  ·  目录概览 " :
++		    scene->preview == PREVIEW_GIT ? " Git  ·  仓库概览 " :
++		    scene->preview == PREVIEW_CPU ?
 +		    " CPU  ·  核心概览 " : " GPU  ·  训练概览 ");
 +	else if (wl != NULL) {
 +		label = format_expand(ft, " #I  #{qh;=/24/…:window_name}  ·  "
@@ -2085,7 +2087,7 @@ index 3e9d56d..17f0ac7 100644
 +	screen_write_box(&ctx, sx, sy, BOX_LINES_ROUNDED, &gc, label);
 +	free(label);
 +	gc.fg = colour_fromstring("#dce5d3");
-+	if (scene->preview >= PREVIEW_GPU) {
++	if (scene->preview >= PREVIEW_FIRST_RESOURCE) {
 +		copy = next = xstrdup(c->resource_text == NULL ?
 +		    "正在采样…" : c->resource_text);
 +		for (j = 1; j + 1 < sy; j++) {
@@ -2142,7 +2144,7 @@ index 3e9d56d..17f0ac7 100644
  }
  
  /*
-@@ -1119,6 +1261,8 @@ redraw_make_scene(struct client *c)
+@@ -1119,6 +1263,8 @@ redraw_make_scene(struct client *c)
  	redraw_build_cells(&bctx);
  
  	scene = xcalloc(1, sizeof *scene);
@@ -2151,7 +2153,7 @@ index 3e9d56d..17f0ac7 100644
  	scene->c = c;
  	scene->w = w;
  	scene->lines = xcalloc(bctx.sy, sizeof *scene->lines);
-@@ -1182,6 +1326,10 @@ redraw_free_scene(struct redraw_scene *scene)
+@@ -1182,6 +1328,10 @@ redraw_free_scene(struct redraw_scene *scene)
  			}
  		}
  	}
@@ -2162,7 +2164,7 @@ index 3e9d56d..17f0ac7 100644
  	free(scene->lines);
  	free(scene);
  }
-@@ -1371,6 +1519,12 @@ redraw_get_scene(struct client *c)
+@@ -1371,6 +1521,12 @@ redraw_get_scene(struct client *c)
  	redraw_get_window_offset(c, &ox, &oy, &sx, &sy);
  	if (scene == NULL)
  		reason = "missing";
@@ -2175,7 +2177,7 @@ index 3e9d56d..17f0ac7 100644
  	else if (scene->w != w)
  		reason = "window changed";
  	else if (scene->generation != w->redraw_scene_generation)
-@@ -1716,7 +1870,8 @@ redraw_draw_menu_span(struct redraw_draw_ctx *dctx,
+@@ -1716,7 +1872,8 @@ redraw_draw_menu_span(struct redraw_draw_ctx *dctx,
  {
  	struct redraw_scene	*scene = dctx->scene;
  	struct tty		*tty = &scene->c->tty;
@@ -2225,10 +2227,10 @@ index 2ec40fa..149203e 100644
  	for (i = 0; i < r->used; i++) {
  		ri = &r->ranges[i];
 diff --git a/server-client.c b/server-client.c
-index 462cd4e..e7b16fd 100644
+index 462cd4e..0c8cbbf 100644
 --- a/server-client.c
 +++ b/server-client.c
-@@ -111,6 +111,122 @@ server_client_check_nested(struct client *c)
+@@ -111,6 +111,124 @@ server_client_check_nested(struct client *c)
  	return (0);
  }
  
@@ -2239,7 +2241,7 @@ index 462cd4e..e7b16fd 100644
 +	    strcmp(options_get_string(oo, "@kael-window-preview"), "on") == 0);
 +}
 +
-+/* Reuse tmux's asynchronous format jobs only while a graph is hovered.
++/* Reuse tmux's asynchronous format jobs only while a status field is hovered.
 + * The formatted rows carry a timestamp so reopening cannot flash stale data. */
 +static void
 +server_client_resource_update(struct client *c)
@@ -2251,7 +2253,9 @@ index 462cd4e..e7b16fd 100644
 +	u_int			 lines;
 +	long long		 stamp;
 +
-+	option = c->preview_visible == PREVIEW_CPU ?
++	option = c->preview_visible == PREVIEW_PATH ? "@kael-path-preview" :
++	    c->preview_visible == PREVIEW_GIT ? "@kael-git-preview" :
++	    c->preview_visible == PREVIEW_CPU ?
 +	    "@kael-cpu-preview" : "@kael-gpu-preview";
 +	if (options_get(oo, option) == NULL)
 +		return;
@@ -2293,7 +2297,7 @@ index 462cd4e..e7b16fd 100644
 +
 +	if (s == NULL || c->preview_target == 0 || s->curw == NULL)
 +		return;
-+	if (c->preview_target < PREVIEW_GPU) {
++	if (c->preview_target < PREVIEW_FIRST_RESOURCE) {
 +		wl = winlink_find_by_window_id(&s->windows, c->preview_target - 1);
 +		if (wl == NULL || wl == s->curw)
 +			return;
@@ -2351,7 +2355,7 @@ index 462cd4e..e7b16fd 100644
  /* Set client key table. */
  void
  server_client_set_key_table(struct client *c, const char *name)
-@@ -118,6 +234,7 @@ server_client_set_key_table(struct client *c, const char *name)
+@@ -118,6 +236,7 @@ server_client_set_key_table(struct client *c, const char *name)
  	if (name == NULL)
  		name = server_client_get_key_table(c);
  
@@ -2359,7 +2363,7 @@ index 462cd4e..e7b16fd 100644
  	key_bindings_unref_table(c->keytable);
  	c->keytable = key_bindings_get_table(name, 1);
  	c->keytable->references++;
-@@ -196,6 +313,8 @@ server_client_create(int fd)
+@@ -196,6 +315,8 @@ server_client_create(int fd)
  	c->keytable = key_bindings_get_table("root", 1);
  	c->keytable->references++;
  
@@ -2368,7 +2372,7 @@ index 462cd4e..e7b16fd 100644
  	evtimer_set(&c->repeat_timer, server_client_repeat_timer, c);
  	evtimer_set(&c->click_timer, server_client_click_timer, c);
  	evtimer_set(&c->exit_timer, server_client_exit_timer, c);
-@@ -428,6 +547,10 @@ server_client_lost(struct client *c)
+@@ -428,6 +549,10 @@ server_client_lost(struct client *c)
  	free(c->exit_session);
  	free(c->exit_message);
  
@@ -2379,16 +2383,16 @@ index 462cd4e..e7b16fd 100644
  	evtimer_del(&c->repeat_timer);
  	evtimer_del(&c->click_timer);
  	evtimer_del(&c->exit_timer);
-@@ -976,6 +1099,18 @@ have_event:
+@@ -976,6 +1101,18 @@ have_event:
  
  	if (server_client_check_mouse_status(c, m, type, x, y, &loc) != 0)
  		return (KEYC_UNKNOWN);
 +	if (type == KEYC_TYPE_MOUSEMOVE && w->modal == NULL &&
 +	    server_client_previews_enabled(s->options) && m->statusat >= 0 &&
-+	    y == (u_int)m->statusat && (loc == KEYC_MOUSE_LOCATION_CONTROL0 ||
-+	    loc == KEYC_MOUSE_LOCATION_CONTROL1))
-+		server_client_preview(c, loc == KEYC_MOUSE_LOCATION_CONTROL0 ?
-+		    PREVIEW_CPU : PREVIEW_GPU, x);
++	    y == (u_int)m->statusat && loc >= KEYC_MOUSE_LOCATION_CONTROL0 &&
++	    loc <= KEYC_MOUSE_LOCATION_CONTROL3)
++		server_client_preview(c, PREVIEW_CPU -
++		    (loc - KEYC_MOUSE_LOCATION_CONTROL0), x);
 +	else if (type == KEYC_TYPE_MOUSEMOVE && m->w != -1 &&
 +	    loc == KEYC_MOUSE_LOCATION_STATUS && (u_int)m->w != w->id &&
 +	    w->modal == NULL && server_client_previews_enabled(s->options))
@@ -2398,7 +2402,7 @@ index 462cd4e..e7b16fd 100644
  	if (w->modal != NULL && loc != KEYC_MOUSE_LOCATION_NOWHERE)
  		return (KEYC_UNKNOWN);
  
-@@ -1425,6 +1560,9 @@ server_client_key_callback(struct cmdq_item *item, void *data)
+@@ -1425,6 +1562,9 @@ server_client_key_callback(struct cmdq_item *item, void *data)
  		fatal("gettimeofday failed");
  	session_update_activity(s, &c->activity_time);
  
@@ -2408,7 +2412,7 @@ index 462cd4e..e7b16fd 100644
  	/* Check for mouse keys. */
  	m->valid = 0;
  	if (key == KEYC_MOUSE || key == KEYC_DOUBLECLICK) {
-@@ -1507,6 +1645,11 @@ table_changed:
+@@ -1507,6 +1647,11 @@ table_changed:
  	    key0 == (prefix2 & (KEYC_MASK_KEY|KEYC_MASK_MODIFIERS))) &&
  	    strcmp(table->name, "prefix") != 0) {
  		server_client_set_key_table(c, "prefix");
@@ -2420,7 +2424,7 @@ index 462cd4e..e7b16fd 100644
  		server_status_client(c);
  		goto out;
  	}
-@@ -1579,6 +1722,7 @@ try_again:
+@@ -1579,6 +1724,7 @@ try_again:
  		 */
  		repeat = server_client_repeat_time(c, bd);
  		if (repeat != 0) {
@@ -2428,18 +2432,20 @@ index 462cd4e..e7b16fd 100644
  			c->flags |= CLIENT_REPEAT;
  			c->last_key = bd->key;
  
-@@ -1609,7 +1753,9 @@ try_again:
+@@ -1609,7 +1755,11 @@ try_again:
  	 * Binding movement keys is useless since we only turn them on when the
  	 * application requests, so don't let them exit the prefix table.
  	 */
 -	if (key == KEYC_MOUSEMOVE_PANE ||
 +	if (key == KEYC_MOUSEMOVE_CONTROL0 ||
 +	    key == KEYC_MOUSEMOVE_CONTROL1 ||
++	    key == KEYC_MOUSEMOVE_CONTROL2 ||
++	    key == KEYC_MOUSEMOVE_CONTROL3 ||
 +	    key == KEYC_MOUSEMOVE_PANE ||
  	    key == KEYC_MOUSEMOVE_STATUS ||
  	    key == KEYC_MOUSEMOVE_STATUS_LEFT ||
  	    key == KEYC_MOUSEMOVE_STATUS_RIGHT ||
-@@ -2264,7 +2410,8 @@ server_client_reset_state(struct client *c)
+@@ -2264,7 +2414,8 @@ server_client_reset_state(struct client *c)
  					mode |= MODE_MOUSE_ALL;
  			}
  		}
@@ -2449,7 +2455,7 @@ index 462cd4e..e7b16fd 100644
  		    w->sb == PANE_SCROLLBARS_MODAL ||
  		    w->sb == PANE_SCROLLBARS_AUTOHIDE)
  			mode |= MODE_MOUSE_ALL;
-@@ -2276,6 +2423,9 @@ server_client_reset_state(struct client *c)
+@@ -2276,6 +2427,9 @@ server_client_reset_state(struct client *c)
  	if (prompt)
  		mode &= ~MODE_BRACKETPASTE;
  
@@ -2459,26 +2465,26 @@ index 462cd4e..e7b16fd 100644
  	/* Set the terminal mode and reset attributes. */
  	tty_update_mode(tty, mode, s);
  	tty_reset(tty);
-@@ -2478,6 +2628,14 @@ server_client_check_redraw(struct client *c)
+@@ -2478,6 +2632,14 @@ server_client_check_redraw(struct client *c)
  
  	if (c->flags & (CLIENT_CONTROL|CLIENT_SUSPENDED))
  		return;
 +	if (c->preview_visible && (!server_client_previews_enabled(s->options) ||
-+	    w->modal != NULL || (c->preview_visible < PREVIEW_GPU &&
++	    w->modal != NULL || (c->preview_visible < PREVIEW_FIRST_RESOURCE &&
 +	    (w->id + 1 == c->preview_visible || winlink_find_by_window_id(
 +	    &s->windows, c->preview_visible - 1) == NULL))))
 +		server_client_preview(c, 0, 0);
-+	if (c->preview_visible >= PREVIEW_GPU &&
++	if (c->preview_visible >= PREVIEW_FIRST_RESOURCE &&
 +	    (c->flags & (CLIENT_REDRAWSTATUS|CLIENT_REDRAWSTATUSALWAYS)))
 +		server_client_resource_update(c);
  	if (c->flags & CLIENT_ALLREDRAWFLAGS) {
  		log_debug("%s: redraw%s%s%s%s", c->name,
  		    (c->flags & CLIENT_REDRAWWINDOW) ? " window" : "",
 diff --git a/tmux.h b/tmux.h
-index 0333894..873d88d 100644
+index 0333894..b266e6d 100644
 --- a/tmux.h
 +++ b/tmux.h
-@@ -2298,6 +2298,18 @@ struct client {
+@@ -2298,6 +2298,21 @@ struct client {
  	struct redraw_scene	*redraw_scene;
  
  	struct event		 repeat_timer;
@@ -2486,6 +2492,9 @@ index 0333894..873d88d 100644
 +	/* Reserved targets above the window ID range. */
 +#define PREVIEW_CPU UINT_MAX
 +#define PREVIEW_GPU (UINT_MAX - 1)
++#define PREVIEW_PATH (UINT_MAX - 2)
++#define PREVIEW_GIT (UINT_MAX - 3)
++#define PREVIEW_FIRST_RESOURCE PREVIEW_GIT
 +	char			*resource_text;
 +	u_int			 resource_generation;
 +	u_int			 resource_lines;

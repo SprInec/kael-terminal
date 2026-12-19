@@ -7,9 +7,10 @@ const rightArrow = '';
 const leftArrow = '';
 const thinArrow = '';
 const paneEdges = new Set(['│', '┃', '└', '┗', '╰', '╵', '╹']);
-const largerIcons = new Set('󰢮');
+const gitHosts = new Set(['', '']);
+const largerIcons = new Set([...gitHosts, ...'󰢮']);
 const logos = new Set(['󸂀', '󸂁']);
-const gitSymbols = new Set(['', '✓', '●', '↑', '↓']);
+const gitSymbols = new Set(['', '✓', '⇡', '⇣']);
 
 function readCells(line, cell, columns) {
     const cells = [];
@@ -209,11 +210,19 @@ function drawStatusIcon(layer, cell, column, cells, { width, height, centerY, in
             if (!match) return false;
             const normalSize = Number(match[1]);
             const space = neighbour => cells[neighbour]?.text === ' ' ? width * 0.4 : 0;
-            const maxWidth = width + 2 * Math.min(space(column - 1), space(column + 1));
+            let maxWidth = width + 2 * Math.min(space(column - 1), space(column + 1));
+            // Starship centres provider artwork across two cells. In the bar
+            // it gets one cell, with the same optical margins as the CPU icon.
+            const host = gitHosts.has(text);
+            if (host) {
+                const cpu = context.measureText('');
+                const ratio = Math.round(normalSize * 1.18) / normalSize;
+                maxWidth = Math.min(maxWidth, (cpu.actualBoundingBoxLeft + cpu.actualBoundingBoxRight) * ratio);
+            }
             const widthFit = maxWidth / (metrics.actualBoundingBoxLeft + metrics.actualBoundingBoxRight);
             const heightFit = (height - 2 * inset) / (metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent);
             const size = Math.min(Math.round(normalSize * 1.18), Math.floor(normalSize * Math.min(widthFit, heightFit)));
-            if (!(size > normalSize)) return false;
+            if (!(size > 0) || (!host && size <= normalSize)) return false;
 
             context.font = font.replace(pixelSize, `${size}px`);
             metrics = context.measureText(text);

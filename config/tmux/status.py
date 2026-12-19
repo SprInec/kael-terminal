@@ -12,6 +12,7 @@ import sys
 import termios
 import time
 import unicodedata
+from urllib.parse import urlsplit
 
 
 def safe(text):
@@ -37,20 +38,57 @@ def trim(text, limit, tail=False):
     return '…' + result[::-1] if tail else result + '…'
 
 
-def compact_path(directory, limit):
-    """Shorten at directory boundaries before truncating the final component."""
-    if width(directory) <= limit:
-        return directory
-    parts = directory.rstrip('/').split('/')
-    tail = parts[-1] or '/'
-    if width(tail) >= limit - 2:
-        return trim(tail, limit)
-    for parent in reversed(parts[:-1]):
-        candidate = parent + '/' + tail
-        if width('…/' + candidate) > limit:
-            break
-        tail = candidate
-    return '…/' + tail
+GIT_COLOURS = {'=': '#ff746c', '−': '#e6a091', '!': '#e4bd76', '+': '#85e6bd',
+               '?': '#c2a8ef', '⇡': '#79bfff', '⇣': '#ffab73'}
+GIT_NAMES = {'=': '冲突', '−': '删除', '!': '未暂存', '+': '已暂存',
+             '?': '未跟踪', '⇡': '领先', '⇣': '落后'}
+
+
+def paint(text, colour, bold=False):
+    return f'#[fg={colour},{"bold" if bold else "nobold"},noreverse]{text}'
+
+
+def field(target, spans):
+    return (''.join(t for t, *_ in spans),
+            f'#[range=control|{target}]' + ''.join(paint(*s) for s in spans) +
+            '#[range=right]#[default]')
+
+
+def breadcrumbs(path, root, limit, accent, muted, foreground, divider):
+    # Keep the leaf and project name before spending cells on ancestors.
+    base = root or (Path.home() if path.is_relative_to(Path.home()) else Path('/'))
+    names = [safe('~' if base == Path.home() else base.name or '/')]
+    names.extend(safe(part) for part in path.relative_to(base).parts)
+    room = limit - 2
+    gap = ' › '
+    if len(names) > 1 and sum(map(width, names)) + 3 * (len(names) - 1) > room:
+        if root and room >= 10:
+            gap = ' › … › ' if len(names) > 2 and room >= 7 + width(names[0] + names[-1]) else ' › '
+            space = room - width(gap)
+            leaf = trim(names[-1], max(space - width(names[0]), (space + 1) // 2))
+            names = [trim(names[0], space - width(leaf)), leaf]
+        else:
+            names = names[-1:]
+            if not root and width(names[0]) + 4 <= room:
+                names.insert(0, '…')
+    spans = [(' ', muted)]
+    for index, name in enumerate(names):
+        if index:
+            spans.append((gap, divider))
+        project = index == 0 and root is not None and (len(names) > 1 or path == root)
+        current = index == len(names) - 1
+        spans.append((trim(name, room), accent if project else foreground if current else muted,
+                      bool(project or current)))
+    return field(2, spans)
+
+
+def git_field(label, clean, muted, foreground):
+    icon, branch, *tokens = label.split(' ')
+    spans = [(icon + ' ', muted), (branch, foreground, True)]
+    for token in tokens:
+        colour = clean if token == '✓' else GIT_COLOURS.get(token[0], muted)
+        spans.append((' ' + token, colour, token.startswith('=')))
+    return field(3, spans)
 
 
 def sample_cpu():
@@ -160,8 +198,13 @@ def memory_usage():
     return max(0, min(100, round((total - available) * 100 / total)))
 
 
+def git_root(path):
+    return next((d for d in (path, *path.parents) if (d / '.git').exists()), None)
+
+
 def git_metadata(path):
-    for directory in (path, *path.parents):
+    directory = git_root(path)
+    if directory:
         metadata = directory / '.git'
         if metadata.is_file():
             try:
@@ -169,52 +212,244 @@ def git_metadata(path):
                 if content.startswith('gitdir: '):
                     metadata = directory / content[8:]
             except OSError:
-                continue
+                return None
         if metadata.is_dir():
             return metadata
     return None
 
 
-def git_status(path):
+def git_provider(git, path, branch):
+    # Resolve the tracked remote locally, including Git's insteadOf rewrites.
+    def query(*args):
+        return subprocess.check_output(
+            [git, '-C', str(path), *args], stderr=subprocess.DEVNULL,
+            timeout=0.25, encoding='utf-8', errors='replace').rstrip('\n')
+
+    try:
+        remote = query('config', '--get', f'branch.{branch}.remote')
+        if not remote or remote == '.':
+            return ''
+        url = query('remote', 'get-url', '--', remote)
+        if '://' in url:
+            host = urlsplit(url).hostname or ''
+        else:
+            match = re.fullmatch(r'(?:[^/@:]+@)?([^/:]+):.+', url)
+            host = match[1] if match else ''
+        for provider, icon in (('gitlab', ''), ('github', '')):
+            if re.search(rf'(?:^|[.-]){provider}(?:[.-]|$)', host.lower()):
+                return icon
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return ''
+
+
+def git_status(path, details=None):
     metadata = git_metadata(path)
     if metadata is None:
-        return '-', ''
+        return '-', '', ''
     git = shutil.which('git')
     if git:
         try:
             proc = subprocess.run(
                 [git, '--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', str(path),
-                 'status', '--porcelain=v2', '--branch', '--untracked-files=normal', '--ignore-submodules=dirty'],
+                 'status', '--porcelain=v2', '--branch', '--untracked-files=all', '--ignore-submodules=dirty'],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                 encoding='utf-8', errors='replace', timeout=1.2,
                 env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
             if proc.returncode == 0:
-                branch, oid, changes, ahead, behind = '', '', False, 0, 0
+                branch, oid = '', ''
+                tracking = False
+                conflicts = deleted = modified = staged = untracked = ahead = behind = 0
                 for line in proc.stdout.splitlines():
                     if line.startswith('# branch.head '):
                         branch = line[14:]
                     elif line.startswith('# branch.oid '):
                         oid = line[13:8+13]
+                    elif line.startswith('# branch.upstream '):
+                        tracking = True
+                        if details is not None:
+                            details["upstream"] = line[18:]
                     elif line.startswith('# branch.ab '):
                         a, b = line[12:].split()
                         ahead, behind = int(a), abs(int(b))
-                    elif line.startswith(('1 ', '2 ', 'u ', '? ')):
-                        changes = True
+                    elif line.startswith(('1 ', '2 ')):
+                        # Porcelain v2 XY records index and working tree independently.
+                        index, worktree = line[2:4]
+                        deleted += 'D' in (index, worktree)
+                        staged += index not in '.D'
+                        modified += worktree not in '.D'
+                    elif line.startswith('u '):
+                        conflicts += 1
+                    elif line.startswith('? '):
+                        untracked += 1
                 if branch == '(detached)':
                     branch = '@' + oid
-                suffix = '*' if changes else ''
-                suffix += (' +' + str(ahead)) if ahead else ''
-                suffix += (' -' + str(behind)) if behind else ''
-                return safe(branch or '?'), suffix
+                counts = (('=', conflicts), ('−', deleted), ('!', modified), ('+', staged),
+                          ('?', untracked), ('⇡', ahead), ('⇣', behind))
+                suffix = ' '.join(f'{symbol}{n}' for symbol, n in counts if n)
+                icon = git_provider(git, path, branch) if tracking else ''
+                return safe(branch or '?'), suffix, icon
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
     # Firmware may lack git. Read HEAD, but mark working-tree state as unknown.
     try:
         head = (metadata / 'HEAD').read_text().strip()
         branch = head.removeprefix('ref: refs/heads/') if head.startswith('ref: refs/heads/') else '@' + head[:8]
-        return safe(branch), '?'
+        return safe(branch), '?', ''
     except OSError:
-        return '?', ''
+        return '?', '?', ''
+
+
+def git_label(branch, suffix, limit, provider=''):
+    # Keep counts whole and reserve room for the branch when space is tight.
+    state = suffix or '✓'
+    available = limit - width(' ')
+    conflict = suffix.split(' ', 1)[0] if suffix.startswith('=') else ''
+    minimum = min(12, width(branch), max(1, available - 1 - width(conflict or '…')))
+    if provider and width(state) + 3 + minimum <= available:
+        state += ' ' + provider
+    while width(state) + 1 + minimum > available:
+        if ' ' not in state:
+            state = conflict or '…'
+            if width(state) > available - 2:
+                state = '=!'
+            break
+        state = state.rsplit(' ', 1)[0] + '…'
+    room = available - width(state) - 1
+    if width(branch) > room and '/' in branch and width(branch.rsplit('/', 1)[1]) + 2 <= room:
+        branch = '…/' + branch.rsplit('/', 1)[1]
+    return ' ' + trim(branch, room, tail='/' in branch) + ' ' + state
+
+
+def human_size(size):
+    value = float(size)
+    for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
+        if value < 1024 or unit == 'TB':
+            return f'{value:.0f} {unit}' if unit == 'B' else f'{value:.1f} {unit}'
+        value /= 1024
+
+
+def preview_rows(kind, path, columns, rows):
+    room = max(16, min(60, columns - 6))
+    height = max(3, min(14, rows - 3))
+    accent, text, muted = '#b1e969', '#dce5d3', '#a5bb8b'
+
+    def literal(value):
+        return safe(value).replace('|', '｜')
+
+    def pair(key, value, colour=text):
+        return paint(key + '  ', muted) + paint(trim(literal(value), room - width(key) - 2), colour)
+
+    root = git_root(path)
+    if kind == 'path':
+        try:
+            stat = path.lstat()
+        except OSError:
+            return [paint('路径已不可用', '#e6a091')]
+        linked = path.is_symlink()
+        try:
+            resolved = path.resolve(strict=False)
+        except OSError:
+            resolved = path
+        path_root = root or (Path.home() if path.is_relative_to(Path.home()) else Path('/'))
+        relative = path.relative_to(path_root)
+        breadcrumb = [path_root.name or '/'] + list(relative.parts)
+        if path_root == Path.home():
+            breadcrumb[0] = '~'
+        # Keep root and leaf visible, collapsing only middle components.
+        crumb = ' › '.join(literal(part) for part in breadcrumb)
+        if width(crumb) > room:
+            leaf = literal(breadcrumb[-1])
+            head = literal(breadcrumb[0])
+            crumb = head + ' › … › ' + trim(leaf, max(1, room - width(head + ' › … › ')))
+        result = [paint(trim(crumb, room), accent, True)]
+        fullpath = literal(str(path))
+        if width(fullpath) > room:
+            fullpath = trim(fullpath, room, tail=True)
+        result.append(pair('路径', fullpath))
+        if root:
+            result.append(pair('仓库', literal(str(root)), accent))
+            branch, _, _ = git_status(path)
+            if branch not in ('-', '?'):
+                result.append(pair('分支', branch, accent))
+        # A hard entry cap bounds work regardless of directory size.
+        total_bytes = 0
+        scanned = 0
+        pending = [(path, 0)]
+        while pending and scanned < 2000:
+            directory, depth = pending.pop()
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        scanned += 1
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            if entry.is_file(follow_symlinks=False):
+                                total_bytes += entry.stat(follow_symlinks=False).st_size
+                            elif entry.is_dir(follow_symlinks=False) and depth < 32:
+                                pending.append((Path(entry.path), depth + 1))
+                        except OSError:
+                            pass
+                        if scanned >= 2000:
+                            break
+            except OSError:
+                pass
+        size_text = ('≥' if pending or scanned >= 2000 else '') + human_size(total_bytes)
+        stamp = time.strftime('%Y-%m-%d %H:%M', time.localtime(stat.st_mtime))
+        result.append(pair('大小', size_text + (' · 最多 2000 项' if pending or scanned >= 2000 else '')))
+        result.append(pair('修改', stamp))
+        if linked:
+            result.append(pair('链接', literal(os.readlink(path)), '#79bfff'))
+        else:
+            result.append(pair('类型', '目录'))
+        if len(result) + 1 < height:
+            result.append(paint('点击路径可复制到剪贴板', muted))
+        return result[:height]
+
+    details = {}
+    branch, suffix, provider = git_status(path, details)
+    if branch == '-':
+        return ['当前目录不在 Git 仓库中']
+    result = [pair('分支', branch, accent)]
+    if root:
+        result.append(pair('仓库', root.name))
+    upstream = details.get('upstream', '未设置' if suffix != '?' else '未知')
+    result.append(pair('上游', trim(upstream, room - 8)) + (' ' + provider if provider else ''))
+    if suffix == '?':
+        result.append(paint('暂时无法读取工作区状态', muted))
+    else:
+        counts = []
+        for token in suffix.split():
+            name = GIT_NAMES[token[0]]
+            counts.append(paint(name + ' ' + token, GIT_COLOURS[token[0]], token[0] == '='))
+        if not any(token[0] not in '⇡⇣' for token in suffix.split()):
+            result.append(paint('✓ 工作区干净', accent))
+        group, used = [], 0
+        for count in counts:
+            size = width(re.sub(r'#\[[^]]*\]', '', count))
+            if group and (len(group) == 2 or used + 4 + size > room):
+                result.append('    '.join(group))
+                group, used = [], 0
+            group.append(count)
+            used += size
+        if group:
+            result.append('    '.join(group))
+    try:
+        log = subprocess.check_output(
+            ['git', '--no-optional-locks', '-C', str(path), 'log', '-3',
+             '--format=%h %s'],
+            stderr=subprocess.DEVNULL, timeout=0.5, encoding='utf-8',
+            errors='replace')
+    except (OSError, subprocess.SubprocessError):
+        log = ''
+    if log and len(result) + 1 < height:
+        result.append(paint('最近提交 ' + '─' * max(0, room - 9), '#929e85'))
+        for line in log.splitlines()[:height - len(result) - 1]:
+            oid, _, subject = literal(line).partition(' ')
+            result.append(paint(oid + ' ', muted) +
+                          paint(trim(subject, room - width(oid) - 1), text))
+    return result[:height]
 
 
 def cli_at_pid(pid):
@@ -385,12 +620,8 @@ def right_colours(accent):
 
 def render(path_string, columns, disk, session='', accent=''):
     path = Path(path_string).resolve()
-    directory = str(path)
-    home = str(Path.home())
-    if directory == home or directory.startswith(home + '/'):
-        directory = '~' + directory[len(home):]
-    directory = safe(directory)
-    branch, suffix = git_status(path)
+    root = git_root(path)
+    branch, suffix, provider = git_status(path)
     try:
         cpu_history, gpu_history = telemetry()
     except (OSError, ValueError, KeyError, TypeError):
@@ -409,6 +640,7 @@ def render(path_string, columns, disk, session='', accent=''):
     session_limit = 6 if columns < 70 else 12
     budget = max(0, columns - min(session_limit, width(safe(session))) - 14 - max(12, columns // 5))
     muted, foreground, path_colour, clean, divider = right_colours(accent)
+    highlight = '#' + accent if re.fullmatch('[0-9a-fA-F]{6}', accent) else clean
     amber, red = '#d7c183', '#e6a091'
 
     def segment(text, colour=foreground):
@@ -444,6 +676,11 @@ def render(path_string, columns, disk, session='', accent=''):
 
     # Prefer graphs over load/host/disk when space permits. Keep memory,
     # window labels and path/Git ahead of the decorative charts.
+    desired_git = min(40, 3 + min(16, width(branch)) + width(suffix or '✓') + (2 if provider else 0))
+    desired_path = min(32, 2 + width(path.name))
+    if root and root != path:
+        desired_path = min(32, desired_path + width(root.name) + (3 if path.parent == root else 7))
+    project_room = max(32, desired_git + desired_path + 3) if branch != '-' else 32
     plain = optional
     if columns >= 120:
         charts = {'cpu': ('', cpu_history), 'gpu': ('󰢮', gpu_history)}
@@ -453,44 +690,54 @@ def render(path_string, columns, disk, session='', accent=''):
                 icon, history = charts[name]
                 optional[i] = (name, resource(icon, name.upper(), f'{history[-1]}%', history))
         for name in ('load', 'host', 'disk'):
-            if ending_width() + 32 <= budget:
+            if ending_width() + project_room <= budget:
                 break
             optional = [(key, part) for key, part in optional if key != name]
-        if ending_width() + 32 > budget:
+        if ending_width() + project_room > budget:
             optional = plain
     for name in ('load', 'host', 'disk', 'memory', 'gpu', 'cpu'):
-        if ending_width() + 32 <= budget:
+        if ending_width() + project_room <= budget:
             break
         optional = [(key, part) for key, part in optional if key != name]
 
-    info_budget = max(0, budget - ending_width())
+    # On small clients trade the clock for the branch and conflict warning.
     parts = []
     git_part = None
-    if branch != '-' and info_budget >= 14:
-        state = suffix.replace('*', ' ●').replace(' +', ' ↑').replace(' -', ' ↓')
-        if not suffix:
-            state = ' ✓'
-        branch_budget = min(28, max(8, (info_budget - 3) // 2))
-        git_text = ' ' + trim(branch, max(1, branch_budget - 2 - width(state))) + state
-        git_text = trim(git_text, branch_budget)
-        git_part = segment(git_text, amber if suffix else clean)
+    if branch != '-' and budget >= 6 and budget - ending_width() < min(desired_git, 16):
+        clock_part = ('', '')
+    info_budget = max(0, budget - (ending_width() if clock_part[0] else 0))
+    if branch != '-' and info_budget >= 6:
+        reserve = min(desired_path + 3, max(9, info_budget - desired_git)) if info_budget >= 26 else 0
+        branch_budget = min(40, info_budget - reserve, max(desired_git, (info_budget - 3) // 2))
+        git_text = git_label(branch, suffix, branch_budget, provider)
+        git_part = git_field(git_text, clean, muted, foreground)
         info_budget -= width(git_text) + 3
     if info_budget >= 4:
-        parts.append(segment(' ' + compact_path(directory, info_budget - 2), path_colour))
+        parts.append(breadcrumbs(path, root, info_budget, highlight, muted, foreground, '#77846c'))
     if git_part:
         parts.append(git_part)
     parts.extend(part for _, part in optional)
-    parts.append(clock_part)
+    if clock_part[0]:
+        parts.append(clock_part)
     separator = f'#[fg={divider},nobold] │ '
     result = separator.join(part[1] for part in parts)
     # Very small terminals still get a clock without stealing the window list.
+    if 2 <= budget < 6 and suffix.startswith('='):
+        warning = suffix.split()[0]
+        return field(3, [(warning if width(warning) <= budget else '=!', GIT_COLOURS['='], True)])[1]
     if budget < width(clock_part[0]):
         return segment(trim(time.strftime('%H:%M'), budget), path_colour)[1]
     return result + '#[default]'
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == '--accent-palette':
+    if len(sys.argv) == 6 and sys.argv[1] == '--hover':
+        try:
+            rows = preview_rows(sys.argv[2], Path(sys.argv[3]).resolve(), int(sys.argv[4]), int(sys.argv[5]))
+        except (OSError, ValueError):
+            rows = ['暂时无法读取当前目录']
+        print(int(time.time()), *rows, sep='|')
+    elif len(sys.argv) == 3 and sys.argv[1] == '--accent-palette':
         if re.fullmatch(r'[0-9a-fA-F]{6}', sys.argv[2]):
             print(accent_palette(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == '--training-terminal':

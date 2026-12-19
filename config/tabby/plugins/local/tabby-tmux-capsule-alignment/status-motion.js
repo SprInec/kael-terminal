@@ -175,7 +175,8 @@ function details(cells, parts) {
         numbers.push({ icon: c.text, start: chart?.col ?? end - m[1].length, digits: m[1], end });
     }
     const accent = cells[0].background;
-    return { windows, numbers, dividers, session: cells.slice(0, parts.start - 1).map(c => c.text).join(''),
+    return { windows, numbers, dividers, fields: projectFields(cells, parts.end, dividers),
+        session: cells.slice(0, parts.start - 1).map(c => c.text).join(''),
         theme: { accent, bar: parts.barBackground, tab: parts.active?.color ?? parts.barBackground,
             badge: parts.prefix ? cells[parts.start].background : undefined } };
 }
@@ -486,10 +487,85 @@ function reservedColumns(roll, now) {
     return extra > 0 && now - roll.start < transitionMs.number ? extra : 0;
 }
 
+// Keep all offsets in xterm cells, including the second cell of wide glyphs.
+function projectFields(cells, start, dividers) {
+    const fields = [];
+    for (let i = start; i < cells.length; i++) {
+        const icon = cells[i].text;
+        if ((icon !== '' && icon !== '') || cells[i+1]?.text !== ' ') continue;
+        const kind = icon === '' ? 'path' : 'branch';
+        const left = i + 2;
+        let right = (dividers.find(col => col > i) ?? cells.length + 1) - 1;
+        if (kind === 'branch') {
+            right = left;
+            while (right < cells.length && cells[right].text !== ' ') right++;
+        }
+        if (right > left) {
+            const text = cells.slice(left, right).map(c => c.text).join('');
+            fields.push({ kind, left, right, text });
+            i = right - 1;
+        }
+    }
+    return fields;
+}
+
+function projectChanges(previous, parts, now) {
+    const changes = [];
+    for (const to of parts.fields) {
+        const from = previous.parts.fields.find(f => f.kind === to.kind);
+        if (!from) continue;
+        if (from.text === to.text) {
+            const pending = previous.moves.find(m => m.to.kind === to.kind);
+            if (pending) changes.push({ ...pending, to });
+            continue;
+        }
+        // Changing the available width or a Git counter can shorten a label.
+        const path = to.kind === 'path';
+        if (path && from.text.split(' › ').at(-1) === to.text.split(' › ').at(-1) &&
+            (from.text.includes('…') || to.text.includes('…'))) continue;
+        const clipped = (a, b) => (a.startsWith('…') && b.endsWith(a.slice(1))) ||
+            (a.endsWith('…') && b.startsWith(a.slice(0, -1)));
+        if (clipped(from.text, to.text) || clipped(to.text, from.text)) continue;
+        const up = path && from.text.startsWith(to.text + ' › ');
+        changes.push({ from, to, image: previous.ink.image, start: now, up,
+            duration: path ? (up ? 160 : 180) : 220 });
+    }
+    return changes;
+}
+
+function drawProject(ctx, state, now, start) {
+    const { width: cw, height: h } = state.g;
+    for (const move of state.moves) {
+        const { from, to, image, up } = move;
+        const t = smooth((now - move.start) / move.duration);
+        const x = to.left * cw, w = (to.right - to.left) * cw;
+        const oldWidth = (from.right - from.left) * cw;
+        slice(ctx, state.ink.image, start, start, x - start, h);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x, 0, w, h);
+        ctx.clip();
+        if (to.kind === 'branch') {
+            const y = Math.round(t * h);
+            slice(ctx, image, from.left * cw, x, oldWidth, h, -y);
+            slice(ctx, state.ink.image, x, x, w, h, h - y);
+        } else {
+            const dx = (up ? -1 : 1) * Math.min(2 * cw, w / 3);
+            ctx.globalAlpha = 1 - t;
+            slice(ctx, image, from.left * cw, x - Math.round(t * dx), oldWidth, h);
+            ctx.globalAlpha = t;
+            slice(ctx, state.ink.image, x, x + Math.round((1 - t) * dx), w, h);
+        }
+        ctx.restore();
+        start = x + w;
+    }
+    return start;
+}
+
 function drawMetrics(ctx, state, now) {
     const { g, ink, parts, rolls } = state;
     const { width: cw, height: h } = g;
-    let start = parts.end * cw;
+    let start = drawProject(ctx, state, now, parts.end * cw);
     for (const roll of rolls) {
         const { from, to, image } = roll;
         const direction = Number(to.digits) > Number(from.digits) ? -1 : 1;
@@ -570,6 +646,7 @@ function attachStatusMotion(term, settings = {}) {
             ['theme',transitionMs.gradient]]) {
             if (!animated || now - state[name]?.start >= ms) state[name] = null;
         }
+        state.moves = state.moves.filter(m => animated && now - m.start < m.duration);
         state.rolls = state.rolls.filter(r => animated && now - r.start < transitionMs.number);
         if (state.ink.tint) {
             const progress = animated ? smooth((now - state.inkStart) / transitionMs.rgb) : 1;
@@ -602,7 +679,7 @@ function attachStatusMotion(term, settings = {}) {
             ctx.fill();
         }
         if (!animated) return;
-        if (busy || state.ink.tint || state.rolls.length || shine > 0 ||
+        if (busy || state.ink.tint || state.moves.length || state.rolls.length || shine > 0 ||
             graphs.some(graph => graph.from && now - graph.start < 440)) {
             frame = win.requestAnimationFrame(draw);
         } else if (parts.dots.length || parts.active) {
@@ -644,8 +721,9 @@ function attachStatusMotion(term, settings = {}) {
             parts.theme.bar !== last.theme.bar || parts.theme.tab !== last.theme.tab);
         const ink = readInk(doc, source, top, g, parts, status.cells, animated ? previous : null);
         if (!ink) return reset();
-        const next = { parts, g, shift, ink, inkStart: now, cells: status.cells, rolls: [], limit: parts.end };
+        const next = { parts, g, shift, ink, inkStart: now, cells: status.cells, rolls: [], moves: [], limit: parts.end };
         if (animated) {
+            next.moves = projectChanges(previous, parts, now);
             next.tab = previous.tab;
             next.prefix = previous.prefix;
             next.theme = themeChanged ? { from: themeAt(previous, now), start: now } : previous.theme;
@@ -713,4 +791,4 @@ function attachStatusMotion(term, settings = {}) {
     return { update, reset, dispose() { reset(); resize.dispose(); buffer.dispose(); events.abort(); } };
 }
 
-module.exports = { tabBounds, inkOwner, statusParts, liquid, prefixWidth, plot, attachStatusMotion, rgbMix, windowChange, themeAt, reservedColumns };
+module.exports = { projectChanges, drawProject, tabBounds, inkOwner, statusParts, liquid, prefixWidth, plot, attachStatusMotion, rgbMix, windowChange, themeAt, reservedColumns };

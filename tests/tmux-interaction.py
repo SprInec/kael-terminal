@@ -106,6 +106,12 @@ with tempfile.TemporaryDirectory() as tmp:
         wait_for(lambda rows: 'preview-marker' in ''.join(rows))
         mouse(35, 30, 5)
         wait_for(lambda rows: 'preview-marker' not in ''.join(rows))
+        for icon, heading, detail in [('', '目录概览', '文件'), ('', '仓库概览', '上游')]:
+            wait_for(lambda rows: icon in rows[-1])
+            mouse(35, screen()[-1].index(icon) + 2)
+            wait_for(lambda rows: heading in ''.join(rows) and detail in ''.join(rows))
+            mouse(35, 30, 5)
+            wait_for(lambda rows: heading not in ''.join(rows))
         for label, text in [('CPU', '逻辑核'), ('GPU', '显存')]:
             if label not in screen()[-1]:
                 continue

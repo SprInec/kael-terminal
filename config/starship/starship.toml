@@ -328,6 +328,7 @@ format = '[$time]($style) '
 style = 'bold fg:#72BCCB'
 
 [git_status]
+deleted = '−'
 format = '$all_status$ahead_behind'
 ahead = '⇡ ${count}'
 behind = '⇣ ${count}'

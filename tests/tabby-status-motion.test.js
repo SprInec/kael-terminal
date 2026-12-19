@@ -233,3 +233,63 @@ test('default tmux background keeps native arrows, active labels, notifications 
     assert.equal(parts.graphs.length, 2);
     assert.equal(status.cells[row.cells.indexOf(notch)].solid, true);
 });
+
+function projectStatus(path, branch, suffix) {
+    const status = fixture(false);
+    const cells = status.cells;
+    cells.splice(cells.findIndex(c => c.text === ''));
+    for (const text of ` ${path} │  ${branch} ${suffix} │  12:00`) {
+        cells.push({ text, foreground: 7, background: 1 });
+        if (text === '中') cells.push({ text: '', foreground: 7, background: 1 });
+    }
+    return statusParts(status);
+}
+
+test('project motion clips to destination cells and ignores status-only changes', () => {
+    const { projectChanges, drawProject } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/status-motion');
+    const old = projectStatus('repo › 中', 'main', '✓');
+    const previous = { parts: old, moves: [], ink: { image: {} } };
+    assert.deepEqual(projectChanges(previous, projectStatus('repo › 中', 'main', '!2'), 5), []);
+    const next = projectStatus('repo › 中 › src', 'topic', '=1 !2');
+    const moves = projectChanges(previous, next, 10);
+    assert.deepEqual(moves.map(m => m.duration), [180, 220]);
+    assert.equal(moves[0].from.right - moves[0].from.left, 9);
+    const rects = [];
+    const ctx = { save() {}, restore() {}, clip() {}, beginPath() {}, drawImage() {},
+        rect(...args) { rects.push(args); } };
+    const state = { moves, parts: next, ink: { image: {} }, g: { width: 8, height: 18 } };
+    drawProject(ctx, state, 100, next.end * 8);
+    assert.deepEqual(rects, next.fields.map(f => [8 * f.left, 0, 8 * (f.right - f.left), 18]));
+    assert.equal(projectChanges(state, old, 100)[0].duration, 160);
+    const pending = projectChanges(state, projectStatus('repo › 中 › src', 'topic', '!1'), 105);
+    assert.deepEqual(pending.map(m => m.start), [10, 10]);
+});
+
+test('GitHub and GitLab leave the same divider gap as CPU across display scales', () => {
+    const { withCanvasStatuses } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/canvas-status');
+    for (const width of [9, 12, 18]) {
+        const height = width * 2;
+        const cell = { isBold: () => false, isItalic: () => false, isInverse: () => false,
+            isInvisible: () => false, isDim: () => false };
+        const gaps = [];
+        const ctx = {
+            canvas: { height }, save() {}, restore() {},
+            measureText(text) {
+                const size = parseFloat(this.font);
+                const [left, right] = { '': [0.090, 1.110], '': [0.086, 1.114] }[text] ?? [0, 0.72];
+                return { actualBoundingBoxLeft: -left * size, actualBoundingBoxRight: right * size,
+                    actualBoundingBoxAscent: size * 0.7, actualBoundingBoxDescent: size * 0.02 };
+            },
+            fillText(text, x) { gaps.push(width * 3.5 - x - this.measureText(text).actualBoundingBoxRight); },
+        };
+        const layer = { _ctx: ctx, _getFont: () => (width / 0.6) + 'px mono',
+            _drawChars() { assert.fail('unexpected atlas fallback'); } };
+        const renderer = { dimensions: { device: { cell: { width, height } }, css: { cell: { height } } } };
+        for (const icon of ['', '', '']) {
+            const cells = Array.from(' ' + icon + ' │', text => ({ text, foreground: 0x929e85 }));
+            withCanvasStatuses(renderer, layer, new Map([[0, { cells }]]), () => layer._drawChars(cell, 1, 0));
+        }
+        assert.equal(gaps.length, 3);
+        for (const gap of gaps.slice(1)) assert(Math.abs(gap - gaps[0]) <= 1, gaps.join(','));
+    }
+});

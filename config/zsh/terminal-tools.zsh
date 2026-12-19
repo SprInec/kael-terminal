@@ -38,10 +38,13 @@ fi
 
 alias ll='ls -alF'
 alias la='ls -A'
-alias l='ls -CF'
 if (( $+commands[eza] )); then
+  alias ls='eza'
+  alias l='eza -GF'
   alias lt='eza --tree --level=2 --icons=auto'
   alias lgit='eza -al --git --icons=auto'
+else
+  alias l='ls -CF'
 fi
 
 # Apply the directory that Yazi reports on exit to the current shell.
