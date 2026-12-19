@@ -121,7 +121,7 @@ def nvim_config_files():
     init_vim = nvim / "init.vim"
     lazy_config = nvim / "lua/config/lazy.lua"
     extensions = ("lua/plugins/kael-statusline.lua", "lua/kael/statusline-icons.json",
-                  "lua/kael/tmux-statusline.lua",
+                  "lua/kael/tmux-statusline.lua", "lua/kael/dashboard.lua",
                   "lua/plugins/gitoui.lua", "lua/plugins/codex.lua")
     mapping = {}
 

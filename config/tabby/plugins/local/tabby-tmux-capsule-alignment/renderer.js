@@ -6,6 +6,7 @@ const { findStatuses, withCanvasStatuses } = require('./canvas-status');
 const { attachPaneBorders, withCanvasPaneBorders } = require('./canvas-pane-borders');
 const { attachStatusMotion } = require('./status-motion');
 const { attachPaneMotion } = require('./pane-motion');
+const { withCodexInput } = require('./codex-input');
 const { withGitouiIcons } = require('./gitoui-icons');
 const { attachLiquidCursor } = require('./liquid-cursor');
 
@@ -363,7 +364,8 @@ function attachCapsuleAlignment(frontend, settings) {
             if (first === 0 && topTitleCanvas) {
                 topTitleCanvas.getContext('2d').clearRect(0, 0, topTitleCanvas.width, topTitleCanvas.height);
             }
-            const content = canvas ? () => withGitouiIcons(terminal, layer, dimensions, drawNative) : drawNative;
+            const content = canvas ? () => withCodexInput(terminal, layer, dimensions,
+                () => withGitouiIcons(terminal, layer, dimensions, drawNative)) : drawNative;
             const draw = frames ? () => withCanvasPaneBorders(layer, dimensions, frames, title, content) : content;
             if (statuses?.size) {
                 const result = withCanvasStatuses(this, layer, statuses, draw);

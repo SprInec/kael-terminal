@@ -38,6 +38,7 @@ return {
     end,
     opts = {
       flavour = "mocha",
+      transparent_background = true,
       -- Match the status line and active pane colors in ~/.config/tmux/status.conf.
       color_overrides = {
         mocha = {
@@ -71,8 +72,6 @@ return {
       },
       custom_highlights = function(colors)
         local highlights = {
-          Normal = { bg = colors.base },
-          NormalNC = { bg = colors.base },
           WinSeparator = { fg = colors.surface2 },
           StatusLine = { fg = colors.text, bg = colors.base },
           StatusLineNC = { fg = colors.overlay1, bg = colors.base },

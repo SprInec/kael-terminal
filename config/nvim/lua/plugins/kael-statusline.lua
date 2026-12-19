@@ -63,11 +63,9 @@ return {
             end
           end
         end
-        dashboard.sections = dashboard.sections or {
-          { section = "header" },
-          { section = "keys", gap = 1, padding = 1 },
-          { section = "startup", icon = compact_glyph("⚡") .. icon_spacing },
-        }
+        dashboard.sections = dashboard.sections or function(view)
+          return require("kael.dashboard")(view)
+        end
       end
 
       opts.picker = vim.tbl_deep_extend("keep", opts.picker or {}, {
