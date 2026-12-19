@@ -676,9 +676,9 @@ function entryRows(term) {
 // them would expose the entire session before the wave reaches the text.
 function entryMask(host, live, overlay, head, win) {
     const masks = new Map();
-    const height = live.height + head;
     let stops = 'transparent, transparent';
     function apply() {
+        const height = live.height + head;
         for (const layer of host.children) {
             if (layer === overlay || !layer.style ||
                 !(layer === live || layer.tagName === 'CANVAS' || layer.className === 'kael-liquid-cursor')) continue;
@@ -896,7 +896,12 @@ function attachPaneMotion(term, settings = {}) {
     term.element.addEventListener('pointerdown', stop, opts);
     media.addEventListener('change', reset, opts);
     doc.addEventListener('visibilitychange', reset, opts);
-    const resize = term.onResize(reset);
+    const resize = term.onResize(() => {
+        // Compact margins can fit an extra row as soon as the first border
+        // arrives. Keep the pending entry or its running clock across the fit.
+        if (entering || entryLayers) previous = undefined;
+        else reset();
+    });
     // Arm only on a fresh alternate buffer, then require Kael OSC borders.
     // Resizing, switching windows or a transient gap in frame metadata must
     // never replay an entrance in an already attached session.
@@ -969,7 +974,7 @@ function attachPaneMotion(term, settings = {}) {
         const style = { cw, ch, accent, stroke, gap, head, shift: title.shift ?? 0, titleGaps,
             background, glass, footer, light, tip: light ? '#284d34' : '#f7fff1' };
         overlay = doc.createElement('canvas');
-        const sourceHeight = live.height;
+        let sourceHeight = live.height;
         overlay.width = live.width;
         overlay.height = head + (kind === 'attach' ? live.height : Math.min(live.height, ch * next.bottom - footer));
         overlay.style.cssText = `position:absolute;left:0;top:${-100 * head / live.height}%;width:100%;height:${100 * overlay.height / live.height}%;pointer-events:none;z-index:7`;
@@ -1065,8 +1070,18 @@ function attachPaneMotion(term, settings = {}) {
             const t = phase + Math.max(0, (now - start) / duration[kind]);
             if (sliding) sliding.progress = t;
             if (zooming) zooming.progress = t;
-            if (!live.isConnected || !host.clientWidth || live.width !== overlay.width ||
-                live.height !== sourceHeight) return stop();
+            if (!live.isConnected || !host.clientWidth || !live.width || !live.height) return stop();
+            if (live.width !== overlay.width || live.height !== sourceHeight) {
+                if (kind !== 'attach') return stop();
+                sourceHeight = live.height;
+                overlay.width = live.width;
+                overlay.height = head + sourceHeight;
+                overlay.style.top = `${-100 * head / sourceHeight}%`;
+                overlay.style.height = `${100 * overlay.height / sourceHeight}%`;
+                style.cw = Math.round(live.width / term.cols);
+                style.ch = Math.round(sourceHeight / term.rows);
+                style.entry = entryRows(term);
+            }
             if (plan && t * openingMs >= 180) old = null;
             if (plan ? !opening.advance(t * openingMs) : t >= 1) {
                 if ((kind === 'focus' || plan) && pulse) term.refresh(next.active.y, next.active.y + next.active.h - 1);

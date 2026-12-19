@@ -501,7 +501,7 @@ test('glass slides preserve the status strip and restore image layers on reversa
 test('attach hides the first frame and reveals each layer once, with early cancellation', () => {
     const term = terminal(right);
     const media = new EventTarget();
-    let tick, switchBuffer, timeout;
+    let tick, switchBuffer, timeout, resize;
     const layer = (className, height) => ({ tagName: 'CANVAS', className, height, style: { maskImage: 'none' } });
     const host = { clientWidth: 900, clientHeight: 510, style: { opacity: '0.8' }, children: [],
         appendChild(el) { el.parentElement = this; this.children.push(el); } };
@@ -519,7 +519,7 @@ test('attach hides the first frame and reveals each layer once, with early cance
         },
     });
     term.element = Object.assign(new EventTarget(), { ownerDocument: doc });
-    term.onResize = () => ({ dispose() {} });
+    term.onResize = fn => { resize = fn; return { dispose() {} }; };
     term.buffer.onBufferChange = fn => { switchBuffer = fn; return { dispose() {} }; };
     term.buffer.active.type = 'alternate';
     const live = Object.assign(layer('xterm-text-layer', 510), { width: 900, isConnected: true });
@@ -562,8 +562,29 @@ test('attach hides the first frame and reveals each layer once, with early cance
     update(frames);
     assert.equal(tick, undefined);
     switchBuffer();
+    update(partial);
+    resize();
+    assert.equal(host.style.opacity, '0', 'keep the first frame hidden during fitting');
     update(frames);
+    const reveal = host.children.at(-1);
+    assert.equal(reveal.className, 'kael-attach-reveal');
+    // Compact margins can fit another row immediately after the first paint.
+    term.rows++;
+    live.height += 17;
+    host.clientHeight += 17;
+    resize();
+    update(new Map());
+    const fitted = framesFor([[0, 0, 51, 30], [51, 0, 49, 30]]);
+    update(fitted);
+    tick(350);
+    assert.equal(host.children.at(-1), reveal);
+    assert.match(live.style.maskImage, /black 53\./);
+    assert.equal(reveal.height, live.height + 4);
+    assert.ok(status.style.maskImage.includes(`ellipse 50% ${50 * reveal.height / status.height}%`));
     tick(700);
+    resize();
+    update(fitted);
+    assert.equal(tick, undefined, 'later resizes must not replay entry');
     assert.equal(host.children.length, 4);
     for (const el of host.children) assert.equal(el.style.maskImage, 'none');
     motion.dispose();
