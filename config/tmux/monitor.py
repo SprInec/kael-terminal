@@ -190,12 +190,12 @@ def clipped(text, limit):
 
 
 # Colour roles are independent of the terminal's colour depth.
-TEXT, DIM, EDGE, MINT, BLUE, LILAC, GOLD, CORAL, FLASH, LOW, MID, HIGH = range(12)
+TEXT, DIM, EDGE, MINT, BLUE, LILAC, GOLD, CORAL, FLASH, LOW, MID, HIGH, EMPTY_BAR = range(13)
 # Each adjacent pair of hover colours has an intermediate xterm-256 shade.
-HEAT_BASE = 12
+HEAT_BASE = 13
 HEAT_256 = (111, 80, 79, 114, 149, 191, 221, 215, 208, 209, 203)
-PALETTE = (253, 246, 239, 121, 117, 147, 222, 210, 231, 30, 37, 80) + HEAT_256
-BASIC = (7, 7, 7, 2, 6, 5, 3, 1, 7, 4, 6, 2) + (4, 6, 6, 2, 2, 2, 3, 3, 3, 1, 1)
+PALETTE = (253, 246, 239, 121, 117, 147, 222, 210, 231, 30, 37, 80, 235) + HEAT_256
+BASIC = (7, 7, 7, 2, 6, 5, 3, 1, 7, 4, 6, 2, 7) + (4, 6, 6, 2, 2, 2, 3, 3, 3, 1, 1)
 
 
 def cells(text):
@@ -219,7 +219,7 @@ def tint(text, colour, bold=False):
 
 
 HOVER_ACCENT = 'b1e969'
-HOVER_TRACK = '48533e'
+HOVER_EMPTY_BAR = '2b3129'
 # Fixed scales keep identical samples the same colour across refreshes.
 # Temperatures are display bands, not device-specific thermal limits.
 HEAT_RAMP = ('79bfff', '60d9cc', HOVER_ACCENT, 'f4d36a', 'ff9e54', 'ff706b')
@@ -262,9 +262,9 @@ def bar_levels(percent, size):
 
 def heat_bar(percent, size):
     if percent is None:
-        return tint('·' * size, HOVER_TRACK)
+        return ' ' * size
     levels = bar_levels(percent, size)
-    return ''.join(tint('▰', heat_colour(v)) for v in levels) + tint('▱' * (size - len(levels)), HOVER_TRACK)
+    return ''.join(tint('▰', heat_colour(v)) for v in levels) + tint('▱' * (size - len(levels)), HOVER_EMPTY_BAR)
 
 
 def meter(x, percent, size):
@@ -273,7 +273,8 @@ def meter(x, percent, size):
     for i, v in enumerate(levels):
         yield x + i, '▰', heat_role(v)
     if len(levels) < size:
-        yield x + len(levels), ('·' if percent is None else '▱') * (size - len(levels)), EDGE
+        char, role = (' ', EDGE) if percent is None else ('▱', EMPTY_BAR)
+        yield x + len(levels), char * (size - len(levels)), role
 
 
 def graph(history, width, height):
@@ -283,15 +284,11 @@ def graph(history, width, height):
     for y in reversed(range(height)):
         runs = []
         for x, point in enumerate(points):
-            ticks = 0 if point is None else round(point * height * 8 / 100)
+            ticks = max(1, round(point * height * 8 / 100)) if point and point > 0 else 0
             level = min(8, max(0, ticks - y * 8))
             if level:
                 char = ' ▁▂▃▄▅▆▇█'[level]
-            elif y == 0 and point is not None:
-                char = '⣀'
             else:
-                if (width - x - 1) % 5 == 0:
-                    runs.append((x, '·', EDGE))
                 continue
             role = heat_role(point)
             if runs and runs[-1][2] == role and runs[-1][0] + len(runs[-1][1]) == x:
@@ -326,14 +323,13 @@ def core_grid(cores, width, *, compact=False, history=()):
             if filled:
                 row.append((bar, '▰' * filled, tone))
             if filled < size:
-                row.append((bar + filled, '▱' * (size - filled), EDGE))
+                row.append((bar + filled, '▱' * (size - filled), EMPTY_BAR))
             if trend_size:
                 trace = [sample[index] for sample in list(history)[-trend_size:] if index < len(sample)]
                 x = bar + size + 1
-                if len(trace) < trend_size:
-                    row.append((x, '·' * (trend_size - len(trace)), EDGE))
                 for j, v in enumerate(trace, trend_size - len(trace)):
-                    row.append((x + j, '▁▂▃▄▅▆▇█'[min(7, round(v * 7 / 100))], heat_role(v)))
+                    if v and v > 0:
+                        row.append((x + j, '▁▂▃▄▅▆▇█'[min(7, round(v * 7 / 100))], heat_role(v)))
             row.append((pos + span - 6, f'{load:3.0f}%', tone))
         rows.append(row)
     return rows
@@ -341,7 +337,7 @@ def core_grid(cores, width, *, compact=False, history=()):
 
 def hover_cores(cores, width, height, now):
     grid = core_grid(cores, width, compact=True)
-    colours = {DIM: 'a5bb8b', EDGE: HOVER_TRACK}
+    colours = {DIM: 'a5bb8b', EMPTY_BAR: HOVER_EMPTY_BAR}
     page_count = max(1, math.ceil(len(grid) / height))
     page = int(now // 3) % page_count
     lines = []
@@ -364,10 +360,10 @@ def hover_rows(d, history, width, height=14):
     memory = '内存' if cpu else '显存'
     size = min(20, max(3, width - 15))
     samples = history[-size:]
-    trend = ''.join(tint('▁▂▃▄▅▆▇█'[round(v * 7 / 100)], heat_colour(v)) for v in samples)
+    trend = ''.join(tint('▁▂▃▄▅▆▇█'[round(v * 7 / 100)], heat_colour(v)) if v and v > 0 else ' ' for v in samples)
     load = tint('负载  ', muted) + tint(f'{number(d.load, "%"):>6}', heat_colour(d.load), True)
     gap = ' ' * max(1, width - size - 12)
-    load += gap + tint('·' * (size - len(samples)), HOVER_TRACK) + trend
+    load += gap + ' ' * (size - len(samples)) + trend
     mem = tint(f'{memory}  ', muted) + tint(f'{number(d.memory, "%"):>6}', heat_colour(d.memory), True)
     mem += gap + heat_bar(d.memory, size)
     temp = number(d.temp, '°C')

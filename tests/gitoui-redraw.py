@@ -96,6 +96,20 @@ with tempfile.TemporaryDirectory() as tmp:
             if name == "dismiss":
                 assert uploads == 0, (name, uploads)
             print(f"{name}  {uploads} image rows / {frames} synchronized frames")
+        # tmux initially uses 16x32 until the client reports the actual cell
+        # size. Keep rows/columns fixed and send neither input nor SIGWINCH.
+        for w, h in [(16, 32), (8, 25)]:
+            size = struct.pack("HHHH", 32, 176, 176 * w, 32 * h)
+            fcntl.ioctl(master, termios.TIOCSWINSZ, size)
+            data = collect(master, 1.2)
+            rows = re.findall(rb"\033P[0-9;]*q(.*?)\033\\", data, re.S)
+            assert len(rows) >= 28, (w, h, len(rows))
+            # Each '-' advances by six pixels on a continuous branch line.
+            assert all(row.rstrip(b"-").count(b"-") == (h - 1) // 6 for row in rows[-27:]), (
+                w, h, [row.count(b"-") for row in rows]
+            )
+            assert b"\033P" not in collect(master, 0.4)
+            print(f"pixel-only resize to {w}x{h}  {len(rows)} graph rows")
     finally:
         proc.terminate()
         proc.wait(timeout=4)

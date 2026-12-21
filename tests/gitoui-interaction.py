@@ -77,6 +77,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if i == 5:
             git("tag", "v1.0")
     git("merge", "topic", "--no-edit")
+    git("update-ref", "refs/remotes/origin/topic", "topic")
     original = git("rev-parse", "HEAD")
 
     def tm(*a):
@@ -122,6 +123,8 @@ with tempfile.TemporaryDirectory() as tmp:
             time.sleep(0.16)
 
         first = snap("list")
+        divider = first.splitlines()[-2]
+        assert divider.count("╰") == divider.count("╯") == 2, divider
         assert (
             "Inspector" in first
             and "References" in first
@@ -131,7 +134,24 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "Graph" in first.splitlines()[1]
         assert "gitoui" in first.splitlines()[0]
         assert "" in first.splitlines()[2]
-        assert "" in first and "" in first
+        assert "  topic" in first and "󰅣  origin/topic" in first
+        assert "  v1.0" in first and " v1.0" in first
+        # Moving the cursor must leave the entire comparison highlight intact.
+        def comparison_marker():
+            row = tm("capture-pane", "-p", "-e").splitlines()[2]
+            assert "" in row and "" in row, row
+            return row[row.index(""):row.index("") + 1]
+
+        key("Space")
+        snap("mark")
+        marked = comparison_marker()
+        key("Down")
+        moved = snap("marked-away")
+        assert comparison_marker() == marked
+        assert "" in moved.splitlines()[3]
+        esc()
+        assert "" not in snap("unmark").splitlines()[2]
+        key("Home")
         key("C-p")
         assert "Kael  /  Gitoui" in snap("palette")
         focus(False)
@@ -173,7 +193,13 @@ with tempfile.TemporaryDirectory() as tmp:
         click(55, 7)
         time.sleep(0.12)
         click(55, 7)
-        assert "Compare" in snap("compare")
+        compare = snap("compare")
+        assert "Compare" in compare
+        divider = compare.splitlines()[-2]
+        assert divider.startswith("╰") and "╯" in divider, divider
+        hover(10, 4)
+        hovered = snap("compare-hover")
+        assert hovered.splitlines()[-3] == compare.splitlines()[-3], hovered
         esc()
         tm("send-keys", "-l", "\033[<0;26;9M")
         time.sleep(0.04)

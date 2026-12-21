@@ -5,10 +5,13 @@ const { patchCanvasUnderline } = require('./canvas-underline');
 const { findStatuses, withCanvasStatuses } = require('./canvas-status');
 const { attachPaneBorders, withCanvasPaneBorders } = require('./canvas-pane-borders');
 const { attachStatusMotion } = require('./status-motion');
+const { attachVimDelete } = require('./vim-delete');
 const { attachPaneMotion } = require('./pane-motion');
 const { attachCodexMeters } = require('./codex-meters');
-const { withCodexInput } = require('./codex-input');
+const { withBlinkMenu } = require('./blink-menu');
+const { withCodexInput, attachCodexRipples } = require('./codex-input');
 const { withGitouiIcons } = require('./gitoui-icons');
+const { withMonitorBars } = require('./monitor-bars');
 const { attachLiquidCursor } = require('./liquid-cursor');
 
 const leftCap = '\ue0b6';
@@ -288,8 +291,11 @@ function attachCapsuleAlignment(frontend, settings) {
         terminal.element?.classList.remove('kael-compact-frames');
         if (!renderer?.renderRows) return;
         const unpatchCursor = patchCanvasCursor(renderer);
+        const vimDelete = attachVimDelete(terminal, renderer, settings,
+            () => paneBorders?.visibleFrames(0, terminal.rows - 1));
         const liquid = attachLiquidCursor(terminal, renderer, settings);
         const codexMeters = attachCodexMeters(terminal, settings);
+        const ripples = attachCodexRipples(terminal, settings);
         const original = renderer.renderRows;
         let topTitleCanvas;
         const renderRows = function (first, last) {
@@ -311,12 +317,15 @@ function attachCapsuleAlignment(frontend, settings) {
                 return result;
             };
             let frames = canvas ? paneBorders?.visibleFrames(first, last) : undefined;
-            // tmux may deliver the initial border metadata in several writes.
-            // Leave other alternate-screen applications on partial redraws.
-            if ((first !== 0 || last !== row) && motion?.waitingForEntry(frames)) {
-                first = 0;
-                last = row;
-                frames = paneBorders.visibleFrames(first, last);
+            // Initial borders and borders uncovered by a menu can arrive in several writes.
+            if (motion && (first !== 0 || last !== row)) {
+                let full;
+                const allFrames = () => full ??= paneBorders.visibleFrames(0, row);
+                if (motion.needsFullLayout(frames, allFrames)) {
+                    first = 0;
+                    last = row;
+                    frames = allFrames();
+                }
             }
             let statuses;
             let topShift = 0;
@@ -364,6 +373,7 @@ function attachCapsuleAlignment(frontend, settings) {
             const title = { shift: topShift, headroom: topHeadroom, canvas: topTitleCanvas, alpha: layer?._alpha };
             if (first === 0 && last >= row - 1) {
                 liquid?.update(frames);
+                vimDelete?.update(frames);
                 motion?.update(layer?._ctx?.canvas, frames, title, footerShift, layer?._themeService?.colors, dimensions.device.cell);
             }
             title.pulse = motion?.focusPulse();
@@ -371,7 +381,9 @@ function attachCapsuleAlignment(frontend, settings) {
                 topTitleCanvas.getContext('2d').clearRect(0, 0, topTitleCanvas.width, topTitleCanvas.height);
             }
             const content = canvas ? () => withCodexInput(terminal, layer, dimensions,
-                () => withGitouiIcons(terminal, layer, dimensions, drawNative)) : drawNative;
+                () => withGitouiIcons(terminal, layer, dimensions,
+                    () => withMonitorBars(terminal, layer, dimensions,
+                        () => withBlinkMenu(terminal, layer, dimensions, drawNative))), ripples) : drawNative;
             const draw = frames ? () => withCanvasPaneBorders(layer, dimensions, frames, title, content) : content;
             if (statuses?.size) {
                 const result = withCanvasStatuses(this, layer, statuses, draw);
@@ -392,6 +404,8 @@ function attachCapsuleAlignment(frontend, settings) {
         };
         renderer.renderRows = renderRows;
         unpatchRenderer = () => {
+            vimDelete?.dispose();
+            ripples?.dispose();
             codexMeters?.dispose();
             liquid?.dispose();
             unpatchCursor?.();

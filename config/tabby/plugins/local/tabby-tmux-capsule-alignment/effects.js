@@ -16,17 +16,17 @@ function attachEffects(term, settings = {}, visibleFrames) {
     const enter = settings.enterFeedback !== false && term.onRender ?
         createEnterFeedback(term, events, visibleFrames, cursorPane) : null;
     const typing = settings.typingGlow !== false && term.onRender ? attachTypingGlow(term, reduced, events) : null;
-    let timer, frame, canvas, falling, sleeping = false;
+    let timer, frame, canvas, scattering, sleeping = false;
     const deletion = settings.deleteFall !== false && term.onRender ?
-        attachDeleteFall(term, reduced, events, visibleFrames, (pane, glyphs) => {
-            if (falling && samePane(pane, falling.pane)) falling.queue.push(...glyphs);
+        attachDeleteScatter(term, reduced, events, visibleFrames, (pane, glyphs) => {
+            if (scattering && samePane(pane, scattering.pane)) scattering.queue.push(...glyphs);
             else play('delete', pane, glyphs);
         }) : null;
 
     function stop() {
         win.cancelAnimationFrame(frame);
         canvas?.remove();
-        canvas = falling = undefined;
+        canvas = scattering = undefined;
         sleeping = false;
     }
 
@@ -65,10 +65,11 @@ function attachEffects(term, settings = {}, visibleFrames) {
             layer.style.background = '#010906';
         }
         if (edits) {
-            layer.className = 'kael-delete-fall';
-            falling = { pane, queue: edits };
+            layer.className = 'kael-delete-scatter';
+            scattering = { pane, queue: edits };
         }
-        let draw = sleeping ? matrixSaver(ctx, w, h) : fall(ctx, w, h, term, pane, edits);
+        let draw = sleeping ? matrixSaver(ctx, w, h) :
+            edits ? deleteScatter(ctx, w, h, term, pane, edits) : clearFall(ctx, w, h, term, pane);
         const start = win.performance.now();
         let previous = -Infinity;
         function tick(now) {
@@ -299,7 +300,7 @@ function deletedRange(old, next, x, end, kind, count) {
     return [first, last];
 }
 
-function attachDeleteFall(term, reduced, events, visibleFrames, drop) {
+function attachDeleteScatter(term, reduced, events, visibleFrames, scatter) {
     const root = term.element, win = root.ownerDocument.defaultView;
     let pending, timeout;
     function clear() {
@@ -344,7 +345,7 @@ function attachDeleteFall(term, reduced, events, visibleFrames, drop) {
         for (let i = range[0]; i < range[1]; i++) {
             if (cells[i]?.glyph.trim()) removed.push({ ...cells[i], col: i, row: row - pane.top });
         }
-        if (removed.length) drop(pane, removed);
+        if (removed.length) scatter(pane, removed);
     });
     return { clear, dispose() { clear(); input.dispose(); render.dispose(); } };
 }
@@ -369,41 +370,101 @@ function glyphReader(term) {
     };
 }
 
-function fall(ctx, w, h, term, { left, top, cols, rows }, edits) {
+function glyphFont(term, cell) {
+    const options = term.options ?? {};
+    return (options.fontSize ?? cell * 0.7) + 'px ' + (options.fontFamily ?? 'monospace');
+}
+
+// Sample the original strokes once. Store only particle positions and colors
+// after the edit, and never sample the visible canvas or the new input.
+function deleteScatter(ctx, w, h, term, { cols, rows }, edits) {
+    const width = w / cols, cell = h / rows;
+    const font = glyphFont(term, cell);
+    const mask = ctx.canvas.ownerDocument.createElement('canvas');
+    mask.width = Math.ceil(2 * width) + 2;
+    mask.height = Math.ceil(cell);
+    const pen = mask.getContext('2d', { willReadFrequently: true });
+    if (!pen?.getImageData) return () => false;
+    pen.textBaseline = 'middle';
+    const particles = [];
+
+    function emit(bit, now) {
+        pen.clearRect(0, 0, mask.width, mask.height);
+        pen.font = bit.font + font;
+        pen.fillText(bit.glyph, 1, mask.height / 2);
+        const pixels = pen.getImageData(0, 0, mask.width, mask.height).data;
+        const ink = [];
+        for (let i = 3; i < pixels.length; i += 4) {
+            if (pixels[i] >= 48) ink.push(i >> 2);
+        }
+        const count = Math.min(ink.length, 18 * bit.width);
+        for (let i = 0; i < count; i++) {
+            const pixel = ink[Math.floor((i + Math.random()) * ink.length / count)];
+            const localX = pixel % mask.width - 0.5;
+            const x = bit.col * width + localX;
+            const y = (bit.row + 0.5) * cell + Math.floor(pixel / mask.width) + 0.5 - mask.height / 2;
+            // The leading edge lifts off first. Sample motion parameters once
+            // so trajectories stay continuous at any refresh rate.
+            const lag = Math.max(0, 1 - localX / (bit.width * width));
+            const reach = Math.max(0, w - x - 1);
+            particles.push({
+                x, y, color: bit.color, alpha: bit.alpha,
+                start: now + 0.032 * lag + 0.025 * Math.random(),
+                life: 0.28 + 0.14 * Math.random(),
+                dx: Math.min(width * (2.4 + Math.random() * 4.2), reach * (0.55 + 0.43 * Math.random())),
+                dy: cell * (Math.random() - 0.5) * 1.15,
+                phase: Math.random() * Math.PI * 2,
+                size: Math.min(2.5, cell * (0.05 + 0.06 * Math.random())),
+            });
+        }
+    }
+
+    return now => {
+        if (edits.length) {
+            for (let i = Math.max(0, edits.length - 256); i < edits.length; i++) emit(edits[i], now);
+            edits.length = 0;
+            pen.clearRect(0, 0, mask.width, mask.height);
+            if (particles.length > 4608) particles.splice(0, particles.length - 4608);
+        }
+        let keep = 0;
+        for (const f of particles) {
+            const t = Math.max(0, (now - f.start) / f.life);
+            if (t >= 1) continue;
+            particles[keep++] = f;
+            const drift = t * (2 - t);
+            const swirl = Math.sin(Math.PI * t) * Math.sin(f.phase + 6 * t) * cell * 0.14;
+            const size = f.size * (1 - 0.7 * t);
+            ctx.globalAlpha = f.alpha * (1 - t * t) * 0.9;
+            ctx.fillStyle = f.color;
+            ctx.fillRect(f.x + f.dx * drift - size / 2, f.y + f.dy * drift + swirl - size / 2, size, size);
+        }
+        particles.length = keep;
+        return keep > 0;
+    };
+}
+
+// Ctrl+L and clear retain the full-pane character fall.
+function clearFall(ctx, w, h, term, { left, top, cols, rows }) {
     const buf = term.buffer.active;
     const bits = [];
     const cell = h / rows;
-    const options = term.options ?? {};
-    const font = (options.fontSize ?? cell * 0.7) + 'px ' + (options.fontFamily ?? 'monospace');
+    const font = glyphFont(term, cell);
+    const sample = glyphReader(term);
     ctx.textBaseline = 'middle';
-    function add(glyph, col, row, time) {
-        bits.push({ ...glyph, x: col * w / cols, y: (row + 0.5) * cell,
-            delay: time + Math.random() * (edits ? 0.035 : 0.12),
-            vx: (Math.random() - 0.5) * (edits ? cell * 0.8 : 50) });
-    }
-    if (!edits) {
-        const sample = glyphReader(term);
-        for (let y = 0; y < rows; y++) {
-            const line = buf.getLine(buf.viewportY + top + y);
-            for (let x = 0; x < cols; x++) {
-                const glyph = sample(line?.getCell(left + x));
-                if (glyph) add(glyph, x, y, 0);
-            }
+    for (let y = 0; y < rows; y++) {
+        const line = buf.getLine(buf.viewportY + top + y);
+        for (let x = 0; x < cols; x++) {
+            const glyph = sample(line?.getCell(left + x));
+            if (glyph) bits.push({ ...glyph, x: x * w / cols, y: (y + 0.5) * cell,
+                delay: Math.random() * 0.12, vx: (Math.random() - 0.5) * 50 });
         }
     }
-    const duration = edits ? 0.35 : 0.48;
-    const distance = edits ? Math.min(h, cell * 4.5) : h;
     let currentFont;
     return t => {
-        if (edits?.length) {
-            for (const glyph of edits) add(glyph, glyph.col, glyph.row, t);
-            edits.length = 0;
-            if (bits.length > 256) bits.splice(0, bits.length - 256);
-        }
         let keep = 0;
         for (const bit of bits) {
-            const p = Math.max(0, t - bit.delay) / duration;
-            const y = bit.y + distance * p * p;
+            const p = Math.max(0, t - bit.delay) / 0.48;
+            const y = bit.y + h * p * p;
             if (p >= 1 || y - cell > h) continue;
             bits[keep++] = bit;
             if (currentFont !== bit.font) ctx.font = (currentFont = bit.font) + font;

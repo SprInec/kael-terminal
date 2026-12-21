@@ -251,3 +251,71 @@ test('rain uses only SPESBOT letters in both cases, including across the center'
         for (let y = 0; y < 3; y++) assert(tiles.has(x + ',' + y));
     }
 });
+
+test('deleted ink immediately drifts right in the original color, including on the bottom row', () => {
+    const keys = [], text = [], dust = [];
+    let render, tick, mounted, samples = 0;
+    const media = new EventTarget();
+    const win = Object.assign(new EventTarget(), {
+        AbortController, matchMedia: () => media, performance: { now: () => 0 },
+        requestAnimationFrame(fn) { tick = fn; }, cancelAnimationFrame() { tick = null; },
+        setTimeout() {}, clearTimeout() {},
+    });
+    const screen = { clientWidth: 240, clientHeight: 80, appendChild(layer) { mounted = layer; } };
+    const doc = Object.assign(new EventTarget(), {
+        defaultView: win, hasFocus: () => true,
+        createElement() {
+            const layer = { ownerDocument: this, isConnected: true, style: {}, setAttribute() {},
+                remove() { mounted = null; } };
+            layer.getContext = () => ({
+                canvas: layer, clearRect() {},
+                fillText(c) { if (this.canvas === mounted) text.push(c); },
+                fillRect(x, y, size) { dust.push({ x, y, size, color: this.fillStyle, alpha: this.globalAlpha }); },
+                getImageData(x, y, w, h) {
+                    samples++;
+                    const data = new Uint8ClampedArray(w * h * 4);
+                    for (let i = 2; i < 20; i++) data[4 * (w * 6 + i) + 3] = 255;
+                    return { data };
+                },
+            });
+            return layer;
+        },
+    });
+    const element = Object.assign(new EventTarget(), {
+        ownerDocument: doc, contains: () => true, querySelector: () => screen,
+    });
+    const buf = { baseY: 0, viewportY: 0, cursorX: 12, cursorY: 3,
+        getLine: () => ({ getCell: i => i === 10 && buf.cursorX === 12 ? {
+            getChars: () => '中', getWidth: () => 2, isBold: () => false, isItalic: () => false,
+            isDim: () => false, isInverse: () => false, isFgRGB: () => true, getFgColor: () => 0x85e6bd,
+        } : null }),
+    };
+    const sub = { dispose() {} };
+    const term = { element, cols: 24, rows: 4, buffer: { active: buf },
+        onKey(fn) { keys.push(fn); return sub; }, onRender(fn) { render = fn; return sub; },
+        onResize: () => sub };
+    const fx = attachEffects(term, { idleSeconds: 0, typingGlow: false, enterFeedback: false });
+    for (const key of keys) key({ key: '\x7f', domEvent: {} });
+    buf.cursorX = 10;
+    render({ start: 3, end: 3 });
+    tick(0);
+    assert.deepEqual(text, []);
+    assert.equal(dust.length, 18);
+    assert.ok(dust.every(f => f.color === '#85e6bd' && f.alpha > 0 && f.alpha < 1));
+    const first = dust.splice(0);
+    tick(105);
+    const mid = dust.splice(0);
+    tick(220);
+    assert.equal(samples, 1);
+    assert.equal(dust.length, first.length);
+    assert.deepEqual(text, []);
+    for (const [i, f] of dust.entries()) {
+        assert.ok(f.x > mid[i].x && mid[i].x > first[i].x);
+        assert.ok(f.size < mid[i].size && f.alpha < mid[i].alpha);
+        assert.ok(Math.abs(f.y - first[i].y) < 16);
+    }
+    tick(480);
+    assert.equal(mounted, null);
+    assert.equal(tick, null);
+    fx.dispose();
+});

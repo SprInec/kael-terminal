@@ -166,9 +166,14 @@ def update_window_pixels(fd, cell_width, cell_height):
 
 
 def run_with_preview(arguments, mode, executable):
+    env = os.environ.copy()
+    if mode in ("tmux", "kitty-tmux") and env.get("TMUX"):
+        # Let the external editor locate its tty without enabling tmux
+        # detection in Codex's native Sixel path.
+        env["KAEL_CODEX_TMUX_SOCKET"] = env["TMUX"].rsplit(",", 2)[0]
     if mode.startswith("kitty-"):
         command = [executable, "-c", "tui.fullscreen_transcript=true", *arguments]
-        result = subprocess.run(command)
+        result = subprocess.run(command, env=env)
         return result.returncode if result.returncode >= 0 else 128 - result.returncode
     with tempfile.TemporaryDirectory(prefix="codex-tabby-") as directory:
         # In tmux, keep the pane's key and color capabilities and let tmux parse Sixel natively.
@@ -181,7 +186,6 @@ def run_with_preview(arguments, mode, executable):
             f"{term}|{base_term} with Sixel,\n\tuse={base_term},\n", encoding="ascii"
         )
         subprocess.run(["tic", "-x", "-o", directory, source], check=True)
-        env = os.environ.copy()
         env["TERM"] = term
         env["TERMINFO_DIRS"] = directory + os.pathsep + env.get("TERMINFO_DIRS", "")
         # Codex checks TERM_PROGRAM before consulting the Sixel capability in TERM.

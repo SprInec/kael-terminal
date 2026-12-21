@@ -1,6 +1,6 @@
 'use strict';
 
-const duration = 210;
+const duration = 300;
 const labels = { Wk: 0xb6c7c1, Ctx: 0x8bcca8 };
 const css = rgb => '#' + rgb.toString(16).padStart(6, '0');
 
@@ -38,31 +38,31 @@ function meters(line, cols, cell) {
 
 function drawBar(ctx, meter, y, w, h, scale) {
     const x = meter.bar * w, length = w * 5;
-    const thickness = Math.max(2, Math.round(2 * scale));
+    const thickness = Math.min(h, Math.max(3, Math.round(4 * scale)));
     const top = y + Math.round((h - thickness) / 2);
     const { colors, digits } = meter;
     ctx.clearRect(x, y, length, h);
-    ctx.fillStyle = '#545454';
-    const rail = Math.max(1, Math.round(scale));
-    ctx.fillRect(x, top + Math.round((thickness - rail) / 2), length, rail);
+    ctx.beginPath();
+    ctx.roundRect(x, top, length, thickness, thickness / 2);
+    ctx.fillStyle = '#48514f';
+    ctx.fill();
     if (!colors.length || digits === '0') return;
+
     const percent = Number(digits);
     const filled = percent === 100 ? length :
         Math.min(length - 1, Math.max(1, Math.round(length * percent / 100)));
     const gradient = ctx.createLinearGradient(x, 0, x + filled, 0);
     if (colors.length === 1) gradient.addColorStop(0, colors[0] + '99');
     colors.forEach((color, i) => gradient.addColorStop(colors.length === 1 ? 1 : i / (colors.length - 1), color));
+    ctx.save();
+    ctx.clip();
     ctx.fillStyle = gradient;
     ctx.fillRect(x, top, filled, thickness);
-    // A short highlight stays legible even on the last few percent.
-    const tip = Math.min(filled, Math.max(1, Math.round(w * 0.35)));
-    const light = ctx.createLinearGradient(x + filled - tip, 0, x + filled, 0);
-    light.addColorStop(0, 'rgba(255,255,255,0)');
-    light.addColorStop(1, 'rgba(255,255,255,0.38)');
-    ctx.save();
-    ctx.shadowColor = colors.at(-1) + '90';
-    ctx.shadowBlur = Math.round(scale * 3);
-    ctx.fillStyle = light;
+    // A small bright cap gives the endpoint contrast even near 100%.
+    const tip = Math.min(filled, Math.max(2, Math.round(2 * scale)));
+    ctx.shadowColor = colors.at(-1);
+    ctx.shadowBlur = Math.round(scale * 4);
+    ctx.fillStyle = 'rgba(255,255,255,0.68)';
     ctx.fillRect(x + filled - tip, top, tip, thickness);
     ctx.restore();
 }

@@ -127,13 +127,14 @@ function attachLiquidCursor(term, renderer, settings = {}) {
         trail.style.setProperty('--direction', (angle + Math.PI / 2) + 'rad');
     }
 
-    let last, painted, pane, frame, breath, fade, glow, lastMove = -Infinity;
+    let last, painted, parked, pane, frame, breath, fade, glow, lastMove = -Infinity;
 
     function reset() {
         win.cancelAnimationFrame(frame);
+        frame = undefined;
         fade?.cancel();
         breath?.cancel();
-        breath = last = painted = undefined;
+        breath = last = painted = parked = undefined;
         clearTrail();
         clip.style.display = 'none';
     }
@@ -161,11 +162,21 @@ function attachLiquidCursor(term, renderer, settings = {}) {
         const alternate = buf.type === 'alternate';
         const area = alternate ? pane : undefined;
         // Leave standalone full-screen editors and unfocused cursors to xterm.
-        if (media.matches || !service.isCursorInitialized || service.isCursorHidden ||
-            !layer._coreBrowserService.isFocused || !cell?.width || !cell.height ||
-            buf.viewportY !== buf.baseY || (alternate && (!area || area.editor ||
-                col <= area.x || col >= area.x + area.w - 1 || row <= area.y || row >= area.y + area.h - 1))) {
-            if (last) reset();
+        if (media.matches || !service.isCursorInitialized || !layer._coreBrowserService.isFocused ||
+            !cell?.width || !cell.height || buf.viewportY !== buf.baseY || area?.editor) {
+            if (last || parked) reset();
+            return nativeRender.apply(this, args);
+        }
+        // xterm can move the cursor before renderRows delivers the new pane.
+        // tmux also hides it while painting borders and the prefix guide.
+        if (service.isCursorHidden || (alternate && (!area ||
+            col <= area.x || col >= area.x + area.w - 1 || row <= area.y || row >= area.y + area.h - 1))) {
+            if (last) {
+                const source = alternate && last.bounds ?
+                    { last, painted, crossing: clip.style.clipPath === 'none' } : undefined;
+                reset();
+                parked = source;
+            }
             return nativeRender.apply(this, args);
         }
         const { width: cw, height: ch } = cell;
@@ -191,9 +202,17 @@ function attachLiquidCursor(term, renderer, settings = {}) {
             glow = appearance;
         }
         const bounds = area ? [area.x, area.y, area.w, area.h].join('/') : '';
+        const resume = parked && area && (parked.crossing || parked.last.bounds !== bounds) &&
+            parked.last.cw === cw && parked.last.ch === ch;
+        if (resume) {
+            ({ last, painted } = parked);
+            layer._clearCursor();
+            clip.style.display = 'block';
+        }
+        parked = undefined;
         const blink = options.cursorBlink;
         const sameGrid = last && last.bounds === bounds && last.cw === cw && last.ch === ch;
-        if (sameGrid && last.col === col && last.row === row && last.width === width &&
+        if (!resume && sameGrid && last.col === col && last.row === row && last.width === width &&
             last.style === style && last.blink === blink) return;
 
         const dest = shape(style, col, row, width, cw, ch, scale);

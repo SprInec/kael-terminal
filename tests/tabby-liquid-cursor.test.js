@@ -7,8 +7,8 @@ const { shape, flow, glide, trailGeometry, attachLiquidCursor } =
 
 test('device-aligned shapes include both halves of wide characters', () => {
     assert.deepEqual(shape('underline', 1, 2, 2, 9, 18, 1), { x: 8, y: 52, w: 20, h: 2 });
-    assert.deepEqual(shape('bar', 1, 2, 1, 9, 18, 1), { x: 9, y: 36, w: 2, h: 18 });
-    assert.deepEqual(shape('block', 1, 2, 2, 9, 18, 1), { x: 9, y: 36, w: 18, h: 18 });
+    assert.deepEqual(shape('bar', 1, 2, 1, 9, 18, 1), { x: 9, y: 38, w: 2, h: 16 });
+    assert.deepEqual(shape('block', 1, 2, 2, 9, 18, 1), { x: 9, y: 38, w: 18, h: 16 });
     assert.equal(shape('underline', 0, 0, 1, 9, 18, 2).h, 1.5);
     assert(Number.isInteger(shape('underline', 0, 0, 1, 9, 18, 1.25).h * 1.25));
 });
@@ -76,4 +76,68 @@ test('the trailing edge follows the cursor silhouette in all directions and disa
             assert.equal(at(1), null);
         }
     }
+});
+
+test('a pane switch survives early cursor moves and temporary hidden frames', () => {
+    let tick, clip, resize;
+    const media = new EventTarget();
+    const win = { matchMedia: () => media, performance: { now: () => 0 },
+        requestAnimationFrame(fn) { tick = fn; }, cancelAnimationFrame() { tick = null; } };
+    const doc = { defaultView: win, createElement: () => ({
+        style: { setProperty() {} }, children: [], setAttribute() {}, remove() {},
+        appendChild(el) { this.children.push(el); },
+    }) };
+    const host = { ownerDocument: doc, appendChild(el) { clip = el; } };
+    const layer = { _cursorRenderers: {}, _clearCursor() {}, _render() {},
+        _coreBrowserService: { isFocused: true }, _coreService: { isCursorInitialized: true },
+        _ctx: { canvas: { parentElement: host } }, _optionsService: { rawOptions: { cursorStyle: 'underline' } },
+        _themeService: { colors: { background: { rgba: 255 } } } };
+    const sub = { dispose() {} };
+    const buf = { type: 'alternate', cursorX: 3, cursorY: 1, baseY: 0, viewportY: 0, getLine: () => null };
+    const term = { buffer: { active: buf, onBufferChange: () => sub }, cols: 20, rows: 4,
+        onKey: () => sub, onResize(fn) { resize = fn; return sub; } };
+    const dims = { cell: { width: 10, height: 20 } };
+    const cursor = attachLiquidCursor(term, { _renderLayers: [layer], dimensions: { css: dims, device: dims } });
+    const frames = new Map([0, 1, 2].map(y => [y, new Map()]));
+    for (const left of [0, 10]) {
+        for (let x = 0; x < 10; x++) {
+            const mask = x === 0 ? 2 : x === 9 ? 1 : 3;
+            frames.get(0).set(left + x, { edges: [null, { mask }] });
+            frames.get(2).set(left + x, { edges: [{ mask }] });
+        }
+        frames.get(1).set(left, { edges: [null, null, { mask: 14 }] });
+    }
+    const draw = () => { cursor.update(frames); layer._render(); };
+    draw();
+    for (const x of [14, 3]) {
+        if (x === 3) {
+            cursor.update(new Map());
+            layer._coreService.isCursorHidden = true;
+            layer._render();
+            layer._coreService.isCursorHidden = false;
+        }
+        buf.cursorX = x;
+        layer._render(); // xterm's cursor callback precedes renderRows
+        draw();
+        tick(50);
+        assert.equal(clip.style.clipPath, 'none');
+        assert.equal(clip.children[1].style.display, 'block');
+        layer._coreService.isCursorHidden = true;
+        layer._render();
+        assert.equal(clip.style.display, 'none');
+        layer._coreService.isCursorHidden = false;
+        draw();
+        tick(60);
+        assert.equal(clip.children[1].style.display, 'block');
+        tick(300);
+        assert.match(clip.style.clipPath, /^inset/);
+        assert.equal(clip.children[1].style.display, 'none');
+        assert.equal(clip.children[0].style.transform, 'translate3d(' + (x * 10 - 1) + 'px,38px,0)');
+    }
+    buf.cursorX = 14;
+    layer._render();
+    resize();
+    draw();
+    assert.equal(tick, null, 'resize discards the previous grid');
+    cursor.dispose();
 });

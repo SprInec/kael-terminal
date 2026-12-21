@@ -1,4 +1,6 @@
 local command = "#5cd9aa"
+-- RGB fallbacks also identify Blink surfaces to Tabby's Canvas renderer.
+local command_selection = "#244235"
 
 -- Blink shares its menu highlights with insert completion. Scope these overrides
 -- to the colon menu window, which Blink closes when leaving the command line.
@@ -15,9 +17,9 @@ local function command_menu()
       highlight("Normal", { link = "BlinkCmpMenu" })
       highlight("FloatBorder", { fg = command })
       highlight("BlinkCmpLabelMatch", { fg = command, bold = true })
-      highlight("CursorLine", { bg = "#20483c", bold = true })
+      highlight("CursorLine", { bg = command_selection, bold = true })
       -- Blink paints the selected background over the individual label spans.
-      highlight("BlinkCmpCursorLineMenuHack", { bg = "#20483c" })
+      highlight("BlinkCmpCursorLineMenuHack", { bg = command_selection })
       for _, name in ipairs(vim.fn.getcompletion("BlinkCmpKind", "highlight")) do
         highlight(name, { fg = command })
       end
@@ -39,6 +41,7 @@ return {
     opts = {
       flavour = "mocha",
       transparent_background = true,
+      float = { transparent = true },
       -- Match the status line and active pane colors in ~/.config/tmux/status.conf.
       color_overrides = {
         mocha = {
@@ -72,9 +75,16 @@ return {
       },
       custom_highlights = function(colors)
         local highlights = {
+          Pmenu = { fg = colors.overlay2, bg = "NONE" },
+          PmenuBorder = { link = "FloatBorder" },
+          BlinkCmpMenu = { fg = colors.overlay2, bg = "#121313" },
+          BlinkCmpMenuSelection = { bg = "#384627", bold = true },
+          BlinkCmpScrollBarGutter = { bg = "#242b21" },
+          BlinkCmpScrollBarThumb = { bg = "#77876a" },
+          BlinkCmpMenuBorder = { link = "FloatBorder" },
           WinSeparator = { fg = colors.surface2 },
-          StatusLine = { fg = colors.text, bg = colors.base },
-          StatusLineNC = { fg = colors.overlay1, bg = colors.base },
+          StatusLine = { fg = colors.text, bg = "NONE" },
+          StatusLineNC = { fg = colors.overlay1, bg = "NONE" },
         }
         -- Noice assigns separate highlight groups to :help, :lua and :!.
         for _, kind in ipairs({ "Cmdline", "Help", "Lua", "Filter" }) do
@@ -86,12 +96,11 @@ return {
       end,
       integrations = {
         lualine = {
-          mocha = function(colors)
+          mocha = function()
             local insert = "#6cde6c"
             return {
               normal = {
                 a = { fg = "#17210f" },
-                c = { bg = colors.base },
               },
               insert = {
                 a = { bg = insert },

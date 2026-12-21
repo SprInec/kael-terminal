@@ -479,11 +479,14 @@ function sandGrains(data, width, height, cw, ch, limit = 7500) {
     const step = Math.max(2, Math.round(cw / 4));
     const breeze = Math.min(width * 0.42, cw * 22);
     const lift = Math.min(height * 0.27, ch * 4);
-    let seed = 0x516ab3, count = 0;
+    // A fresh gust per event, fixed trajectories throughout its frames.
+    let seed = Math.floor(Math.random() * 4294967296), count = 0;
     function random() {
         seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
         return seed / 4294967296;
     }
+    const wind = 0.76 + random() * 0.48;
+    const swirl = random() * Math.PI * 2;
     for (let top = 0; top < height; top += ch) {
         for (let left = 0; left < width; left += cw) {
             const bottom = Math.min(top + ch, height), right = Math.min(left + cw, width);
@@ -530,12 +533,15 @@ function sandGrains(data, width, height, cw, ch, limit = 7500) {
                     if (slot >= limit) continue;
                     const px = (best / 4) % width, py = Math.floor(best / 4 / width);
                     const phase = random() * Math.PI * 2;
+                    const start = sandFront(px / width, top / height) + random() * 0.085;
+                    const gust = Math.sin(swirl + px / (cw * 9) + py / (ch * 3));
                     grains[slot] = {
                         x: px, y: py, color: (data[best] << 16) | (data[best + 1] << 8) | data[best + 2],
-                        start: sandFront(px / width, top / height) + random() * 0.055,
-                        life: 0.33 + random() * 0.13, phase,
-                        dx: breeze * (0.26 + random() * 0.74),
-                        dy: lift * (0.16 - random() * 1.16),
+                        start, life: Math.min(0.99 - start, 0.28 + random() * 0.26), phase,
+                        spin: (random() < 0.5 ? -1 : 1) * (3 + random() * 5),
+                        curl: 0.12 + random() * 0.48,
+                        dx: breeze * wind * (0.24 + random() * 0.78 + gust * 0.12),
+                        dy: lift * (0.15 - random() * 1.2 + gust * 0.24),
                         size: step * (0.52 + random() * 0.62),
                     };
                 }
@@ -603,14 +609,20 @@ function drawSand(ctx, t, style) {
         }
         ctx.globalCompositeOperation = 'source-over';
     }
+    drawGrains(ctx, grains, t, ch, h);
+}
+
+function drawGrains(ctx, grains, t, ch, h) {
     let color = -1;
     for (const g of grains) {
         const u = (t - g.start) / g.life;
         if (u <= 0 || u >= 1) continue;
         const gust = u * (0.45 + 0.55 * u);
-        const px = g.x + g.dx * gust;
-        const py = g.y + g.dy * u + ch * Math.sin(Math.PI * u) *
-            (0.52 * Math.sin(g.phase + 5 * u) + 0.7 * Math.sin(g.y / h * 8 + u * 4));
+        const arc = ch * Math.sin(Math.PI * u);
+        const angle = g.phase + g.spin * u;
+        const px = g.x + g.dx * gust + arc * g.curl * 0.6 * Math.cos(angle);
+        const py = g.y + g.dy * u + arc *
+            (g.curl * Math.sin(angle) + 0.45 * Math.sin(g.y / h * 8 + u * 4));
         if (color !== g.color) {
             color = g.color;
             ctx.fillStyle = '#' + color.toString(16).padStart(6, '0');
@@ -829,6 +841,11 @@ function attachPaneMotion(term, settings = {}) {
     let previous, overlay, frame, sliding, zooming, pulse, opening, promptTimer, prefix = false;
     let maskedLayers, entryLayers, pendingHost, pendingTimer, imageRender;
     let entering = false;
+    let missingTimer;
+    function clearMissingTimer() {
+        if (missingTimer !== undefined) win.clearTimeout(missingTimer);
+        missingTimer = undefined;
+    }
     function focusPulse() {
         if (!pulse) return;
         const elapsed = win.performance.now() - pulse.start;
@@ -857,6 +874,7 @@ function attachPaneMotion(term, settings = {}) {
         prefix = false;
     }
     function reset() {
+        clearMissingTimer();
         stop();
         pulse = previous = undefined;
     }
@@ -899,13 +917,37 @@ function attachPaneMotion(term, settings = {}) {
 
     function update(live, frames, title = {}, footer = 0, colors, deviceCell) {
         if (!live?.parentElement || doc.hidden || media.matches) return reset();
+        const host = live.parentElement;
+        const head = title.headroom ?? 0;
+        const background = colors?.background?.css ?? term.options?.theme?.background ?? '#101315';
+        const rgba = colors?.background?.rgba;
+        const transparent = title.alpha || term.options?.allowTransparency || (rgba !== undefined && (rgba & 255) !== 255) ||
+            /^transparent$|^rgba\(|^#[\da-f]{6}(?!ff)[\da-f]{2}$/i.test(background);
+        const imageLayer = () => host.querySelector?.('canvas.xterm-image-layer');
         const next = readLayout(term, frames);
+        if (frames?.size) clearMissingTimer();
         if (!next) {
             if (entryLayers) return;
-            if (!entering) return reset();
+            if (!entering) {
+                // The prefix guide and pane menus can cut through a divider.
+                // Keep the last complete layout and capture it before xterm
+                // paints the obstruction. Repeated border pulses must not replace it.
+                const buf = term.buffer.active;
+                if (!previous || buf.baseY !== buf.viewportY) return reset();
+                // A clear and the replacement OSC packets can span two paints.
+                // Bound the wait when no Kael borders remain at all.
+                if (!frames?.size && missingTimer === undefined) {
+                    missingTimer = win.setTimeout(reset, 250);
+                }
+                if (!previous.source) {
+                    const cellHeight = deviceCell?.height ?? Math.round(live.height / term.rows);
+                    const height = head + Math.min(live.height, cellHeight * previous.bottom - previous.footer);
+                    previous.source = capture(height, transparent, imageLayer());
+                }
+                return;
+            }
             // The first OSC border can arrive before the remaining panes.
             // Only hold confirmed Kael frames, and never leave a blank screen.
-            const host = live.parentElement;
             if (frames?.size && !pendingHost && host.style) {
                 pendingHost = { host, opacity: host.style.opacity };
                 host.style.opacity = '0';
@@ -917,7 +959,6 @@ function attachPaneMotion(term, settings = {}) {
         const before = previous;
         const kind = entering && term.buffer.active.type === 'alternate' ? 'attach' : transition(before, next);
         entering = false;
-        const host = live.parentElement;
         previous = next;
         if (!kind) return;
         pulse = undefined;
@@ -932,18 +973,15 @@ function attachPaneMotion(term, settings = {}) {
         const phase = reverse ? 1 - (turn ? zooming : sliding).progress : 0;
         stop();
         if (!host.clientWidth || !host.clientHeight || (kind === 'split' && !plan)) return;
-        const background = colors?.background?.css ?? term.options?.theme?.background ?? '#101315';
-        const rgba = colors?.background?.rgba;
         const rgbBg = rgba === undefined ? parseInt(background.slice(1, 7), 16) : rgba >>> 8;
-        const glass = (zoom || kind === 'window') && (title.alpha || term.options?.allowTransparency || (rgba !== undefined && (rgba & 255) !== 255) ||
-            /^transparent$|^rgba\(|^#[\da-f]{6}(?!ff)[\da-f]{2}$/i.test(background));
+        const movingGrid = zoom || kind === 'window';
+        const glass = movingGrid && transparent;
         const light = ((rgbBg >> 16) * 0.21 + ((rgbBg >> 8) & 255) * 0.72 + (rgbBg & 255) * 0.07) > 150;
         // xterm's ResizeObserver may round the canvas independently from its
         // device cell grid. Use the same integer offsets as the text renderer.
         const cw = deviceCell?.width ?? Math.round(live.width / next.cols);
         const ch = deviceCell?.height ?? Math.round(live.height / next.rows);
         if (cw < 1 || ch < 1) return;
-        const head = title.headroom ?? 0;
         const stroke = Math.min(cw, Math.floor(ch / 2), Math.max(1, Math.round(live.width / host.clientWidth)));
         const gap = Math.min(Math.floor((cw - stroke) / 2), Math.floor((ch - 2 * stroke) / 2));
         const titleGaps = [];
@@ -972,15 +1010,13 @@ function attachPaneMotion(term, settings = {}) {
         // Gitoui draws the branch tree on xterm's separate SIXEL canvas.
         // Composite it before dockZoom/floatDock cut the pane body, so it
         // follows the same geometry as the commit rows in both directions.
-        const movingGrid = zoom || kind === 'window';
-        const imageLayer = () => movingGrid ? host.querySelector?.('canvas.xterm-image-layer') : null;
-        function capture(image = doc.createElement('canvas'), graphics = imageLayer()) {
-            if (image.width !== overlay.width) image.width = overlay.width;
-            if (image.height !== overlay.height) image.height = overlay.height;
+        function capture(height, alpha, graphics, image = doc.createElement('canvas')) {
+            if (image.width !== live.width) image.width = live.width;
+            if (image.height !== height) image.height = height;
             const snapshot = image.getContext('2d');
             if (!snapshot) return null;
             snapshot.clearRect(0, 0, image.width, image.height);
-            if (!glass) {
+            if (!alpha) {
                 snapshot.fillStyle = background;
                 snapshot.fillRect(0, 0, image.width, image.height);
             }
@@ -999,7 +1035,10 @@ function attachPaneMotion(term, settings = {}) {
             style.entry = entryRows(term);
         }
         const snapshot = plan ? !plan.near : movingGrid;
-        let old = interrupted && !reverse ? interrupted : (snapshot ? capture() : null);
+        let old = interrupted && !reverse ? interrupted : null;
+        if (!old && snapshot) {
+            old = (movingGrid && before.source) || capture(overlay.height, glass, movingGrid ? imageLayer() : null);
+        }
         if (snapshot && !old) return stop();
         if ((floating || (glass && kind === 'window')) && before.footer > footer) {
             // The last tiled pane may have raised the status row by a few
@@ -1077,7 +1116,7 @@ function attachPaneMotion(term, settings = {}) {
                 const layer = imageLayer();
                 maskedLayers.hideImage(layer);
                 if (!current || imageDirty || layer !== capturedImage) {
-                    current = capture(current, layer);
+                    current = capture(overlay.height, glass, layer, current);
                     if (!current) return stop();
                     capturedImage = layer;
                     imageDirty = false;
@@ -1097,8 +1136,12 @@ function attachPaneMotion(term, settings = {}) {
         frame = win.requestAnimationFrame(tick);
     }
 
-    const waitingForEntry = frames => entering && Boolean(frames?.size || pendingHost);
-    return { update, reset, focusPulse, waitingForEntry, dispose() {
+    function needsFullLayout(frames, allFrames) {
+        if (entering) return Boolean(frames?.size || pendingHost);
+        // Only promote a partial repaint once the covered layout is readable.
+        return Boolean(previous?.source && frames?.size && readLayout(term, allFrames()));
+    }
+    return { update, reset, focusPulse, needsFullLayout, dispose() {
         reset();
         events.abort();
         resize.dispose();
@@ -1106,4 +1149,4 @@ function attachPaneMotion(term, settings = {}) {
     } };
 }
 
-module.exports = { floatingGeometry, dockGeometry, attachPaneMotion, readLayout, transition, sweepStrength, sandGrains, slideOffsets, closingPane, pulseBrightness, focusBase, flashDim };
+module.exports = { floatingGeometry, dockGeometry, attachPaneMotion, readLayout, transition, sweepStrength, sandGrains, drawGrains, slideOffsets, closingPane, pulseBrightness, focusBase, flashDim };

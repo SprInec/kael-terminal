@@ -382,6 +382,71 @@ function glassFixture(glass = true) {
         tick: ms => tick(ms), resized, tiled };
 }
 
+test('prefix guide obscuring a divider keeps the clean source for zoom and float', () => {
+    const { term, host, motion, update, restored, images, tick, tiled } = glassFixture();
+    const full = framesFor([whole]);
+    const rect = [10, 3, 80, 23];
+    const floating = framesFor([rect]);
+    for (const row of floating.values()) for (const cell of row.values()) cell.floating = true;
+    update(right, tiled);
+    for (const [source, target, frames, zoom, effect] of [
+        [tiled, whole, full, true, 'zoom'], [full, right, tiled, false, 'zoom'],
+        [tiled, rect, floating, false, 'float'], [floating, right, tiled, false, 'float'],
+    ]) {
+        const covered = new Map(source);
+        covered.delete(15);
+        images.length = 0;
+        update(right, covered);
+        update(right, covered);
+        restored();
+        const captures = images.length;
+        term.element.dispatchEvent(new Event('keydown'));
+        update(target, frames, zoom);
+        assert.equal(host.children[0]?.className, 'kael-dock-' + effect);
+        assert.ok(captures > 0, 'save the source before the guide is painted');
+        assert.equal(images.length, captures + 1, 'use the saved image instead of recapturing the guide');
+        tick(390);
+        restored();
+    }
+    motion.dispose();
+});
+
+test('an empty paint can precede a toggle but cannot keep a stale source indefinitely', () => {
+    const { term, motion, update, restored, tiled, host, tick } = glassFixture();
+    const win = term.element.ownerDocument.defaultView;
+    let expire;
+    win.setTimeout = fn => { expire = fn; return 1; };
+    win.clearTimeout = () => { expire = undefined; };
+    update(right, tiled);
+    update(right, new Map());
+    update(whole, framesFor([whole]), true);
+    assert.equal(expire, undefined);
+    assert.equal(host.children[0]?.className, 'kael-dock-zoom');
+    tick(390);
+    update(whole, new Map());
+    expire();
+    update(right, tiled);
+    restored();
+    motion.dispose();
+});
+
+test('dismissed guides and resize do not start stale pane transitions', () => {
+    const { motion, update, restored, tiled, resized } = glassFixture();
+    update(right, tiled);
+    const partial = new Map([[0, tiled.get(0)]]);
+    update(right, partial);
+    assert.equal(motion.needsFullLayout(partial, () => partial), false);
+    assert.equal(motion.needsFullLayout(partial, () => tiled), true);
+    update(right, tiled);
+    assert.equal(motion.needsFullLayout(partial, () => assert.fail()), false);
+    restored();
+    update(right, partial);
+    resized();
+    update(whole, framesFor([whole]), true);
+    restored();
+    motion.dispose();
+});
+
 test('glass zoom and float mask only the live grid, restore on interrupt, and never prefill snapshots', () => {
     const { term, title, live, cursor, host, motion, update, restored, fills, composites, tick, resized, tiled } = glassFixture();
     update(right, tiled);

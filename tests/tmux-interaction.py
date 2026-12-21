@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, KAEL_TMUX_BIN=binary, LC_ALL='C.UTF-8', SHELL='/bin/bash')
     env.pop('TMUX', None)
+    env.pop('NO_COLOR', None)  # Exercise the dashboard heat palette.
     env['PATH'] = tmp + os.pathsep + env['PATH']
     (root / 'btop').write_text('#!/bin/sh\npwd > "$HOME/launch-dir"\n')
     (root / 'btop').chmod(0o755)
@@ -106,7 +107,7 @@ with tempfile.TemporaryDirectory() as tmp:
         wait_for(lambda rows: 'preview-marker' in ''.join(rows))
         mouse(35, 30, 5)
         wait_for(lambda rows: 'preview-marker' not in ''.join(rows))
-        for icon, heading, detail in [('', '目录概览', '文件'), ('', '仓库概览', '上游')]:
+        for icon, heading, detail in [('', '目录概览', '大小'), ('', '仓库概览', '上游')]:
             wait_for(lambda rows: icon in rows[-1])
             mouse(35, screen()[-1].index(icon) + 2)
             wait_for(lambda rows: heading in ''.join(rows) and detail in ''.join(rows))
@@ -142,6 +143,9 @@ with tempfile.TemporaryDirectory() as tmp:
             mouse(0, pos)
             mouse(0, pos, final='m')
             wait_for(lambda rows: text in ''.join(rows) and '点击展开' not in ''.join(rows))
+            assert any('▰' in row or '▱' in row for row in screen())
+            if len(sys.argv) == 3:
+                (Path(sys.argv[2]) / f'{label}-detail.ansi').write_text(run('outer', 'capture-pane', '-p', '-e'))
             if label == 'CPU':
                 keys('Tab')
                 wait_for(lambda rows: '展开核心' in ''.join(rows))

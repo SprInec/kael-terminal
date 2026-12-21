@@ -7,7 +7,13 @@ for (const [composer, history] of [[0x1e1e1e, 0x282828], [0x323232, 0x3c3c3c]]) 
     surfaces.set('#' + composer.toString(16), { color: composer, composer });
     surfaces.set('#' + history.toString(16), { color: history, composer });
 }
+const inactiveComposer = 0x212121;
 const foreground = 0xcacaca;
+const composerInk = opacity => `rgba(194, 205, 201, ${opacity})`;
+const glowInk = opacity => `rgba(174, 219, 204, ${opacity})`;
+const ruleInk = composerInk(0.17);
+const promptInk = composerInk(0.3);
+const glowPeak = glowInk(0.5);
 const panelOpacity = 0.15;
 const panelStyle = 'rgba(0, 0, 0, ' + panelOpacity + ')';
 const selection = 0x63a8f8;
@@ -53,14 +59,18 @@ const approvalQuestion = /^Would you like to (?:run the following command|grant 
 const approvalOption = /^(?:Yes, (?:just this once|proceed|grant these permissions|and (?:don['’]t ask again|allow (?:these permissions|this host)))|No, (?:and tell Codex|continue without running it|and block this host)|Allow (?:and don['’]t ask me again|for this session))\b/iu;
 
 const activeTab = 0x4c4c4c;
+const inactiveThreadTab = 0x4a4a4a;
 const menuColors = new Set([selection, activeTab, 0x232323, 0x383838,
     ...Array.from(surfaces.values(), surface => surface.color)]);
 const menuStyles = new Map(Array.from(menuColors, color => ['#' + color.toString(16), color]));
+// The unfocused side thread has its own composer shade and a dim
+// chevron. Do not add that shade to the popup or keyboard-input palettes.
+surfaces.set('#212121', { color: inactiveComposer, composer: inactiveComposer });
 const menuHint = /Back to bottom|Select Model and Effort|Update Model Permissions|Loading permission profiles|Resume a previous|usage settings.*esc/iu;
 const menuKeys = /(?:enter|select|tabs|copy all|navigate|↑\/↓).*·.*esc (?:back|close|cancel|dismiss|exit)/iu;
 
 // Match xterm's glyph atlas baseline. Use a stable sample so that typing
-// or repainting a single padding row never moves the rules independently.
+// or repainting a single padding row never moves the underline.
 function inputCenter(layer, height) {
     const ctx = layer._ctx;
     if (!layer._getFont || !ctx.measureText) return height / 2;
@@ -77,9 +87,235 @@ function inputCenter(layer, height) {
     return Number.isFinite(midpoint) ? midpoint : height / 2;
 }
 
+// Size the prompt relative to the terminal's ASCII > while keeping the
+// original text cell and cursor coordinates intact.
+function drawPrompt(layer, glyph, x, y, width, height, ripples) {
+    const ctx = layer._ctx;
+    if (!layer._getFont || !ctx.measureText || !glyph.isFgRGB() || glyph.isInvisible?.()) return false;
+    ctx.save();
+    try {
+        ctx.font = layer._getFont(!!glyph.isBold(), false);
+        ctx.textBaseline = 'ideographic';
+        ctx.textAlign = 'left';
+        const target = ctx.measureText('>');
+        const inkWidth = Math.min(width, target.actualBoundingBoxLeft + target.actualBoundingBoxRight);
+        const inkHeight = Math.min(height, target.actualBoundingBoxAscent + target.actualBoundingBoxDescent);
+        const baseline = layer._deviceCharTop + layer._deviceCharHeight;
+        if (![inkWidth, inkHeight, baseline].every(v => Number.isFinite(v) && v > 0)) return false;
+        // Keep the stroke and vertical center while nudging the smaller mark right.
+        const stroke = Math.max(1.5, Math.min(inkWidth, inkHeight) * 0.18);
+        const w = inkWidth * 0.9, h = inkHeight * 0.9;
+        const left = x * width + Math.min(width - w, width * 0.6 - w / 2);
+        const top = y * height + Math.round(baseline - target.actualBoundingBoxAscent) + (inkHeight - h) / 2;
+        ctx.beginPath();
+        ctx.rect(x * width, y * height, width, height);
+        ctx.clip();
+        ctx.beginPath();
+        ctx.lineWidth = stroke;
+        ctx.lineCap = ctx.lineJoin = 'round';
+        ctx.strokeStyle = promptInk;
+        if (glyph.isDim?.()) ctx.globalAlpha *= 0.5;
+        ctx.moveTo(left + stroke / 2, top + stroke / 2);
+        ctx.lineTo(left + w - stroke / 2, top + h / 2);
+        ctx.lineTo(left + stroke / 2, top + h - stroke / 2);
+        ctx.stroke();
+        const glow = ripples?.promptGlow(x, y);
+        if (glow > 0) {
+            ctx.strokeStyle = glowPeak;
+            ctx.globalAlpha *= glow;
+            ctx.stroke();
+        }
+        return true;
+    } finally {
+        ctx.restore();
+    }
+}
+
+// Animate only a confirmed composer. Keep coordinates and timing, never input text.
+function attachCodexRipples(term, settings = {}) {
+    const doc = term.element?.ownerDocument;
+    const win = doc?.defaultView;
+    if (!win || !term.onData || settings.enabled === false || settings.codexRipples === false) return;
+    const media = win.matchMedia('(prefers-reduced-motion: reduce)');
+    let active, frame;
+    function refreshComposer({ prompt, row }) {
+        for (const y of [prompt, row]) {
+            if (y >= 0 && y < term.rows) term.refresh(y, y);
+        }
+    }
+    function sampleWave(w, now) {
+        const t = Math.max(0, Math.min(1, (now - w.time) / w.life));
+        const strength = w.power * Math.min(1, t * 9) * (1 - t) ** 1.3;
+        return { t, strength, glow: Math.min(1, strength * 0.55) };
+    }
+    function stop() {
+        if (frame !== undefined) win.cancelAnimationFrame(frame);
+        frame = undefined;
+        const old = active;
+        active = undefined;
+        if (old) refreshComposer(old);
+    }
+    function tick(now) {
+        frame = undefined;
+        if (!active) return;
+        const buf = term.buffer.active;
+        if (media.matches || doc.hidden || term.hasSelection?.() || buf.baseY !== buf.viewportY ||
+            buf.cursorX < active.left || buf.cursorX >= active.right ||
+            buf.cursorY < active.prompt || buf.cursorY >= active.row) return stop();
+        active.waves = active.waves.filter(w => now - w.time < w.life);
+        if (!active.waves.length) return stop();
+        refreshComposer(active);
+        frame = win.requestAnimationFrame(tick);
+    }
+    const data = term.onData(key => {
+        if (!key || media.matches || doc.hidden || term.hasSelection?.()) return;
+        const send = key === '\r';
+        const erase = /^(?:\x7f|\x08|\x17|\x15|\x0b|\x1b\[3~)$/.test(key);
+        if (!send && !erase && /[\x00-\x1f\x7f]/.test(key)) return;
+        const buf = term.buffer.active;
+        if (buf.baseY !== buf.viewportY) return;
+        const { cursorX: x, cursorY: y } = buf;
+        const cell = buf.getNullCell();
+        function at(col, row) {
+            return col >= 0 && col < term.cols && row >= 0 && row < term.rows &&
+                buf.getLine(buf.viewportY + row)?.getCell(col, cell) && cell.isBgRGB() && !cell.isInverse();
+        }
+        if (!at(x, y)) return;
+        const color = cell.getBgColor();
+        if (color !== 0x1e1e1e && color !== 0x323232) return;
+        const same = (col, row) => at(col, row) && cell.getBgColor() === color;
+        let left = x, prompt = y, row = y, right = x + 1;
+        while (same(left - 1, y)) left--;
+        while (same(left, prompt) && cell.getChars() !== '›') prompt--;
+        if (!same(left, prompt) || cell.getChars() !== '›' || !cell.isBold() ||
+            !cell.isFgRGB() || cell.getFgColor() !== foreground) return;
+        while (same(left, row + 1)) row++;
+        if (row <= y || !same(x, row)) return;
+        while (same(right, row)) right++;
+        if (!active || active.left !== left || active.right !== right || active.row !== row || active.prompt !== prompt) {
+            stop();
+            active = { left, right, row, prompt, waves: [], lastEdit: -Infinity, pace: 0 };
+        }
+        active.prompt = prompt;
+        const time = win.performance.now();
+        const waves = active.waves;
+        // Measure every edit, including repeats coalesced into a single wave.
+        // Smooth the cadence so a single fast pair doesn't jump to full height.
+        const interval = time - active.lastEdit;
+        active.lastEdit = send ? -Infinity : time;
+        const rate = Math.max(0, Math.min(1, (360 - interval) / 330));
+        active.pace = send || interval >= 450 ? 0 : active.pace * 0.55 + rate * 0.45;
+        const gain = send ? 1 : 0.45 + 0.55 * active.pace;
+        const recent = waves.at(-1);
+        if (!send && recent && !recent.send && time - recent.time < 115) {
+            recent.gain = gain;
+            return;
+        }
+        if (send) for (const w of waves) w.power *= 0.3;
+        // Keep the shape random but control its height independently of overlap.
+        const power = send ? 2.8 : 2.6;
+        waves.push({ x, time, send, gain, life: (send ? 680 : 590) * (0.9 + Math.random() * 0.2),
+            reach: send ? 0.55 : 0.32, power: power * (0.96 + Math.random() * 0.22),
+            wavelength: 45 + Math.random() * 23, skew: (Math.random() - 0.5) * 0.38,
+            phase: Math.random() * 2 * Math.PI, speed: 0.84 + Math.random() * 0.32,
+            overtone: 0.1 + Math.random() * 0.14 });
+        if (frame === undefined) frame = win.requestAnimationFrame(tick);
+    });
+    const size = term.onResize(stop);
+    const buffer = term.buffer.onBufferChange(stop);
+    const blur = term.onSelectionChange?.(() => { if (term.hasSelection()) stop(); });
+    media.addEventListener('change', stop);
+    doc.addEventListener('visibilitychange', stop);
+    win.addEventListener('blur', stop);
+    return {
+        promptGlow(x, y) {
+            if (!active || x !== active.left || y !== active.prompt) return 0;
+            const now = win.performance.now();
+            // Use the brightest pulse so rapid edits never stack on the same stroke.
+            return active.waves.reduce((peak, w) => Math.max(peak, sampleWave(w, now).glow), 0);
+        },
+        draw(ctx, tint, x, y, count, left, length, lineY, width, height, scale) {
+            if (!active || active.left !== x || active.right !== x + count) return false;
+            if (y !== active.row) return false;
+            const now = win.performance.now();
+            const waves = active.waves.map(w => {
+                const { t, strength, glow } = sampleWave(w, now);
+                const wavelength = Math.min(w.wavelength * scale, length / 4);
+                const reach = 1.2 * Math.min(length * w.reach, scale * (w.send ? 340 : 185));
+                return { origin: (w.x + 0.5) * width - left, gain: w.gain,
+                    radius: reach * w.speed * t * (1.35 - 0.35 * t),
+                    frequency: 2 * Math.PI / wavelength, skew: w.skew,
+                    phase: w.phase + 5 * t, overtone: w.overtone,
+                    spread: wavelength * (1.14 + 0.26 * t),
+                    strength, glow };
+            });
+            const centerY = lineY + 0.5;
+            const limit = 0.68 * Math.min(6.8 * scale, height * 0.32,
+                centerY - y * height - 1, (y + 1) * height - centerY - 1);
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(left, y * height, length, height);
+            ctx.clip();
+            ctx.beginPath();
+            ctx.moveTo(left, centerY);
+            for (let i = 0; i < length; i += 2) {
+                let offset = 0, weight = 0;
+                for (const w of waves) {
+                    // Soften the meeting point of the two outgoing wave trains.
+                    const dx = i - w.origin;
+                    const distance = Math.sqrt(dx * dx + (4 * scale) ** 2) + dx * w.skew - w.radius;
+                    const u = distance / w.spread;
+                    if (Math.abs(u) >= 3) continue;
+                    const amplitude = w.strength * Math.exp(-u * u);
+                    // Vary spacing slowly and add a shorter, faster secondary ripple.
+                    const phase = distance * w.frequency;
+                    const crest = Math.sin(phase + 0.62 * Math.sin(phase * 0.47 + w.phase));
+                    const ripple = w.overtone * Math.sin(phase * 1.83 - w.phase);
+                    offset += amplitude * w.gain * (crest + ripple);
+                    weight += amplitude * (1 + w.overtone);
+                }
+                // Limit overlapping keystrokes without flattening individual crests.
+                const edge = Math.min(1, i / (length * 0.07), (length - i) / (length * 0.07));
+                ctx.lineTo(left + i, centerY - limit * edge * offset / Math.max(2.65, weight));
+            }
+            ctx.lineTo(left + length, centerY);
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = tint;
+            ctx.stroke();
+            for (const w of waves) {
+                for (const side of [-1, 1]) {
+                    const center = w.origin + side * w.radius / (1 + side * w.skew);
+                    const fade = Math.min(1, center / (length * 0.12), (length - center) / (length * 0.12));
+                    if (fade <= 0) continue;
+                    const span = 1.7 * w.spread;
+                    const glow = ctx.createLinearGradient(left + center - span, 0, left + center + span, 0);
+                    glow.addColorStop(0, glowInk(0));
+                    glow.addColorStop(0.5, glowPeak);
+                    glow.addColorStop(1, glowInk(0));
+                    ctx.globalAlpha = fade * w.glow;
+                    ctx.strokeStyle = glow;
+                    ctx.stroke();
+                }
+            }
+            ctx.restore();
+            return true;
+        },
+        dispose() {
+            stop();
+            data.dispose();
+            size.dispose();
+            buffer.dispose();
+            blur?.dispose();
+            media.removeEventListener('change', stop);
+            doc.removeEventListener('visibilitychange', stop);
+            win.removeEventListener('blur', stop);
+        },
+    };
+}
+
 // xterm clears the dirty rows before painting background runs. Leave the
 // original surface exposed and let its foreground pass draw all text.
-function withCodexInput(term, layer, dimensions, draw) {
+function withCodexInput(term, layer, dimensions, draw, ripples) {
     const buffer = term.buffer?.active;
     const fill = layer._fillCells;
     if (!fill || !buffer?.getNullCell || term.hasSelection?.()) return draw();
@@ -95,23 +331,70 @@ function withCodexInput(term, layer, dimensions, draw) {
             cell.getBgColor() === color;
     }
     function prompt(x, y, color) {
-        return matches(x, y, color) && cell.getChars() === '›' && cell.isBold() &&
-            cell.isFgRGB() && cell.getFgColor() === foreground;
-    }
-    function inputRow(x, y, { color, composer }) {
-        // Padding above a prompt and continuation lines may be repainted alone.
-        if (prompt(x, y + 1, color)) return true;
-        for (let row = y; matches(x, row, color); row--) {
-            if (prompt(x, row, color)) return true;
+        if (!matches(x, y, color) || cell.getChars() !== '›') return false;
+        if (color === inactiveComposer) {
+            // Require the padded composer shape, not just a grey background.
+            return matches(x, y - 1, color) && !cell.getChars().trim() &&
+                matches(x, y + 1, color);
         }
-        // The prompt can scroll above the tmux pane while its text remains.
-        if (color === composer || !matches(x, y, color) || !cell.isFgRGB() ||
-            cell.getFgColor() !== foreground || cell.getChars().trim()) return false;
+        return cell.isBold() && cell.isFgRGB() && cell.getFgColor() === foreground;
+    }
+    // When the chevron scrolls out, the history block touches the fixed
+    // tab strip. Only inspect this pane's columns, even on a one-row redraw.
+    const clipped = new Map();
+    function underTabs(x, y, count) {
+        if (y < 0) return false;
+        const key = x + ':' + y + ':' + count;
+        if (clipped.has(key)) return clipped.get(key);
+        const header = buffer.getLine(buffer.viewportY + y)?.translateToString?.(true, x, x + count);
+        let found = false;
+        if (header && /[×✕✖]|\+\s*[›»>]\s*$/u.test(header)) {
+            for (let col = x; col < x + count; col++) {
+                if (matches(col, y, selection) || matches(col, y, inactiveThreadTab) || matches(col, y, activeTab)) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        clipped.set(key, found);
+        return found;
+    }
+    function inputRow(x, y, count, { color, composer }) {
+        // A quoted or queued message can use a subdued chevron instead of
+        // the bold composer prompt. Recheck its first row on partial repaints.
+        const first = matches(x, y + 1, color) && cell.getChars() === '›' ? y + 1 : y;
+        let top = first;
+        for (; matches(x, top, color); top--) {
+            if (cell.getChars() !== '›') continue;
+            if (color !== composer || prompt(x, top, color)) return true;
+        }
+        if (color !== composer && underTabs(x, top, count)) return true;
+        // A short pane may only show the navigation hint or composer below.
+        if (color === composer || !matches(x, y, color) || cell.getChars().trim()) return false;
+        const defaultInk = cell.isFgRGB() && cell.getFgColor() === foreground;
         for (let row = y + 1; row < term.rows; row++) {
-            if (prompt(x, row, composer)) return true;
+            const isPrompt = prompt(x, row, composer);
+            if (defaultInk && isPrompt) return true;
             if (/[─┌└╭╰]/u.test(cell.getChars())) break;
+            if (cell.getBgColor() === color) continue;
+            const text = buffer.getLine(buffer.viewportY + row)?.translateToString?.(true, x, x + count);
+            if (text && /↓\s*Back to bottom\s*·\s*esc/i.test(text)) return true;
         }
         return false;
+    }
+
+    // A tmux context menu splits a background run. Look through only its
+    // contiguous cells to recover the original prompt column. The fill and
+    // rule still use the visible fragment's coordinates.
+    function composerColumn(x, y, count, surface) {
+        if (x > 0 && matches(x - 1, y, menuBase)) {
+            let left = x - 1;
+            while (left > 0 && matches(left - 1, y, menuBase)) left--;
+            const end = left;
+            while (left > 0 && matches(left - 1, y, surface.color)) left--;
+            if (left < end && inputRow(left, y, end - left, surface)) return left;
+        }
+        return count >= 2 && inputRow(x, y, count, surface) ? x : null;
     }
 
     // Popups replace the composer. Look for Ada's selected chevron or
@@ -189,10 +472,17 @@ function withCodexInput(term, layer, dimensions, draw) {
             ctx.restore();
             return;
         }
-        const bg = menuStyles.get(style);
-        if (bg === undefined || rows !== 1 || !matches(x, y, bg)) return fill.apply(this, arguments);
         const surface = surfaces.get(style);
-        if (!surface || count < 2 || !inputRow(x, y, surface)) {
+        const bg = surface?.color ?? menuStyles.get(style);
+        if (bg === undefined || rows !== 1 || !matches(x, y, bg)) return fill.apply(this, arguments);
+        const anchor = surface && composerColumn(x, y, count, surface);
+        // A centered return hint can protrude from behind the menu into the
+        // top padding. Its remaining "· esc" must not create a second rule.
+        if (anchor === null && surface.color === surface.composer && x > 0 &&
+            matches(x - 1, y, menuBase) && matches(x, y + 1, bg) &&
+            /^\s*(?:·\s*)?esc\s*$/i.test(buffer.getLine(buffer.viewportY + y)?.translateToString?.(true, x, x + count)) &&
+            composerColumn(x, y + 1, count, surface) !== null) return;
+        if (anchor == null) {
             const panel = menuPanel(x, y, count);
             if (!panel?.codex) return fill.apply(this, arguments);
             if (panel.approval) {
@@ -226,28 +516,37 @@ function withCodexInput(term, layer, dimensions, draw) {
             return;
         }
 
-        const top = !matches(x, y - 1, color);
-        const bottom = !matches(x, y + 1, color);
-        if (top === bottom || !matches(x, y, color) || cell.getChars().trim()) return;
+        const top = !matches(anchor, y - 1, color);
+        const bottom = !matches(anchor, y + 1, color);
+        if (count < 2 || top || !bottom || !matches(anchor, y, color) || cell.getChars().trim()) return;
         const inset = Math.round(width / 2);
         midpoint ??= inputCenter(layer, height);
-        // Bring both rules inward equally, staying inside the padding rows.
+        // Keep the underline inside the bottom padding row.
         const offset = Math.round(height * 0.1);
         const center = Math.max(offset, Math.min(height - 1 - offset, Math.round(midpoint - 0.5)));
-        const lineY = y * height + center + (top ? offset : -offset);
+        const lineY = y * height + center - offset;
         const left = x * width + inset;
         const length = count * width - 2 * inset;
         const tint = ctx.createLinearGradient(left, 0, left + length, 0);
-        tint.addColorStop(0, 'rgba(188, 202, 194, 0)');
-        tint.addColorStop(0.05, 'rgba(188, 202, 194, 0.24)');
-        tint.addColorStop(0.95, 'rgba(188, 202, 194, 0.24)');
-        tint.addColorStop(1, 'rgba(188, 202, 194, 0)');
+        tint.addColorStop(0, composerInk(0));
+        tint.addColorStop(0.12, ruleInk);
+        tint.addColorStop(0.88, ruleInk);
+        tint.addColorStop(1, composerInk(0));
+        if (ripples?.draw(ctx, tint, x, y, count, left, length, lineY, width, height,
+            height / dimensions.css.cell.height)) return;
         ctx.save();
         ctx.fillStyle = tint;
         ctx.fillRect(left, lineY, length, 1);
         ctx.restore();
     };
     layer._drawChars = function (glyph, x, y) {
+        if (glyph.getChars() === '›' && glyph.isBgRGB() && !glyph.isInverse()) {
+            const bg = glyph.getBgColor();
+            if ((bg === 0x1e1e1e || bg === 0x323232 || bg === inactiveComposer) &&
+                (x === 0 || !matches(x - 1, y, bg)) && matches(x, y - 1, bg) &&
+                matches(x, y + 1, bg) && prompt(x, y, bg) &&
+                drawPrompt(layer, glyph, x, y, width, height, ripples)) return;
+        }
         const highlight = highlights.get(y)?.find(run => x >= run.start && x < run.end);
         if (!highlight || !glyph.isBgRGB() ||
                 glyph.getBgColor() !== (highlight.menu ? menuBase : selection) || glyph.isInverse()) {
@@ -272,4 +571,4 @@ function withCodexInput(term, layer, dimensions, draw) {
     }
 }
 
-module.exports = { withCodexInput };
+module.exports = { withCodexInput, attachCodexRipples };

@@ -5,25 +5,30 @@ const test = require('node:test');
 const { withGitouiIcons } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/gitoui-icons');
 
 test('Gitoui marker strokes are scoped to the visible workspace and restore the native renderer', () => {
+    const fills = [], strokes = [];
+    let glyph;
     let native = 0, icons = 0, header = ' ~/project    ◆ gitoui ';
     const layer = { _drawChars() { native++; },
         _ctx: { save() {}, restore() { icons++; }, translate() {}, scale() {}, beginPath() {},
-            moveTo() {}, lineTo() {}, bezierCurveTo() {}, closePath() {}, arc() {}, fill() {}, stroke() {} } };
+            moveTo() {}, lineTo() {}, bezierCurveTo() {}, closePath() {}, arc() {},
+            fill() { fills.push(glyph); }, stroke() { strokes.push(glyph); } } };
     const original = layer._drawChars;
     const term = { buffer: { active: { type: 'alternate', viewportY: 0,
         getLine: y => ({ translateToString: () => y ? '' : header, getCell: () => ({ getChars: () => ' ' }) }) } } };
     const dims = { device: { cell: { width: 10, height: 23 } }, css: { cell: { height: 18 } } };
     const render = () => {
-        for (const glyph of 'X') {
+        for (glyph of '󰅣X') {
             layer._drawChars({ getChars: () => glyph, isBold: () => true, isInverse: () => false,
                 isInvisible: () => false, isFgRGB: () => true, getFgColor: () => 0xb1e969 }, 3, 2);
         }
     };
     withGitouiIcons(term, layer, dims, render);
-    assert.deepEqual([native, icons], [1, 8]);
+    assert.deepEqual([native, icons], [2, 7]);
+    assert.deepEqual(fills, ['']);
+    assert.deepEqual(strokes.slice(0, 2), ['', '󰅣']);
     header = 'editor';
     withGitouiIcons(term, layer, dims, render);
-    assert.deepEqual([native, icons], [10, 8]);
+    assert.deepEqual([native, icons], [11, 7]);
     assert.equal(layer._drawChars, original);
 });
 
@@ -55,5 +60,30 @@ test('Gitoui uses matching shallow corners only on the selected commit', () => {
             [5 * width, height, width, height, [0, r, r, 0]]]);
         assert.deepEqual(clears, [[5 * width, height, width, height]]);
         assert.equal(native, 1);
+    }
+});
+
+test('bookmarks follow the text center for inline and sidebar tags at different scales', () => {
+    for (const scale of [1, 1.25, 2]) {
+        const centers = [];
+        const ctx = { save() {}, restore() {}, beginPath() {}, closePath() {}, stroke() {},
+            translate(x, y) { centers.push([x, y]); }, scale() {}, moveTo() {}, lineTo() {},
+            measureText() {
+                assert.equal(this.textBaseline, 'ideographic');
+                return { actualBoundingBoxDescent: 0, actualBoundingBoxAscent: (this.font === 'bold' ? 14 : 15) * scale };
+            } };
+        const layer = { _ctx: ctx, _deviceCharTop: 5 * scale, _deviceCharHeight: 18 * scale,
+            _getFont: bold => bold ? 'bold' : 'regular', _drawChars() { assert.fail(); } };
+        const term = { buffer: { active: { type: 'alternate', viewportY: 0,
+            getLine: y => ({ translateToString: () => y ? '' : '◆ gitoui',
+                getCell: col => ({ getChars: () => col === (y === 1 ? 5 : 6) ? 'v' : ' ', isBold: () => y === 1 }) }) } } };
+        const cell = { getChars: () => '', isBold: () => true, isFgRGB: () => true, getFgColor: () => 0xd7c183,
+            isInverse: () => false, isInvisible: () => false };
+        const dims = { device: { cell: { width: 8 * scale, height: 28 * scale } }, css: { cell: { height: 28 } } };
+        withGitouiIcons(term, layer, dims, () => {
+            layer._drawChars(cell, 3, 1);
+            layer._drawChars(cell, 3, 2);
+        });
+        assert.deepEqual(centers, [[28 * scale, 44 * scale], [28 * scale, 71.5 * scale]]);
     }
 });

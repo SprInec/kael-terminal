@@ -69,6 +69,24 @@ return {
       end
 
       opts.picker = vim.tbl_deep_extend("keep", opts.picker or {}, {
+        sources = {
+          files = {
+            layout = {
+              config = function(layout)
+                local box = layout.layout
+                if box.box == "vertical" then
+                  -- Include both border rows and keep the status line clear.
+                  box.min_height = 0
+                  box.min_width = math.min(80, math.max(1, vim.o.columns - 6))
+                  box.height = math.max(3, math.min(math.floor(vim.o.lines * 0.8), vim.o.lines - 4) - 2)
+                  if vim.o.lines < 15 then
+                    layout.hidden = { "preview" }
+                  end
+                end
+              end,
+            },
+          },
+        },
         formatters = { file = { icon_width = 3 } },
         icons = {},
       })
@@ -214,7 +232,8 @@ return {
   {
     "nvim-lualine/lualine.nvim",
     opts = function(_, opts)
-      require("kael.tmux-statusline").setup()
+      local target = require("kael.tmux-statusline").setup()
+      require("kael.delete-motion").setup(target)
 
       local left = opts.sections.lualine_c
       -- LazyVim supplies the second space after the root icon.

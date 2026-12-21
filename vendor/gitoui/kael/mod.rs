@@ -25,13 +25,8 @@ use std::{
     time::Instant,
 };
 
+pub(crate) const BOOKMARK: &str = "";
 pub const GREEN: Color = Color::Rgb(177, 233, 105);
-// Keep the selected commit path distinct from the theme and HEAD accents.
-pub(crate) const SELECTED_PATH_RGBA: [u8; 4] = [57, 255, 136, 255];
-fn selected_path(lift: u8) -> Color {
-    let [r, g, b, _] = SELECTED_PATH_RGBA;
-    Color::Rgb(r.saturating_add(lift), g, b.saturating_add(lift))
-}
 const TEXT: Color = Color::Rgb(220, 229, 211);
 const DIM: Color = Color::Rgb(146, 158, 133);
 const PANEL: Color = Color::Reset;
@@ -269,7 +264,6 @@ pub struct Desk {
     lw: u16,
     rw: u16,
     side_transition: Option<(Instant, u16, u16)>,
-    selection_pulse: bool,
     rapid: bool,
     modal_time: Instant,
     drag: i8,
@@ -323,7 +317,6 @@ impl Desk {
             lw: 26,
             rw: 40,
             side_transition: None,
-            selection_pulse: false,
             rapid: false,
             modal_time: start,
             drag: 0,
@@ -359,7 +352,6 @@ impl Desk {
             || self.stats_rx.is_some()
             || self.pending.is_some()
             || self.hover.is_some() && !self.hover_ready
-            || self.selection_pulse
             || self.rapid && self.right.width > 0 && self.changed.elapsed().as_millis() < 110
             || self.motion
                 && (self.started.elapsed().as_millis() < 470
@@ -446,8 +438,10 @@ impl Desk {
                 }
             }
         }
-        self.left = Rect::new(area.x, area.y, left, area.height);
-        self.right = Rect::new(area.right() - right, area.y, right, area.height);
+        // Share the footer divider row with the bottom borders.
+        let height = area.height.saturating_add(1);
+        self.left = Rect::new(area.x, area.y, left, height);
+        self.right = Rect::new(area.right() - right, area.y, right, height);
         self.center = Rect::new(
             area.x + left,
             area.y,
@@ -515,7 +509,7 @@ impl Desk {
         std::mem::take(&mut self.overlay)
     }
     pub fn frame_ms(&self) -> u64 {
-        if self.selection_pulse || self.side_transition.is_some() {
+        if self.side_transition.is_some() {
             16
         } else {
             50

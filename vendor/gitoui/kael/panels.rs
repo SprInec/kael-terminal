@@ -82,41 +82,19 @@ impl Desk {
     pub fn draw(&mut self, f: &mut Frame, view: &View) {
         self.poll();
         if !matches!(view, View::List(_)) || self.classic {
-            self.selection_pulse = false;
             self.hover = None;
             self.hover_ready = false;
-        }
-        if let View::Compare(c) = view {
-            if let Some((name, a, d)) = c.kael_hover() {
-                let r = self.area;
-                if r.height > 2 {
-                    let mut bottom = section(r, r.height - 1);
-                    bottom.height = 1;
-                    put(
-                        f,
-                        bottom,
-                        0,
-                        &format!(" +{a}  −{d}   {}", clean(name)),
-                        active(),
-                    );
-                }
-            }
         }
         if let Some(s) = Self::list(view).filter(|_| !self.classic) {
             if let Some(c) = s.commits.get(s.selected_abs) {
                 let target = sha(c);
                 if self.selected != target {
-                    // Only the new marker animates. Never tint a second row.
                     self.rapid = self.changed.elapsed().as_millis() < 85;
-                    self.selection_pulse = self.motion && !self.rapid;
                     self.selected = target.clone();
                     self.changed = Instant::now();
                     self.file_scroll = 0;
                 }
 
-                if self.changed.elapsed().as_millis() >= 64 {
-                    self.selection_pulse = false;
-                }
                 let hi = self.hover_index(s).filter(|_| self.hover_ready);
                 if self.right.width > 0 || self.panel == Some(Panel::Inspect) {
                     if !self.rapid
@@ -250,11 +228,11 @@ impl Desk {
             .enumerate()
         {
             let (symbol, label) = if let Some(b) = name.strip_prefix("refs/heads/") {
-                (if b == self.refs.current { "" } else { "" }, b)
+                ("", b)
             } else if let Some(b) = name.strip_prefix("refs/tags/") {
-                ("", b)
+                (BOOKMARK, b)
             } else {
-                ("", name.trim_start_matches("refs/remotes/"))
+                ("󰅣", name.trim_start_matches("refs/remotes/"))
             };
             let selected = if modal {
                 i + off == self.cursor
@@ -271,6 +249,8 @@ impl Desk {
                 &format!(" {symbol}  {label}"),
                 if selected {
                     active()
+                } else if name.strip_prefix("refs/heads/") == Some(self.refs.current.as_str()) {
+                    strong(stable(label))
                 } else {
                     style(stable(label))
                 },
@@ -520,47 +500,28 @@ impl Desk {
     fn decorate(&self, f: &mut Frame, s: &State, hover: Option<usize>) {
         let [_, _, graph, marker, message] = s.kael_columns;
         let start = self.started.elapsed().as_millis();
-        let change = self.changed.elapsed().as_millis();
         let current = hover.unwrap_or(s.selected_abs);
-        let hovered_lane = self.hover_lane(s);
+        let focus_lane = self.hover_lane(s).or_else(|| {
+            let hash = &s.commits.get(current)?.commit.commit_hash;
+            s.graph().commit_pos_map.get(hash).map(|&(x, _)| x)
+        });
         let stride = (s.graph_native_cell_width() as usize / (s.graph().max_pos_x + 1)).max(1);
-        let mut path = std::collections::HashSet::new();
-        let mut p = current;
-        for _ in 0..s.height.saturating_mul(3).max(50) {
-            if !path.insert(p) {
-                break;
-            }
-            let Some(parent) = s
-                .commits
-                .get(p)
-                .and_then(|c| c.commit.parent_commit_hashes.first())
-            else {
-                break;
-            };
-            let Some(&next) = s.commit_hash_to_index.get(parent) else {
-                break;
-            };
-            p = next;
-        }
         for (i, c) in s.commits.iter().skip(s.offset).take(s.height).enumerate() {
             let y = message.y + i as u16;
             if message.width == 0 || y >= message.bottom() || y >= self.center.bottom() {
                 break;
             }
             let index = i + s.offset;
-            let on = path.contains(&index);
             let head = s.head_commit_hash.as_ref() == Some(&c.commit.commit_hash);
             let selected = index == s.selected_abs;
-            let symbol = if selected { "◎" } else { node(c, head) };
-            let color = if selected || on {
-                selected_path(0)
+            let highlighted =
+                selected || s.marked_compare_commit() == Some(&c.commit.commit_hash);
+            let symbol = if index == current {
+                "◎"
             } else {
-                c.graph_color
+                node(c, head)
             };
-            let mut st = style(color);
-            if selected {
-                st = strong(color).bg(SEL)
-            }
+            let mut st = style(c.graph_color);
             if self.motion
                 && !self.rapid
                 && start < 420
@@ -572,7 +533,7 @@ impl Desk {
             // The cap occupies only the graph's existing padding cell.
             let row_bg = f.buffer_mut()[(message.x, y)].bg;
             if marker.width > 0 {
-                let mark = if selected {
+                let mark = if highlighted {
                     ""
                 } else if graph.width == 0 {
                     symbol
@@ -587,25 +548,22 @@ impl Desk {
                 } else {
                     ""
                 };
-                let ink = if selected {
-                    let lift = if self.selection_pulse && change < 64 {
-                        (64 - change) as u8
-                    } else {
-                        0
-                    };
-                    strong(selected_path(lift)).bg(row_bg)
-                } else if head {
+                // Selection replaces the glyph, preserving the marker's foreground.
+                let mut ink = if head {
                     strong(GREEN)
                 } else {
                     st.add_modifier(Modifier::BOLD)
                 };
+                if highlighted {
+                    ink = ink.bg(row_bg);
+                }
                 f.buffer_mut()[(marker.x, y)]
                     .set_symbol(mark)
                     .set_style(ink);
             }
             if graph.width > 0 {
                 let pad = graph.right() - 1;
-                if selected
+                if highlighted
                     && marker.width > 0
                     && marker.x == graph.right()
                     && row_bg != Color::Reset
@@ -614,18 +572,15 @@ impl Desk {
                         .set_symbol("")
                         .set_style(style(row_bg).bg(Color::Reset));
                 }
+                let edges = s
+                    .graph()
+                    .commit_pos_map
+                    .get(&c.commit.commit_hash)
+                    .and_then(|&(_, row)| s.graph().edges.get(row));
                 for x in graph.x..pad {
                     let cell = &mut f.buffer_mut()[(x, y)];
                     if cell.skip || cell.symbol().len() > 6 {
                         continue;
-                    }
-                    let lane = ((x - graph.x) as usize + s.graph_scroll_x() as usize) / stride;
-                    let lit = hovered_lane.map_or(on, |l| l == lane);
-                    if lit && cell.symbol() != " " {
-                        cell.set_fg(selected_path(0));
-                    }
-                    if !lit && hover.is_some() {
-                        cell.set_fg(EDGE);
                     }
                     if matches!(cell.symbol(), "●" | "○" | "◉" | "◆" | "◯") {
                         let glyph = if selected && self.motion && start < 300 {
@@ -637,7 +592,22 @@ impl Desk {
                         } else {
                             symbol
                         };
-                        cell.set_symbol(glyph).set_style(st);
+                        cell.set_symbol(glyph);
+                    } else if cell.symbol() != " " {
+                        let lane = ((x - graph.x) as usize + s.graph_scroll_x() as usize) / stride;
+                        let edge = edges.and_then(|row| row.iter().rev().find(|e| e.pos_x == lane));
+                        if edge.is_some_and(|e| Some(e.associated_line_pos_x) == focus_lane) {
+                            let heavy = match cell.symbol() {
+                                "│" => "┃",
+                                "─" => "━",
+                                "╭" | "┌" => "┏",
+                                "╮" | "┐" => "┓",
+                                "╰" | "└" => "┗",
+                                "╯" | "┘" => "┛",
+                                _ => continue,
+                            };
+                            cell.set_symbol(heavy);
+                        }
                     }
                 }
             }

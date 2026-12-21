@@ -8,11 +8,11 @@ function render(rows, selected = false, dirty = rows.map((_, y) => y), metrics) 
     const fills = [], lines = [];
     const ctx = {
         createLinearGradient() {
-            const stops = [0, 0.05, 0.95, 1];
+            const stops = [0, 0.12, 0.88, 1];
             return { addColorStop(position, color) {
                 assert.equal(position, stops.shift());
-                assert.equal(color, position === 0 || position === 1 ?
-                    'rgba(188, 202, 194, 0)' : 'rgba(188, 202, 194, 0.24)');
+                if (position === 0 || position === 1) assert.equal(color, 'rgba(194, 205, 201, 0)');
+                else assert.match(color, /^rgba\(194, 205, 201, 0\.1[47]\)$/);
             } };
         },
         measureText: metrics,
@@ -27,10 +27,10 @@ function render(rows, selected = false, dirty = rows.map((_, y) => y), metrics) 
         viewportY: 10,
         getNullCell: () => ({}),
         getLine: index => ({ getCell(x, cell) {
-            const [color, glyph = ' ', column = 3, fg = 0xcacaca] = rows[index - 10];
+            const [color, glyph = ' ', column = 3, fg = 0xcacaca, bold = glyph === '›'] = rows[index - 10];
             return Object.assign(cell, {
                 isInverse: () => false, isBgRGB: () => x === column, getBgColor: () => color,
-                getChars: () => glyph, isBold: () => glyph === '›',
+                getChars: () => glyph, isBold: () => bold,
                 isFgRGB: () => true, getFgColor: () => fg,
             });
         } }),
@@ -48,15 +48,26 @@ function render(rows, selected = false, dirty = rows.map((_, y) => y), metrics) 
 
 const input = 0x1e1e1e, history = 0x282828;
 const tint = 'rgba(0, 0, 0, 0.15)';
-test('history gets a continuous tinted background and only the composer gets rules', () => {
+test('history gets a continuous tinted background and only the composer gets an underline', () => {
     const rows = [[history], [history, '›'], [history], [input], [input, '›'], [input], [input]];
     assert.deepEqual(render(rows), { fills: [], lines: [
         [tint, 30, 0, 600, 24], [tint, 30, 24, 600, 24], [tint, 30, 48, 600, 24],
-        [35, 86, 590, 1], [35, 154, 590, 1],
+        [35, 154, 590, 1],
     ] });
     assert.deepEqual(render(rows, false, [2]).lines, [[tint, 30, 48, 600, 24]]);
     assert.deepEqual(render(rows, false, [6]), { fills: [], lines: [[35, 154, 590, 1]] });
     assert.deepEqual(render(rows, true), { fills: [0,1,2,3,4,5,6], lines: [] });
+});
+
+test('subdued history chevrons use the same 15% black tint on every row', () => {
+    for (const bg of [history, 0x3c3c3c]) {
+        const rows = [[bg], [bg, '›', 3, 0x858585, false], [bg], [bg], [bg], [bg]];
+        const lines = rows.map((_, y) => [tint, 30, y * 24, 600, 24]);
+        assert.deepEqual(render(rows.slice(1, 2)), { fills: [], lines: lines.slice(0, 1) });
+        assert.deepEqual(render(rows), { fills: [], lines });
+        assert.deepEqual(render(rows, false, [4]), { fills: [], lines: [lines[4]] });
+        assert.deepEqual(render(rows, true).fills, [0, 1, 2, 3, 4, 5]);
+    }
 });
 
 test('clipped history needs a matching composer in the same pane', () => {
@@ -69,26 +80,25 @@ test('ordinary dark fills and other prompt colors pass through', () => {
         { fills: [0,1,2,3], lines: [] });
 });
 
-test('rules follow the optical midpoint of the chevron and text on partial repaints', () => {
+test('the underline follows the optical midpoint of the chevron and text on partial repaints', () => {
     const rows = [[input], [input, '›'], [input]];
     function metrics(text) {
         assert.equal(this.textBaseline, 'ideographic');
         assert.equal(this.font, text === '›' ? 'bold' : 'regular');
         return { actualBoundingBoxAscent: text === '›' ? 8 : 10, actualBoundingBoxDescent: -4 };
     }
-    const upper = render(rows, false, [0], metrics).lines[0];
+    assert.deepEqual(render(rows, false, [0], metrics).lines, []);
     const lower = render(rows, false, [2], metrics).lines[0];
     // Glyph centers are 15 and 14 pixels below the start of the input row.
-    assert.equal((upper[1] + lower[1] + 1) / 2, 24 + 14.5);
-    assert.equal(lower[1] - upper[1], 44);
+    assert.equal(lower[1], 48 + 14 - 2);
 });
 
-test('reopening Codex with the other Ada palette preserves history and composer rules', () => {
+test('reopening Codex with the other Ada palette preserves history and composer underline', () => {
     const session = (bg, past) => [[past], [past, '›'], [past], [bg], [bg, '›'], [bg]];
     const original = render(session(input, history));
     const reopened = session(0x323232, 0x3c3c3c);
     assert.deepEqual(render(reopened), original);
-    assert.deepEqual(render(reopened, false, [3, 5]).lines, original.lines.slice(-2));
+    assert.deepEqual(render(reopened, false, [3, 5]).lines, original.lines.slice(-1));
     assert.deepEqual(render([[0x3c3c3c], ...reopened.slice(3)]).fills, []);
     assert.deepEqual(render([[history], ...reopened.slice(3)]).fills, [0]);
     assert.deepEqual(render([[0x323232], [0x3c3c3c]]).fills, [0, 1]);
@@ -198,4 +208,228 @@ test('permission settings remain transparent outside an in-session request', () 
     const rows = [[panel, ' Update Model Permissions'], [blue, '› 1. Ask for approval'],
         [panel, '  2. Read Only']];
     assert.deepEqual(popup(rows).paint, [['rgba(99, 168, 248, 0.32)', 0, 20, 378, 20]]);
+});
+
+test('scrolling past the chevron keeps history below the Codex tabs tinted in this pane only', () => {
+    for (const bg of [history, 0x3c3c3c]) {
+        const rows = [[blue, ' 优化输入框… ×                 +  ›'], [bg, '  表格内容'], [bg, ''], [bg, '  方案三']];
+        const expected = [1, 2, 3].map(y => [tint, 0, y * 20, 378, 20]);
+        assert.deepEqual(popup(rows, [1, 2, 3]).paint, expected);
+        assert.deepEqual(popup(rows, [3]).paint, expected.slice(-1));
+        assert.deepEqual(popup(rows, [3]).native, [[43, 3]]);
+        assert.deepEqual(popup([[blue, 'unrelated'], ...rows.slice(1)], [1]).paint, []);
+    }
+});
+
+test('clipped history above the return hint retains its 15% fill', () => {
+    const rows = [[history, '  quoted'], [history, ''], [input, 'New activity · ↓ Back to bottom · esc']];
+    assert.deepEqual(popup(rows, [0]).paint, [[tint, 0, 0, 378, 20]]);
+});
+
+test('prompt glow follows the underline pulse and respects pane changes and reduced motion', t => {
+    let seed = 37;
+    t.mock.method(Math, 'random', () => (seed = seed * 16807 % 2147483647) / 2147483647);
+    const { attachCodexRipples } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/codex-input');
+    const media = new EventTarget();
+    let now = 0, tick, input;
+    const win = Object.assign(new EventTarget(), { performance: { now: () => now }, matchMedia: () => media,
+        requestAnimationFrame(fn) { tick = fn; return 1; }, cancelAnimationFrame() { tick = null; } });
+    const doc = Object.assign(new EventTarget(), { defaultView: win });
+    const buf = { cursorX: 20, cursorY: 3, viewportY: 0, baseY: 0, getNullCell: () => ({}),
+        getLine: y => ({ getCell(x, cell) {
+            return Object.assign(cell, { isBgRGB: () => x >= 4 && x < 44 && y >= 1 && y <= 4,
+                getBgColor: () => 0x323232, isInverse: () => false, isBold: () => true,
+                getChars: () => x === 4 && y === 2 ? '›' : ' ', isFgRGB: () => true, getFgColor: () => 0xcacaca });
+        } }) };
+    const sub = { dispose() {} };
+    const refreshed = [];
+    const term = { rows: 12, cols: 90, element: { ownerDocument: doc },
+        buffer: { active: buf, onBufferChange: () => sub }, onData(fn) { input = fn; return sub; },
+        onResize: () => sub, refresh(a, b) { assert.equal(a, b); refreshed.push(a); } };
+    const waves = attachCodexRipples(term);
+    const points = [], glow = [];
+    const ctx = { save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, stroke() {
+            if (this.strokeStyle?.glow && this.globalAlpha > 0) glow.push(this.globalAlpha);
+        },
+        createLinearGradient() { return { glow: true, addColorStop() {} }; }, moveTo() {}, lineTo(x, y) { points.push([x, y]); } };
+    const paint = (x, row = 4) => waves.draw(ctx, {}, x, row, 40, 45, 390, row === 1 ? 38 : 106, 10, 24, 1);
+    input('\x1b[D');
+    assert.equal(tick, undefined);
+    let firstWave;
+    for (const key of ['中', 'a', '\x7f', '\r']) {
+        input(key);
+        now += 20;
+        tick(now);
+        assert.deepEqual(refreshed.splice(0), [2, 4]);
+        assert.equal(paint(4, 1), false);
+        assert.deepEqual(points, []);
+        glow.length = 0;
+        now += 70;
+        tick(now);
+        assert.equal(paint(45, 1), false);
+        assert.equal(paint(4, 2), false);
+        assert.equal(paint(4, 1), false);
+        assert.deepEqual(points, []);
+        assert.equal(glow.length, 0);
+        assert.equal(paint(45), false);
+        assert.equal(paint(4), true);
+        assert.ok(glow.length > 0, 'the underline still glows');
+        assert.equal(waves.promptGlow(4, 2), Math.max(...glow));
+        assert.equal(waves.promptGlow(45, 2), 0);
+        assert.equal(waves.promptGlow(4, 1), 0);
+        assert.ok(points.some(([, y]) => Math.abs(y - 106.5) > 0.3));
+        assert.ok(points.every(([x, y]) => x >= 45 && x <= 435 && Math.abs(y - 106.5) <= 4.624));
+        if (key === 'a') assert.notDeepEqual(points, firstWave, 'different keys vary the waveform');
+        if (key === '中') {
+            firstWave = points.splice(0);
+            paint(4);
+            assert.deepEqual(points, firstWave, 'redrawing the same frame does not resample noise');
+            const right = points.filter(([x]) => x > 205).map(([, y]) => y);
+            assert.ok(Math.max(...right) - Math.min(...right) > 3.4, 'a single edit still has visible peak-to-trough motion');
+            const lobes = right.filter(y => Math.abs(y - 106.5) > 0.8).map(y => Math.sign(y - 106.5));
+            assert.ok(lobes.filter((sign, i) => i && sign !== lobes[i - 1]).length >= 3);
+        }
+        points.length = 0;
+        refreshed.length = 0;
+        now += 300;
+        assert.ok(waves.promptGlow(4, 2) < Math.max(...glow));
+        now += 400;
+        tick(now);
+        assert.deepEqual(refreshed.splice(0), [2, 4]);
+        assert.equal(paint(4, 1), false);
+        assert.equal(paint(4), false);
+        assert.equal(waves.promptGlow(4, 2), 0);
+    }
+    // Hold the random shape and emission times fixed, varying only the
+    // number of edits in each 120 ms period, including auto-repeat.
+    function amplitude(key, interval) {
+        seed = 37;
+        for (let elapsed = 0; elapsed <= 480; elapsed += interval) {
+            input(key);
+            if (elapsed < 480) now += interval;
+        }
+        now += 90;
+        tick(now);
+        assert.equal(paint(4, 1), false);
+        assert.deepEqual(points, []);
+        assert.equal(paint(4), true);
+        const y = points.splice(0).map(point => point[1]);
+        now += 800;
+        tick(now);
+        return Math.max(...y) - Math.min(...y);
+    }
+    for (const key of ['a', '\x7f', '\x1b[3~']) {
+        const slow = amplitude(key, 120);
+        const medium = amplitude(key, 60);
+        const fast = amplitude(key, 30);
+        assert.ok(slow < medium && medium < fast, 'faster edits increase the lower wave');
+        assert.ok(fast <= 9.248);
+    }
+    input('a');
+    buf.cursorX = 50;
+    tick(++now);
+    assert.equal(paint(4), false);
+    buf.cursorX = 20;
+    media.matches = true;
+    media.dispatchEvent(new Event('change'));
+    input('b');
+    assert.equal(paint(4), false);
+    waves.dispose();
+});
+
+test('unfocused Codex side thread keeps transparent padding and only the underline on partial repaints', () => {
+    const bg = 0x212121;
+    const rows = [[bg], [bg, '›', 3, 0x858585, false], [bg], [bg]];
+    const expected = [[35, 82, 590, 1]];
+    assert.deepEqual(render(rows), { fills: [], lines: expected });
+    assert.deepEqual(render(rows, false, [0]).lines, []);
+    assert.deepEqual(render(rows, false, [3]).lines, expected);
+    assert.deepEqual(render([[bg], [bg], [bg]]).fills, [0, 1, 2]);
+    assert.deepEqual(render([[bg, '›'], [bg]]).fills, [0, 1]);
+    assert.deepEqual(render([[bg], [bg, '›', 70], [bg]]).fills, [0, 1, 2]);
+});
+
+test('a clipped history row below an unfocused grey tab stays translucent', () => {
+    const rows = [[0x4a4a4a, ' 优化输入框… ×              +  ›'], [0x3c3c3c, '']];
+    assert.deepEqual(popup(rows, [1]).paint, [[tint, 0, 20, 378, 20]]);
+    assert.deepEqual(popup(rows, [1]).native, [[43, 1]]);
+});
+
+test('tmux context menu splits history and composer without exposing solid fragments', () => {
+    for (const [composer, past] of [[input, history], [0x323232, 0x3c3c3c]]) {
+        const menu = 0x18212a;
+        const colors = [past, past, past, null, composer, composer, composer];
+        const runs = [], native = [];
+        const ctx = { save() {}, restore() {}, createLinearGradient: () => ({ addColorStop() {} }),
+            fillRect(...rect) { runs.push([typeof this.fillStyle === 'string' ? this.fillStyle : 'rule', ...rect]); } };
+        const layer = { _ctx: ctx, _fillCells(x, y) { native.push([x, y]); } };
+        const buffer = { viewportY: 0, getNullCell: () => ({}), getLine: y => ({
+            translateToString: (_, start) => y === 3 && start === 42 ? ' · esc' : '',
+            getCell(x, cell) {
+                const bg = x >= 16 && x < 42 ? menu : x === 62 ? null :
+                    y === 3 && x >= 42 && x < 48 ? composer : colors[y];
+                const glyph = x === 0 && (y === 1 || y === 5) ? '›' :
+                    x === 42 && y === 1 ? '文' : ' ';
+                return Object.assign(cell, { isInverse: () => false, isBgRGB: () => !!bg,
+                    getBgColor: () => bg, getChars: () => glyph, isBold: () => y === 5,
+                    isFgRGB: () => true, getFgColor: () => 0xcacaca });
+            },
+        }) };
+        const term = { cols: 80, rows: colors.length, buffer: { active: buffer } };
+        const dims = { device: { cell: { width: 8, height: 24 } } };
+        // Repaint only the exposed right fragments, without painting the prompt first.
+        withCodexInput(term, layer, dims, () => {
+            for (const y of [0, 1, 2, 3, 4, 5, 6]) {
+                ctx.fillStyle = '#' + (colors[y] ?? composer).toString(16);
+                layer._fillCells(42, y, y === 3 ? 6 : 20, 1);
+            }
+            ctx.fillStyle = '#' + composer.toString(16);
+            layer._fillCells(63, 5, 17, 1);
+        });
+        assert.deepEqual(native, [[63, 5]]);
+        assert.deepEqual(runs, [[tint, 336, 0, 160, 24], [tint, 336, 24, 160, 24],
+            [tint, 336, 48, 160, 24], ['rule', 340, 154, 152, 1]]);
+    }
+});
+
+test('only the composer chevron shrinks and shifts right without changing stroke weight', () => {
+    for (const scale of [1, 1.25, 2]) {
+        const calls = [];
+        const ctx = {
+            save() {}, restore() {}, beginPath() {}, clip() {},
+            rect(...r) { calls.push(r); },
+            moveTo(...point) { calls.push(point); }, lineTo(...point) { calls.push(point); },
+            globalAlpha: 1, stroke() { calls.push([this.lineWidth, this.strokeStyle, this.globalAlpha]); },
+            measureText(c) {
+                assert.equal(c, '>');
+                return { actualBoundingBoxLeft: -scale, actualBoundingBoxRight: (c === '>' ? 9 : 5) * scale,
+                    actualBoundingBoxAscent: (c === '>' ? 12 : 10) * scale, actualBoundingBoxDescent: -4 * scale };
+            },
+        };
+        const layer = { _ctx: ctx, _getFont: bold => bold ? 'bold' : 'regular', _deviceCharTop: 3 * scale,
+            _deviceCharHeight: 18 * scale, _fillCells() {}, _drawChars(_, x) { calls.push(x); } };
+        const buf = { viewportY: 0, getNullCell: () => ({}), getLine: y => ({
+            getCell(x, cell) {
+                return Object.assign(cell, { isInverse: () => false, isBgRGB: () => true,
+                    getBgColor: () => x < 3 ? history : input, getChars: () => y === 1 ? '›' : ' ',
+                    isFgRGB: () => true, getFgColor: () => 0xcacaca, isBold: () => true });
+            },
+        }) };
+        const dims = { device: { cell: { width: 10 * scale, height: 24 * scale } } };
+        withCodexInput({ rows: 3, buffer: { active: buf } }, layer, dims, () => {
+            for (const x of [0, 3, 5]) layer._drawChars(buf.getLine(1).getCell(x, {}), x, 1);
+        });
+        const stroke = Math.max(1.5, 1.44 * scale);
+        const left = 30 * scale + 2.4 * scale;
+        const top = 24 * scale + Math.round(9 * scale) + 0.4 * scale;
+        assert.deepEqual(calls, [0, [30 * scale, 24 * scale, 10 * scale, 24 * scale],
+            [left + stroke / 2, top + stroke / 2], [left + 7.2 * scale - stroke / 2, top + 3.6 * scale],
+            [left + stroke / 2, top + 7.2 * scale - stroke / 2], [stroke, 'rgba(194, 205, 201, 0.3)', 1], 5]);
+        calls.length = 0;
+        withCodexInput({ rows: 3, buffer: { active: buf } }, layer, dims, () => {
+            layer._drawChars(buf.getLine(1).getCell(3, {}), 3, 1);
+        }, { promptGlow: (x, y) => x === 3 && y === 1 ? 0.7 : 0 });
+        assert.deepEqual(calls.slice(-2), [[stroke, 'rgba(194, 205, 201, 0.3)', 1],
+            [stroke, 'rgba(174, 219, 204, 0.5)', 0.7]]);
+    }
 });

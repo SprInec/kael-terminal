@@ -35,6 +35,8 @@ class CodexStatuslineTests(unittest.TestCase):
         spans = p["model_badge"]("GPT-6.3-Astra", "medium", "fast")["children"][0]["children"]
         value = "".join(s["children"][0] for s in spans).replace(p["WORD_JOINER"], "")
         self.assertEqual(value, p["FAST_ICON"] + "\xa0GPT-6.3-Astra·med")
+        self.assertEqual(spans[5]["props"]["weight"], "bold")
+        self.assertEqual(spans[1]["props"]["weight"], "normal")
         self.assertEqual(spans[6]["props"]["color"], p["MODEL_GOLD"][1])
         self.assertEqual(spans[-1]["props"]["color"], p["EFFORT_STYLES"]["medium"][1][-1])
         self.assertEqual(len(list(p["gradient_spans"]("e\u0301", p["MODEL_GOLD"], peak=0.5))), 1)

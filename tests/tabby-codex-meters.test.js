@@ -40,6 +40,7 @@ function setup(reduced = false) {
     const term = { element: { ownerDocument: doc }, cols: 14, rows: 1, hasSelection: () => false,
         buffer: { active: { getLine: () => row, getNullCell: () => ({}) } } };
     const ctx = { save() {}, restore() {}, clearRect() {}, canvas: {},
+        beginPath() {}, clip() {}, fill() {}, roundRect(...args) { bars.push(args); },
         createLinearGradient: () => ({ addColorStop() {} }),
         fillRect(...args) { bars.push(args); },
         drawImage(...args) { images.push(args.slice(5)); } };
@@ -67,12 +68,12 @@ test('unchanged digits and percent stay fixed, partial redraws do not restart a 
     m.render(78);
     assert.equal(m.pending(), false);
     m.render(79);
-    assert.deepEqual(m.step(105), [[99,0,9,10], [99,10,9,10]]);
+    assert.deepEqual(m.step(150), [[99,0,9,10], [99,10,9,10]]);
     m.render(79);
-    assert.deepEqual(m.step(105), [[99,0,9,20]]);
+    assert.deepEqual(m.step(150), [[99,0,9,20]]);
     assert.equal(m.pending(), false);
     m.render(78);
-    assert.deepEqual(m.step(105), [[99,10,9,10], [99,0,9,10]]);
+    assert.deepEqual(m.step(150), [[99,10,9,10], [99,0,9,10]]);
     m.motion.dispose();
     assert.equal(m.pending(), false);
 });
@@ -81,7 +82,7 @@ test('100 to 99 rolls three cells and cannot repaint a closed pane or resized gr
     const m = setup();
     m.render(100);
     m.render(99);
-    assert.equal(m.step(105).length, 6);
+    assert.equal(m.step(150).length, 6);
     m.render(null);
     assert.deepEqual(m.step(50), []);
     m.render(9);
@@ -93,7 +94,7 @@ test('100 to 99 rolls three cells and cannot repaint a closed pane or resized gr
 test('reduced motion keeps accurate bars without animation and empty rails have no glow', () => {
     const m = setup(true);
     m.render(0);
-    assert.equal(m.bars.length, 1);
+    assert.deepEqual(m.bars, [[27, 8, 45, 4, 2]]);
     m.render(99);
     assert.equal(m.bars.at(-2)[2], 44);
     m.render(100);

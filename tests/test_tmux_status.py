@@ -72,9 +72,9 @@ class StatusTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             leaf = Path(directory) / '中文 | #[bold]'
             leaf.mkdir()
-            (leaf / 'a').touch()
+            (leaf / 'a').write_bytes(b'x')
             rows = status.preview_rows('path', leaf, 45, 16)
-            self.assertIn('文件  1', plain(''.join(rows)))
+            self.assertIn('大小  1 B', plain(''.join(rows)))
             self.assertNotIn('|', ''.join(rows))
             self.assertNotIn('#[bold]', ''.join(rows))
             for row in rows:

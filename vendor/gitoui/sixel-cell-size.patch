@@ -1,0 +1,56 @@
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1019,7 +1019,9 @@
+                             Ok(ev) => break Some(ev),
+                             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                 let area: Rect = terminal.size()?.into();
+-                                if self.last_frame.as_ref().is_some_and(|b| b.area != area) {
++                                if self.last_frame.as_ref().is_some_and(|b| b.area != area)
++                                    || Self::changed_cell_pixels().is_some()
++                                {
+                                     break Some(AppEvent::Resize(
+                                         area.width.into(),
+                                         area.height.into(),
+@@ -2480,6 +2482,16 @@
+         }
+     }
+ 
++    // A tmux client can report its real cell size after the pane grid has
++    // settled. Ignore incomplete reports and keep the last usable metrics.
++    fn changed_cell_pixels() -> Option<(u16, u16)> {
++        let size = ratatui::crossterm::terminal::window_size().ok()?;
++        let w = size.width.checked_div(size.columns)?;
++        let h = size.height.checked_div(size.rows)?;
++        (w > 0 && h > 0 && (u32::from(w), u32::from(h)) != crate::protocol::cell_pixels())
++            .then_some((w, h))
++    }
++
+     fn prepare_render(&mut self, terminal: &mut DefaultTerminal) -> Result<bool, std::io::Error> {
+         let area: Rect = terminal.size()?.into();
+         let resized = self.last_frame.as_ref().is_some_and(|b| b.area != area);
+@@ -2488,19 +2500,12 @@
+                 v.as_mut_list_state().reset_graph_viewport();
+             }
+         }
+-        if resized && self.ctx.image_protocol.paints_into_cells() {
+-            if let Ok(size) = ratatui::crossterm::terminal::window_size() {
+-                let w = size.width.checked_div(size.columns).unwrap_or(0);
+-                let h = size.height.checked_div(size.rows).unwrap_or(0);
+-                if w > 0 && h > 0 && (u32::from(w), u32::from(h)) != crate::protocol::cell_pixels()
+-                {
+-                    crate::protocol::set_cell_pixels(Some((w, h)));
+-                    if let View::List(v) = &mut self.view {
+-                        v.as_mut_list_state()
+-                            .refresh_graph_metrics(&self.ctx.graph_color_set);
+-                    } else {
+-                        self.view.clear_graph_images();
+-                    }
++        if self.ctx.image_protocol.paints_into_cells() {
++            if let View::List(v) = &mut self.view {
++                if let Some(pixels) = Self::changed_cell_pixels() {
++                    crate::protocol::set_cell_pixels(Some(pixels));
++                    v.as_mut_list_state()
++                        .refresh_graph_metrics(&self.ctx.graph_color_set);
+                 }
+             }
+         }

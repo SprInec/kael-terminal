@@ -25,7 +25,7 @@ TOOL = {
 
 # Foreground accents over the terminal default background.
 BORDER = "#5D5D5D"
-MODEL_GOLD = ("#D5AE76", "#FFE6AB", "#E9C48C")
+MODEL_GOLD = ("#E4A761", "#FFF3CC", "#E9B777")
 FAST_GOLD = "#C5A267"
 FAST_ICON = "\uf0e7"
 ULTRAFAST_ICON = "\U000f0241"
@@ -40,8 +40,8 @@ REMOVED = "#F47880"
 LOW = "#EFBE86"
 CRITICAL = "#F1A2AE"
 METER_GRADIENTS = {
-    WEEKLY: ("#637F78", "#9DBFB4", "#D8F2E8"),
-    CONTEXT: ("#38795F", "#70C49A", "#BCF4D3"),
+    WEEKLY: ("#487B85", "#85BDB6", "#D8F7EB"),
+    CONTEXT: ("#297960", "#5DCC91", "#C1FCD8"),
     LOW: ("#A26A40", "#E5A55D", "#FFE0AB"),
     CRITICAL: ("#A65065", "#ED8292", "#FFC4CB"),
 }
@@ -249,7 +249,10 @@ def model_badge(name, effort, service_tier):
     if version and len(name) > 1:
         center = (version.start() + version.end() - 1) / 2
         peak = min(0.75, max(0.25, center / (len(name) - 1)))
-    name_spans.extend(gradient_spans(name, MODEL_GOLD, peak=peak))
+    for span in gradient_spans(name, MODEL_GOLD, peak=peak):
+        if version and span["children"][0][0].isdigit():
+            span["props"]["weight"] = "bold"
+        name_spans.append(span)
 
     if not effort:
         return badge(*name_spans)

@@ -2,13 +2,28 @@
 
 // Rust emits one-cell Nerd Font fallbacks. In Tabby, use the neighbouring
 // padding to draw the same symbols at a consistent weight across font scales.
-const icons = new Set(['', '', '', '', '', '', '', '']);
+const icons = new Set(['', '󰅣', '', '', '', '', '']);
 
-function drawIcon(ctx, icon, x, y, cw, ch, colour, scale, selected) {
+// Both the References panel and inline tags use the xterm atlas baseline.
+// Line padding makes the center of a grid cell differ from the visible ink.
+function bookmarkCenter(layer, height, bold) {
+    const ctx = layer._ctx;
+    if (!layer._getFont || !ctx.measureText) return height / 2;
+    ctx.save();
+    ctx.font = layer._getFont(bold, false);
+    ctx.textBaseline = 'ideographic';
+    const metrics = ctx.measureText('H0');
+    ctx.restore();
+    const center = layer._deviceCharTop + layer._deviceCharHeight +
+        (metrics.actualBoundingBoxDescent - metrics.actualBoundingBoxAscent) / 2;
+    return Number.isFinite(center) ? center : height / 2;
+}
+
+function drawIcon(ctx, icon, x, y, cw, ch, colour, scale, selected, center) {
     const size = Math.min(cw * 1.72, ch * 0.79);
     const stroke = Math.min(size * 0.17, Math.max(1.4 * scale, size * 0.113));
     ctx.save();
-    ctx.translate((x + 0.5) * cw, (y + 0.5) * ch);
+    ctx.translate((x + 0.5) * cw, y * ch + center);
     ctx.scale(size / 16, size / 16);
     ctx.fillStyle = ctx.strokeStyle = colour;
     ctx.lineCap = ctx.lineJoin = 'round';
@@ -20,24 +35,19 @@ function drawIcon(ctx, icon, x, y, cw, ch, colour, scale, selected) {
     };
     ctx.beginPath();
     switch (icon) {
-        case '':
-            ctx.moveTo(-4, -5); ctx.lineTo(-4, 5);
-            ctx.moveTo(-4, 3); ctx.bezierCurveTo(-4, -1, 4, 2, 4, -4);
-            ctx.stroke();
-            dot(-4, -5, 2.15); dot(-4, 5, 2.15); dot(4, -4, 2.15);
-            break;
-        case '':
+        case '󰅣':
             ctx.scale(0.94, 0.94);
             ctx.moveTo(-4, 5);
             ctx.bezierCurveTo(-9, 5, -9, -2, -5, -2);
             ctx.bezierCurveTo(-4, -8, 4, -8, 5, -2);
             ctx.bezierCurveTo(9, -1, 9, 5, 4, 5);
-            ctx.closePath(); ctx.fill();
+            ctx.closePath(); ctx.stroke();
             break;
-        case '':
-            ctx.moveTo(-6, -6); ctx.lineTo(0, -6); ctx.lineTo(6, 0);
-            ctx.lineTo(0, 6); ctx.lineTo(-6, 0); ctx.closePath(); ctx.stroke();
-            dot(-3, -3, 1.25);
+        case '':
+            ctx.lineJoin = 'miter';
+            ctx.moveTo(-4.5, -6); ctx.lineTo(4.5, -6);
+            ctx.lineTo(4.5, 6); ctx.lineTo(0, 3.75); ctx.lineTo(-4.5, 6);
+            ctx.closePath(); ctx.stroke();
             break;
         case '':
             ctx.moveTo(0, 5); ctx.lineTo(0, -5);
@@ -103,6 +113,7 @@ function withGitouiIcons(term, layer, dimensions, draw) {
     const { width, height } = dimensions.device.cell;
     const scale = height / dimensions.css.cell.height;
     let gitoui;
+    const tagCenters = [];
     layer._drawChars = function (cell, col, row) {
         const icon = cell.getChars();
         const cap = icon === '';
@@ -133,7 +144,15 @@ function withGitouiIcons(term, layer, dimensions, draw) {
             return drawSelectionEnds(layer, line, col, row, width, height, scale, cell.getFgColor(), term.cols);
         }
         const rgb = '#' + cell.getFgColor().toString(16).padStart(6, '0');
-        drawIcon(layer._ctx, icon, col, row, width, height, rgb, scale, before === '');
+        let center = height / 2;
+        if (icon === '') {
+            // Inline tags have one space after the icon, sidebar tags have two.
+            const label = line?.getCell(col + 2);
+            const text = label?.getChars() === ' ' ? line.getCell(col + 3) : label;
+            const bold = Boolean(text?.isBold?.());
+            center = tagCenters[Number(bold)] ??= bookmarkCenter(layer, height, bold);
+        }
+        drawIcon(layer._ctx, icon, col, row, width, height, rgb, scale, before === '', center);
     };
     try { return draw(); } finally { layer._drawChars = native; }
 }

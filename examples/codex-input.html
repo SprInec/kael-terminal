@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codex CLI · 输入框预览</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--green:#b1e969;--muted:#99a495;--line:#3b443b;--mono:"SauceCodePro Nerd Font Mono","SFMono-Regular",Consolas,monospace}
+body{margin:0;background:radial-gradient(ellipse at 26% 0%,#202720,transparent 65%),#101311;color:#e2e8df;font:15px/1.65 system-ui,sans-serif;min-height:100vh}
+main{width:min(930px,92vw);margin:auto;padding:clamp(28px,7vh,90px) 0}
+header,nav,footer,.bar,.status{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.bar,.status,footer{justify-content:space-between}
+small,.tag,.bar,.status{font:13px/1.5 var(--mono);color:var(--muted)}
+.tag{color:var(--green);letter-spacing:.08em}
+h1{font-size:clamp(24px,4vw,36px);font-weight:550;margin:14px 0 22px;letter-spacing:-.02em}
+button{font:inherit;color:inherit;cursor:pointer;background:transparent;border:1px solid var(--line);padding:8px 16px;border-radius:8px}
+button[aria-pressed=true]{color:#d1f7a0;background:#27341e;border-color:#627b49}
+button:hover{border-color:#8ba375}
+button:focus-visible{outline:2px solid var(--green);outline-offset:3px}
+#note{color:#b2bbaf;min-height:2em;margin:16px 0 20px}
+.terminal{background:#171918;border:1px solid #384139;border-radius:13px;box-shadow:0 24px 65px #0003;overflow:hidden;font:15px/1.75 var(--mono)}
+.bar{padding:11px 20px;border-bottom:1px solid #303630;background:#1d211e}
+.bar b{color:#dce6d4;font-weight:500}
+.screen{padding:clamp(14px,3vw,28px)}
+.prompt{color:#c6d1c4;background:#1114;padding:10px 12px;overflow-wrap:anywhere;max-height:6em;overflow:auto;white-space:pre-wrap}
+.prompt:before{content:"›  ";color:#919f8a}
+.reply{margin:22px 0 42px;color:#ccd5ca}
+.reply span{color:var(--green)}
+.box{position:relative;padding:14px 12px 14px 34px;--light:var(--green);--fade:.36}
+.box:focus-within{--fade:1}
+.box:before,.box:after,.glint{content:"";position:absolute;pointer-events:none;opacity:var(--fade);transition:opacity .2s,transform .24s;background:var(--light)}
+.arrow{position:absolute;top:14px;left:11px;color:var(--muted);font-weight:bold;transition:color .2s,transform .2s}
+.box:focus-within .arrow{color:var(--light)}
+textarea{display:block;resize:none;font:inherit;color:#e1e6df;background:none;caret-color:var(--light);width:100%;height:1.75em;max-height:10.5em;outline:0;border:0;padding:0;margin:0;overflow-y:auto}
+textarea::placeholder{color:#828a82}
+[data-mode=a]:before{bottom:0;left:0;width:100%;height:1px;background:linear-gradient(90deg,#6b8158,#414e3c 48%,transparent)}
+[data-mode=a]:after{bottom:0;left:0;height:1px;width:86px;transform-origin:left;transform:scaleX(.28);background:linear-gradient(90deg,var(--green),transparent)}
+[data-mode=a]:focus-within:after{transform:scaleX(1)}
+[data-mode=a].typing:after{transform:scaleX(1.7)}
+[data-mode=b]{--light:#85e6bd}
+[data-mode=b]:before{left:0;top:10px;bottom:10px;width:2px;transform:scaleY(.48);border-radius:3px;background:linear-gradient(transparent,#85e6bd 25%,#85e6bd 75%,transparent)}
+[data-mode=b]:focus-within:before{transform:scaleY(1)}
+[data-mode=b].typing .arrow{transform:translateX(2px)}
+[data-mode=c]{--light:#a8cec6}
+[data-mode=c]:before,[data-mode=c]:after{left:0;width:100%;height:1px;background:linear-gradient(90deg,transparent,#485b55 12%,#485b55 88%,transparent)}
+[data-mode=c]:before{top:0}
+[data-mode=c]:after{bottom:0}
+[data-mode=c].typing:after{background:linear-gradient(90deg,transparent,#85b1a2 12%,#485b55 70%,transparent)}
+.glint{display:none;bottom:0;left:0;width:22%;height:1px;background:linear-gradient(90deg,transparent,var(--light),transparent)}
+:is([data-mode=a],[data-mode=c]).sending .glint{display:block;animation:sweep .36s ease-out both}
+[data-mode=b].sending .glint{display:none}
+.sending .arrow{animation:nudge .25s ease-out}
+@keyframes sweep{0%{transform:translateX(0);opacity:0}25%{opacity:1}100%{transform:translateX(350%);opacity:0}}
+@keyframes nudge{40%{transform:translateX(5px);opacity:.4}}
+.status{margin-top:12px;font-size:12px}
+footer{margin-top:22px;color:var(--muted);font-size:13px}
+footer button{padding:5px 11px;color:#c6d1c4}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;animation:none!important}.glint{display:none!important}}
+@media(max-width:560px){nav{gap:6px}nav button{padding:7px 9px;font-size:13px}.terminal{font-size:14px}.reply{margin-bottom:28px}}
+nav{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+nav button{padding:9px 4px;font-size:14px}
+nav button:last-child{color:#94e1c4}
+.box{overflow:hidden}
+.mirror{position:absolute;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;font:inherit;top:0;left:0;pointer-events:none}
+textarea{overflow-wrap:break-word}
+[data-mode=d]:after{left:32px;bottom:7px;height:1px;width:var(--length,42px);max-width:calc(100% - 38px);background:linear-gradient(90deg,#708762,#b1e969,transparent);transition:width .28s ease,transform .28s ease;transform-origin:left;transform:scaleX(.86)}
+[data-mode=d].typing:after{transform:scaleX(1)}
+[data-mode=e]{--light:#96d9bd}
+.corners{position:absolute;inset:2px;pointer-events:none;opacity:.32;transform:scale(.974,.85);transition:transform .24s ease-out,opacity .2s}
+.corners i{position:absolute;width:14px;height:10px;border:solid var(--light);border-width:1px 0 0 1px;border-radius:6px 0 0}
+.corners i:nth-child(2){right:0;transform:scaleX(-1)}
+.corners i:nth-child(3){bottom:0;transform:scaleY(-1)}
+.corners i:nth-child(4){right:0;bottom:0;transform:scale(-1)}
+[data-mode=e]:focus-within .corners{transform:none;opacity:.78}
+[data-mode=e].typing .corners{opacity:1}
+.box:not([data-mode=e]) .corners{display:none}
+[data-mode=f],[data-mode=fg]{--light:#85e6bd}
+.tracker{position:absolute;top:0;left:0;width:9ch;height:2px;pointer-events:none;transform:translate(calc(var(--x,34px) - 50%),var(--y,38px));transition:transform .13s cubic-bezier(.18,.82,.2,1),opacity .32s;opacity:0}
+.tracker:after{content:"";display:block;height:100%;background:linear-gradient(90deg,transparent,#85e6bd66,var(--light),#85e6bd66,transparent);transition:transform .28s cubic-bezier(.2,1.5,.5,1);transform:scaleX(.68)}
+:is([data-mode=f],[data-mode=fg]):focus-within.tracking .tracker{opacity:.92}
+.typing .tracker:after{transform:scaleX(1.14)}
+.sending .tracker:after{transform:scaleX(0);transition-duration:.14s}
+:is([data-mode=g],[data-mode=fg]):focus-within:not(.typing,.sending) .arrow{animation:breathe 2.8s ease-in-out infinite}
+:is([data-mode=g],[data-mode=fg]).typing .arrow{transform:translateX(3px) skewX(-12deg)}
+:is([data-mode=g],[data-mode=fg]).sending .arrow{animation:launch .32s ease both}
+@keyframes breathe{50%{opacity:.62}}
+@keyframes launch{35%{transform:translateX(12px);opacity:0}36%{transform:translateX(-5px);opacity:0}100%{transform:none;opacity:1}}
+[data-mode=h]{--light:#91d4e8}
+[data-mode=h]:before{left:0;right:0;bottom:6px;height:1px;background:#405355}
+.wave,.grain{position:absolute;pointer-events:none;background:var(--light)}
+.wave{height:1px;width:72px;bottom:6px;background:linear-gradient(90deg,transparent,#a6edff,transparent)}
+[data-mode=i]:before,[data-mode=i]:after{left:0;width:min(42%,240px);height:1px;background:linear-gradient(90deg,#a8cd87,transparent);transform-origin:left;transform:scaleX(0);opacity:0;transition:transform .36s,opacity .3s}
+[data-mode=i]:before{top:3px}
+[data-mode=i]:after{bottom:3px}
+[data-mode=i].tracking:focus-within:before,[data-mode=i].tracking:focus-within:after{transform:scaleX(1);opacity:.72}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+#play{color:var(--green)}
+@media(max-width:760px){nav{grid-template-columns:repeat(3,1fr)}nav button:last-child{grid-column:1/-1}}
+@media(max-width:480px){nav{grid-template-columns:repeat(2,1fr)}nav button:last-child{grid-column:auto}main{padding:18px 0}#note{font-size:13px;margin:12px 0}.reply{margin:14px 0 23px}.status{font-size:11px}}
+nav button[data-id=ch]{grid-column:1/-1}
+[data-mode=ch]{--light:#99dfcc;--fade:.46}
+[data-mode=ch]:before{inset:4px 0 auto;height:1px;background:linear-gradient(90deg,transparent,#41534f 14%,#516560 50%,#41534f 86%,transparent)}
+.ripple{display:none;position:absolute;left:0;bottom:0;width:100%;height:13px;pointer-events:none;opacity:var(--fade);transition:opacity .24s;mask-image:linear-gradient(90deg,transparent,#000 10%,#000 90%,transparent)}
+[data-mode=ch] .ripple{display:block}
+[data-mode=ch].sending .arrow{animation:none}
+</style>
+<main>
+<header><span class="tag">CODEX CLI　/　TABBY</span><small>本地交互预览</small></header>
+<h1>输入框动效实验室</h1>
+<nav aria-label="切换设计"><button data-id="a" aria-pressed="true">A　渐隐底线</button><button data-id="b" aria-pressed="false">B　左侧短线</button><button data-id="c" aria-pressed="false">C　双线留白</button><button data-id="d">D　悬浮短线</button><button data-id="e">E　极简四角</button>
+<button data-id="f">F　光标引力</button><button data-id="g">G　呼吸箭头</button><button data-id="h">H　水波底线</button><button data-id="i">I　隐形边界</button><button data-id="fg">F+G　光标与箭头</button><button data-id="ch">C+H　双线留白 × 水波纹</button></nav>
+<p id="note"></p>
+<section class="terminal" aria-label="模拟终端">
+<div class="bar"><b>›_ codex</b><span>~/kael-terminal　·　main</span></div>
+<div class="screen">
+<div class="prompt" id="history">检查一下分屏切换时的光标动画。</div>
+<div class="reply"><span>✓</span>　<span id="reply" style="color:inherit">已检查左右切换和连续跳转，光标到达后会收起拖尾。</span></div>
+<div class="box" data-mode="a"><b class="arrow">›</b><textarea rows="1" autofocus spellcheck="false" aria-label="模拟输入" placeholder="输入下一条指令…"></textarea><canvas class="ripple" aria-hidden="true"></canvas><i class="glint"></i><span class="mirror" aria-hidden="true"></span><span class="tracker"></span><span class="corners" aria-hidden="true"><i></i><i></i><i></i><i></i></span></div>
+<div class="status"><span>~/kael-terminal</span><span>Shift + Enter 换行</span></div>
+</div>
+</section>
+<footer><span>试着输入文字、切换方案，再按 Enter 模拟发送。内容仅在本页显示。</span><div class="actions"><button id="play">播放动效</button><button id="demo">填入多行示例</button></div></footer>
+</main>
+<script>
+const box=document.querySelector('.box'), input=document.querySelector('textarea')
+const notes={a:'只留一条向右渐隐的底线。输入时左端轻轻延长，发送时亮线向右掠过。',b:'去掉横线，用一条薄荷色短线标记输入区。换行时短线随内容增高，输入时箭头轻轻前移。',c:'保留上下边界，两端淡出。打字时下边线稍亮，发送后回到静态。'}
+Object.assign(notes,{
+ d:'底部短线跟随当前行的文字长度伸展，暂停输入后略微回收。',
+ e:'输入框只保留四个圆角。点击框外再回到输入区，可以看到四角收拢和展开。',
+ f:'短线随光标滑动，连续输入时拉长，停顿后淡出。试试方向键和换行。',
+ g:'提示箭头缓慢呼吸，输入时轻微前倾，发送时向右掠出再回到原位。',
+ h:'每次输入都从光标下方激起一对向外扩散的蓝色波纹。',
+ i:'打字时上下短线从左展开，停顿后隐去，留出完整的透明输入区。',
+ ch:'上边线安静留白，下边线随输入泛起细小波纹。试着在句子中间打字，或点击「播放动效」观察连续输入和发送。',
+ fg:'光标引力 + 呼吸箭头。打字时短线跟随光标，删除时粒子向右飘散，发送时短线收束。'
+})
+const buttons=document.querySelectorAll('nav button')
+const mirror=box.querySelector('.mirror'),play=document.querySelector('#play')
+const reduced=matchMedia('(prefers-reduced-motion: reduce)')
+let rest,finish,idle,auto,draft,point={x:34,y:38}
+// Draw a single continuous hairline, with one damped crest on either side of the caret.
+const surface=box.querySelector('.ripple')
+const ripples=[]
+let animation=0, lastRipple=-Infinity
+function drawWater(now){
+ animation=0
+ if(box.dataset.mode!=='ch')return
+ const width=surface.clientWidth, height=surface.clientHeight
+ if(!width||!height)return
+ const scale=window.devicePixelRatio||1
+ const w=Math.round(width*scale),h=Math.round(height*scale)
+ if(surface.width!==w||surface.height!==h){surface.width=w;surface.height=h}
+ const ctx=surface.getContext('2d')
+ ctx.setTransform(scale,0,0,scale,0,0)
+ ctx.clearRect(0,0,width,height)
+ const base=(Math.floor(h/2)+.5)/scale
+ for(let i=ripples.length-1;i>=0;i--){
+  if(now-ripples[i].time>=ripples[i].life)ripples.splice(i,1)
+ }
+ const waves=ripples.map(r=>{
+  const t=Math.max(0,(now-r.time)/r.life)
+  return {x:r.x*width,radius:r.reach*t*(1.35-.35*t),spread:13+14*t,
+   strength:r.power*Math.min(1,t*9)*(1-t)**1.55}
+ })
+ ctx.lineWidth=1
+ ctx.lineJoin='round'
+ function stroke(color){
+  ctx.beginPath()
+  for(let x=0;x<width;x+=2){
+   let y=0
+   for(const r of waves){
+    const u=(Math.abs(x-r.x)-r.radius)/r.spread
+    if(Math.abs(u)<3)y+=r.strength*Math.cos(u*3.5)*Math.exp(-u*u)
+   }
+   ctx.lineTo(x,base-3.6*Math.tanh(y/3.6))
+  }
+  ctx.lineTo(width,base)
+  ctx.strokeStyle=color
+  ctx.stroke()
+ }
+ stroke('#4c6660')
+ for(const r of waves){
+  const brush=ctx.createLinearGradient(r.x-r.radius-45,0,r.x+r.radius+45,0)
+  const edge=45/(2*r.radius+90)
+  brush.addColorStop(0,'#94ead000')
+  brush.addColorStop(edge,'#94ead0')
+  if(edge<.49)brush.addColorStop(.5,'#94ead022')
+  brush.addColorStop(1-edge,'#94ead0')
+  brush.addColorStop(1,'#94ead000')
+  ctx.globalAlpha=Math.min(.9,r.strength*.43)
+  ctx.strokeStyle=brush
+  ctx.stroke()
+ }
+ ctx.globalAlpha=1
+ if(waves.length)animation=requestAnimationFrame(drawWater)
+}
+function resetWater(){
+ cancelAnimationFrame(animation)
+ ripples.length=0
+ lastRipple=-Infinity
+ drawWater(performance.now())
+}
+function disturb(kind){
+ if(box.dataset.mode!=='ch'||reduced.matches)return
+ const now=performance.now(),send=kind==='send'
+ if(!send&&now-lastRipple<115)return
+ const rapid=now-lastRipple<260
+ lastRipple=now
+ if(send)for(const r of ripples)r.power*=.3
+ const width=surface.clientWidth
+ if(!width)return
+ ripples.push({time:now,x:Math.max(0,Math.min(1,point.x/width)),
+  reach:Math.min(width*(send ? .55 : .32),send?340:185),
+  power:send?2.8:kind==='delete'?1.35:rapid?1.65:2.6,life:send?630:540})
+ if(!animation)animation=requestAnimationFrame(drawWater)
+}
+reduced.addEventListener('change',resetWater)
+function resize(){
+ const scroll=input.scrollTop
+ input.style.height='auto'
+ input.style.height=input.scrollHeight+'px'
+ input.scrollTop=scroll
+ locate()
+}
+// Mirror the wrap width and line height, including the final empty line.
+function locate(){
+ const offset=input.selectionDirection==='backward'?input.selectionStart:input.selectionEnd
+ const mark=document.createElement('span')
+ mark.textContent='\u200b'
+ mirror.style.width=input.clientWidth+'px'
+ mirror.replaceChildren(input.value.slice(0,offset),mark,input.value.slice(offset))
+ const line=parseFloat(getComputedStyle(input).lineHeight)
+ const x=input.offsetLeft+mark.offsetLeft-input.scrollLeft
+ const y=input.offsetTop+mark.offsetTop+mark.offsetHeight-input.scrollTop
+ point={x,y}
+ box.style.setProperty('--x',x+'px')
+ box.style.setProperty('--y',Math.min(input.offsetTop+input.clientHeight,y+1)+'px')
+ box.style.setProperty('--length',Math.max(42,x-input.offsetLeft+10)+'px')
+ box.querySelector('.tracker').hidden=y<input.offsetTop||y>input.offsetTop+input.clientHeight+line/2
+}
+function active(){
+ locate()
+ box.classList.add('tracking')
+ clearTimeout(idle)
+ idle=setTimeout(()=>box.classList.remove('tracking'),600)
+}
+function particle(kind,x,y,dx,dy,duration){
+ const el=document.createElement('i')
+ el.className=kind
+ const wave=kind==='wave'
+ el.style.left=(x-(wave?36:0))+'px'
+ if(!wave)Object.assign(el.style,{top:y+'px',width:'2px',height:'2px'})
+ box.append(el)
+ el.animate([{opacity:.95,transform:'translate(0,0) scaleX(.6)'},{opacity:0,transform:'translate('+dx+'px,'+dy+'px) scaleX('+(wave?1.4:.3)+')'}],{duration,easing:'ease-out'}).onfinish=()=>el.remove()
+}
+function edited(deleted=false,composing=false){
+ clearTimeout(finish)
+ box.classList.remove('sending')
+ resize();active()
+ box.classList.add('typing')
+ clearTimeout(rest)
+ rest=setTimeout(()=>box.classList.remove('typing'),235)
+ if(reduced.matches)return
+ if(!composing)disturb(deleted?'delete':'type')
+ if(box.dataset.mode==='h')for(const sign of [-1,1])particle('wave',point.x,0,sign*105,0,490)
+ if(deleted&&box.dataset.mode==='fg'){
+  for(let i=0;i<13;i++)particle('grain',point.x+Math.random()*9,point.y-4-Math.random()*13,20+Math.random()*39,Math.random()*16-8,260+Math.random()*160)
+ }
+}
+function send(simulated=false){
+ if(!input.value.trim())return
+ disturb('send')
+ if(!simulated){
+  document.querySelector('#history').textContent=input.value
+  document.querySelector('#reply').textContent='已模拟发送，内容未提交给 Codex。'
+ }
+ box.classList.remove('typing','sending')
+ void box.offsetWidth
+ box.classList.add('sending')
+ clearTimeout(finish)
+ finish=setTimeout(()=>{box.classList.remove('sending','tracking');locate()},380)
+ input.value='';input.style.height=''
+}
+function stopDemo(){
+ if(!draft)return
+ clearTimeout(auto)
+ input.value=draft.value
+ input.setSelectionRange(draft.start,draft.end)
+ input.readOnly=false
+ draft=null
+ play.textContent='播放动效'
+ box.classList.remove('typing','tracking','sending')
+ resize()
+}
+function select(id){
+ stopDemo()
+ box.querySelectorAll('.grain,.wave').forEach(el=>el.remove())
+ box.classList.remove('sending','typing','tracking')
+ clearTimeout(finish)
+ box.dataset.mode=id
+ resetWater()
+ buttons.forEach(b=>b.setAttribute('aria-pressed',b.dataset.id===id))
+ document.querySelector('#note').textContent=notes[id]
+ input.focus();active()
+}
+buttons.forEach(b=>b.onclick=()=>select(b.dataset.id))
+input.oninput=e=>edited(e.inputType?.startsWith('delete'),e.isComposing)
+input.oncompositionend=()=>{locate();disturb('type')}
+input.onkeydown=e=>{
+ if(draft){stopDemo();if(e.key==='Escape')return}
+ if(e.key!=='Enter'||e.shiftKey||e.isComposing||e.keyCode===229)return
+ e.preventDefault();send()
+}
+input.onpointerdown=stopDemo
+input.onfocus=active
+input.onscroll=locate
+input.onkeyup=e=>{if(/^(Arrow|Home|End|Page)/.test(e.key))active()}
+input.onclick=active
+document.querySelector('#demo').onclick=()=>{
+ stopDemo()
+ input.value='优化一下输入框的动效。\n保留透明背景，输入时不要移动文字。\n发送后让高亮自然收起。'
+ input.focus();edited()
+}
+play.onclick=()=>{
+ if(draft){stopDemo();input.focus();return}
+ draft={value:input.value,start:input.selectionStart,end:input.selectionEnd}
+ input.readOnly=true;input.value='';resize()
+ play.textContent='停止演示'
+ const steps=[...'让输入框更加轻盈。',null,null,...'自然。\n保留透明背景。']
+ function step(){
+  if(!draft)return
+  if(!steps.length){
+   auto=setTimeout(()=>{send(true);auto=setTimeout(stopDemo,600)},450)
+   return
+  }
+  const c=steps.shift()
+  input.value=c===null?input.value.slice(0,-1):input.value+c
+  edited(c===null)
+  auto=setTimeout(step,c==='。'?350:95)
+ }
+ auto=setTimeout(()=>{input.focus();step()},280)
+}
+window.addEventListener('resize',()=>{resize();resetWater()})
+document.fonts.ready.then(resize)
+select('ch')
+</script>
+</html>

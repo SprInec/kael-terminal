@@ -84,8 +84,8 @@ class MonitorTests(TestCase):
     def test_separate_history_per_logical_core(self):
         rows = monitor.core_grid((0, 100), 80, history=[(100, 0), (0, 100)])
         samples = [(text, role) for row in rows for _, text, role in row if text in ('█', '▁')]
-        high, low = monitor.heat_role(100), monitor.heat_role(0)
-        self.assertEqual(samples, [('█', high), ('▁', low), ('▁', low), ('█', high)])
+        high = monitor.heat_role(100)
+        self.assertEqual(samples, [('█', high), ('█', high)])
 
     def test_heat_scales_and_missing_values(self):
         for stops in (monitor.LOAD_STOPS, monitor.TEMP_STOPS):
@@ -101,7 +101,8 @@ class MonitorTests(TestCase):
         d = monitor.Reading('cpu', 'CPU', 100, 8, 10, 90, None, [], (0, 50, 100))
         lines = monitor.hover_rows(d, [0, 50, 100], 60)
         for v in (0, 50, 100):
-            self.assertIn(monitor.heat_colour(v), lines[0])
+            if v > 0:
+                self.assertIn(monitor.heat_colour(v), lines[0])
             self.assertIn(monitor.heat_colour(v), lines[5])
         self.assertIn(monitor.heat_colour(90, monitor.TEMP_STOPS), lines[2])
         self.assertIn(monitor.heat_colour(80), lines[1])
@@ -110,6 +111,14 @@ class MonitorTests(TestCase):
             bar = re.sub(r'#\[[^]]*\]', '', monitor.heat_bar(value, 20))
             self.assertEqual(len(bar), 20)
         self.assertTrue(all(c in lines[-1] for c in monitor.HEAT_RAMP))
+
+    def test_empty_bar_outlines_are_separate_from_grid_and_missing_values(self):
+        empty = monitor.tint('▱', monitor.HOVER_EMPTY_BAR)
+        self.assertIn(empty, monitor.heat_bar(50, 2))
+        self.assertIn(empty, monitor.hover_cores([80], 15, 1, 0)[0][0])
+        self.assertEqual(list(monitor.meter(0, 0, 2)), [(0, '▱▱', monitor.EMPTY_BAR)])
+        self.assertEqual(list(monitor.meter(0, None, 2)), [(0, '  ', monitor.EDGE)])
+        self.assertLess(monitor.PALETTE[monitor.EMPTY_BAR], monitor.PALETTE[monitor.EDGE])
 
     def test_detail_heat_thresholds_and_bars(self):
         for stops in (monitor.LOAD_STOPS, monitor.TEMP_STOPS):
@@ -125,11 +134,20 @@ class MonitorTests(TestCase):
             if percent:
                 self.assertEqual(active[-1], monitor.heat_role(percent))
 
+    def test_graph_gaps_stay_empty(self):
+        self.assertEqual(list(monitor.graph([], 50, 3)), [[], [], []])
+        self.assertFalse(any('·' in text for row in monitor.core_grid((5,), 40, history=[(5,)])
+                             for _, text, _ in row))
+        for kind in ('cpu', 'gpu'):
+            d = monitor.Reading(kind, kind.upper(), 0, 0, 100, None, None, [], (0,))
+            self.assertTrue(monitor.hover_rows(d, [0], 40)[0].endswith(' ' * 20))
+        self.assertEqual(list(monitor.graph([0, 0, None], 3, 1)), [[]])
+        self.assertEqual(list(monitor.graph([0.1], 1, 1)), [[(0, '▁', monitor.heat_role(0.1))]])
+
     def test_detail_graph_uses_history_and_ignores_missing_samples(self):
         graph = list(monitor.graph([0, None, 50, 100, 100], 5, 4))
         self.assertEqual(graph[0], [(3, '██', monitor.heat_role(100))])
-        self.assertEqual(graph[-1], [(0, '⣀', monitor.heat_role(0)),
-                                     (2, '█', monitor.heat_role(50)),
+        self.assertEqual(graph[-1], [(2, '█', monitor.heat_role(50)),
                                      (3, '██', monitor.heat_role(100))])
 
     def test_detail_heat_in_wide_and_compact_views(self):
