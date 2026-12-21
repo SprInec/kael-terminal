@@ -33,7 +33,7 @@ index 6a4c0ef..01bf5bf 100644
      /// Global `d`-overlay state, when active, the header pwd becomes a text
      /// input and a dropdown appears below. Hijacks key input until Esc/Enter.
      dir_input: crate::dir_input::DirInputState,
-@@ -619,64 +606,6 @@ impl<'a> App<'a> {
+@@ -619,63 +606,6 @@ impl<'a> App<'a> {
          }
          let view = View::of_list(commit_list_state, ctx.clone(), ec.sender());
  
@@ -59,18 +59,17 @@ index 6a4c0ef..01bf5bf 100644
 -            ratatui::style::Color::Rgb(r, g, b) => Some((r, g, b)),
 -            _ => None,
 -        };
--        let brand_cell_px = ctx.image_protocol.brand_cell_pixels();
 -        let (brand_logo, brand_wordmark) = if ctx.core_config.graph_renderer().is_ascii() {
 -            (None, None)
 -        } else {
 -            (
 -                prepare_brand(
--                    crate::brand::render_logo_png(brand_cell_px, brand_bg),
+-                    crate::brand::render_logo_png(brand_bg),
 -                    crate::brand::LOGO_CELL_WIDTH,
 -                    0x0B_2A_1D,
 -                ),
 -                prepare_brand(
--                    crate::brand::render_wordmark_png(brand_cell_px, brand_bg),
+-                    crate::brand::render_wordmark_png(brand_bg),
 -                    crate::brand::WORDMARK_CELL_WIDTH,
 -                    0x0B_2A_1E,
 -                ),
@@ -79,7 +78,7 @@ index 6a4c0ef..01bf5bf 100644
 -
 -        // Pre-render the 28-frame G spinner animation.
 -        let (spinner_frames, spinner_pending_uploads) = {
--            let pngs = crate::brand::render_spinner_frames(brand_cell_px, brand_bg);
+-            let pngs = crate::brand::render_spinner_frames(brand_bg);
 -            let mut frames = Vec::with_capacity(pngs.len());
 -            let mut uploads = Vec::new();
 -            for (i, png) in pngs.iter().enumerate() {
@@ -483,7 +482,7 @@ index 6a4c0ef..01bf5bf 100644
          let status_rows = self.notification_rows(area.width).len().max(1) as u16;
          let [_, view_area, _, _] = split_app_areas_with_header(area, status_rows);
          self.update_state(view_area);
-@@ -2442,7 +2516,18 @@ impl App<'_> {
+@@ -2442,7 +2516,15 @@ impl App<'_> {
                  session.resize(view_area.height, view_area.width);
              }
          }
@@ -495,9 +494,6 @@ index 6a4c0ef..01bf5bf 100644
 +        let moved = !previous.is_empty()
 +            && (content.x != previous.x || content.width != previous.width)
 +            && !self.ctx.core_config.graph_renderer().is_ascii();
-+        if moved && self.ctx.image_protocol.is_kitty() {
-+            self.clear_image(Some(terminal))?;
-+        }
 +        self.view.update_layout(content);
 +        self.desk.prepare(&mut self.view);
          // Skip graph image generation while the cd popup is open.
@@ -512,7 +508,7 @@ index 6a4c0ef..01bf5bf 100644
      }
  
      /// Route a key to the dir-input overlay. Returns `Some(target)` when the
-@@ -2710,76 +2795,8 @@ impl App<'_> {
+@@ -2710,75 +2795,8 @@ impl App<'_> {
                  ctx.graph_color_set =
                      crate::color::build_graph_color_set(&color_theme, &ctx.graph_config.color);
                  self.view.update_color_theme(color_theme);
@@ -551,9 +547,8 @@ index 6a4c0ef..01bf5bf 100644
 -        }
 -
 -        let protocol = &self.ctx.image_protocol;
--        let brand_cell_px = protocol.brand_cell_pixels();
 -
--        if let Some(bytes) = crate::brand::render_logo_png(brand_cell_px, brand_bg) {
+-        if let Some(bytes) = crate::brand::render_logo_png(brand_bg) {
 -            let mut prepared =
 -                protocol.prepare_image(&bytes, crate::brand::LOGO_CELL_WIDTH, 0x0B_2A_1D);
 -            if let Some(upload) = prepared.take_upload_data() {
@@ -561,7 +556,7 @@ index 6a4c0ef..01bf5bf 100644
 -            }
 -            self.brand_logo = Some(prepared);
 -        }
--        if let Some(bytes) = crate::brand::render_wordmark_png(brand_cell_px, brand_bg) {
+-        if let Some(bytes) = crate::brand::render_wordmark_png(brand_bg) {
 -            let mut prepared =
 -                protocol.prepare_image(&bytes, crate::brand::WORDMARK_CELL_WIDTH, 0x0B_2A_1E);
 -            if let Some(upload) = prepared.take_upload_data() {
@@ -570,7 +565,7 @@ index 6a4c0ef..01bf5bf 100644
 -            self.brand_wordmark = Some(prepared);
          }
 -
--        let pngs = crate::brand::render_spinner_frames(brand_cell_px, brand_bg);
+-        let pngs = crate::brand::render_spinner_frames(brand_bg);
 -        let mut new_frames = Vec::with_capacity(pngs.len());
 -        for (i, png) in pngs.iter().enumerate() {
 -            let id = 0x0B_2B_00 + i as u32;
@@ -2562,7 +2557,7 @@ index a2bef7d..94781c2 100644
 -        // correct Graph.
 +        // Sixel replaces cell pixels in place. Known foreground rows can
 +        // render immediately while the rest of the history loads. Persistent
-+        // Kitty placements still wait for the final topology.
++        // Persistent placements still wait for the final topology.
          let bg_streaming = self
              .ctx
              .bg_full_load_in_progress
@@ -2895,7 +2890,7 @@ index 526736c..9fceabc 100644
              match col {
                  UserListColumnType::Graph => {
                      self.render_graph(buf, chunks[i], state);
-@@ -2092,39 +2225,28 @@ impl CommitList<'_> {
+@@ -2092,39 +2225,25 @@ impl CommitList<'_> {
          }
  
          let key = (state.offset, state.height, area, state.graph_scroll_x);
@@ -2936,10 +2931,7 @@ index 526736c..9fceabc 100644
 -        if is_ascii_mode {
 +        // While history streams in, image uploads may still be pending.
 +        // Never cache this temporary frame as a completed image viewport.
-+        let can_crop = matches!(
-+            self.ctx.image_protocol,
-+            ImageProtocol::Kitty | ImageProtocol::Sixel
-+        );
++        let can_crop = self.ctx.image_protocol.paints_into_cells();
 +        let use_text = is_ascii_mode
 +            || self.rendering_commit_info_iter(state).any(|(i, info)| {
 +                match state.prepared_image(info, i) {
@@ -3009,7 +3001,7 @@ index 526736c..9fceabc 100644
                      let Some(prepared_image) = state_ref.prepared_image(commit_info, i) else {
                          return;
                      };
-@@ -2232,65 +2367,52 @@ impl CommitList<'_> {
+@@ -2232,65 +2367,37 @@ impl CommitList<'_> {
                      // when scroll_x > 0 keeps the whole graph coherent.
                      let needs_crop_path = native_cells > max_graph_width || scroll_x > 0;
                      if needs_crop_path {
@@ -3068,27 +3060,14 @@ index 526736c..9fceabc 100644
 +                            .and_then(|bytes| {
 +                                let start = scroll_x as u32 * px_per_cell;
 +                                let width = visible_cells as u32 * px_per_cell;
-+                                if supports_kitty_crop {
-+                                    let id = state_ref.graph_image_manager.image_id_for(hash);
-+                                    Some(kitty_encode_cropped(
-+                                        bytes,
-+                                        id,
-+                                        start,
-+                                        width,
-+                                        visible_cells,
-+                                    ))
-+                                } else {
-+                                    crate::protocol::sixel_graph_slice(
-+                                        bytes,
-+                                        start,
-+                                        width,
-+                                        visible_cells,
-+                                    )
-                                 }
++                                crate::protocol::sixel_graph_slice(
++                                    bytes, start, width, visible_cells,
++                                )
+-                                }
 -                                return;
 -                            }
 +                            });
-+                        if symbol.is_none() && supports_kitty_crop {
++                        if symbol.is_none() {
 +                            unsupported_overflow_rows.push(y);
                          }
 -                        // No crop support OR bytes unavailable - clear the
@@ -3110,8 +3089,7 @@ index 526736c..9fceabc 100644
                              cell.set_style(bg_style);
 -                            cell.set_skip(false);
 +                            cell.set_skip(
-+                                !supports_kitty_crop
-+                                    && symbol.is_some()
++                                symbol.is_some()
 +                                    && off > 0
 +                                    && off < visible_cells,
 +                            );

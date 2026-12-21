@@ -75,7 +75,7 @@ function drawSelectionEnds(layer, line, col, row, width, height, scale, rgb, col
     const radius = Math.min(Math.round(3 * scale), width / 2, height / 2);
     const top = row * height;
     ctx.save();
-    ctx.fillStyle = '#' + rgb.toString(16).padStart(6, '0');
+    ctx.fillStyle = layer._alpha && rgb === comparison ? comparisonTint : '#' + rgb.toString(16).padStart(6, '0');
     ctx.beginPath();
     ctx.roundRect(col * width, top, width, height, [radius, 0, 0, radius]);
     ctx.fill();
@@ -106,6 +106,11 @@ function drawSelectionEnds(layer, line, col, row, width, height, scale, rgb, col
     ctx.restore();
 }
 
+// ANSI has no alpha channel. Keep the theme's preblended fallback for
+// opaque renderers and let the Canvas background show through in Tabby.
+const comparison = 0x2d7870;
+const comparisonTint = 'rgba(66, 217, 200, 0.5)';
+
 function withGitouiIcons(term, layer, dimensions, draw) {
     const buffer = term.buffer?.active;
     if (buffer?.type !== 'alternate' || term.hasSelection?.()) return draw();
@@ -114,6 +119,31 @@ function withGitouiIcons(term, layer, dimensions, draw) {
     const scale = height / dimensions.css.cell.height;
     let gitoui;
     const tagCenters = [];
+    const fill = layer._fillCells;
+    if (layer._alpha && fill) {
+        layer._fillCells = function (x, y, count, rows) {
+            const ctx = layer._ctx;
+            if (rows !== 1 || ctx.fillStyle !== '#2d7870') return fill.apply(this, arguments);
+            const line = buffer.getLine(buffer.viewportY + y);
+            const cell = line?.getCell(x);
+            if (!cell?.isBgRGB() || cell.getBgColor() !== comparison || cell.isInverse())
+                return fill.apply(this, arguments);
+            if (gitoui === undefined) {
+                gitoui = false;
+                for (let i = 0; i < term.rows; i++) {
+                    const text = buffer.getLine(buffer.viewportY + i)?.translateToString(true);
+                    if (text && /\bgitoui\s*(?:[│┃]|$)/.test(text)) { gitoui = true; break; }
+                }
+            }
+            if (!gitoui && !line.translateToString(true).includes('Comparison:'))
+                return fill.apply(this, arguments);
+            ctx.save();
+            try {
+                ctx.fillStyle = comparisonTint;
+                return fill.apply(this, arguments);
+            } finally { ctx.restore(); }
+        };
+    }
     layer._drawChars = function (cell, col, row) {
         const icon = cell.getChars();
         const cap = icon === '';
@@ -154,7 +184,10 @@ function withGitouiIcons(term, layer, dimensions, draw) {
         }
         drawIcon(layer._ctx, icon, col, row, width, height, rgb, scale, before === '', center);
     };
-    try { return draw(); } finally { layer._drawChars = native; }
+    try { return draw(); } finally {
+        layer._drawChars = native;
+        if (fill) layer._fillCells = fill;
+    }
 }
 
 module.exports = { withGitouiIcons };

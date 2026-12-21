@@ -331,7 +331,7 @@ function M.setup()
   local render = builder.render_document
   local fence = require("md-render.fence")
   builder.render_document = function(self, lines, opts)
-    if not image.supports_kitty() then return render(self, lines, opts) end
+    if not require("kael.markdown-sixel").enabled then return render(self, lines, opts) end
     local foreground = vim.api.nvim_get_hl(0, { name = "Normal", link = false }).fg
     local color = ("#%06x"):format(foreground or (vim.o.background == "dark" and 0xffffff or 0x111111))
     local first = #self.lines + 1

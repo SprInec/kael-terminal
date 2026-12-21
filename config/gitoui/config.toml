@@ -1,8 +1,26 @@
 [core.option]
-theme = "kael-tmux"
-graph_renderer = "auto"
 check_updates = false
+date_time_format = "ddmmyyyy_hhmm"
+date_time_local = true
+github_avatars = true
+graph_renderer = "auto"
+local_branches_only = false
+syntax_theme = "base16-mocha.dark"
+theme = "kael-tmux"
+
+[core.search]
+fuzzy = false
+ignore_case = false
+regex = false
 
 [ui.common]
-diff_mode = "side-by-side-enhanced"
 conflict_view = "three-pane"
+diff_mode = "side-by-side-enhanced"
+mouse_enabled = true
+rebase_view = "inline"
+
+[ui.detail]
+panel = "actions"
+
+[ui.list]
+graph_enabled = true

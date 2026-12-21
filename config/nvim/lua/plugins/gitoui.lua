@@ -22,9 +22,7 @@ local function open_gitoui(cwd)
       local renderer
       if report.code == 0 and target then
         local available = vim.split(features, ",")
-        if vim.tbl_contains(available, "kittygraphics") then
-          renderer = "kitty-unicode"
-        elseif vim.tbl_contains(available, "sixel") then
+        if vim.tbl_contains(available, "sixel") then
           renderer = "sixel"
         end
       end

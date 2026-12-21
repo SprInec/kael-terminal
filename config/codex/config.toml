@@ -12,7 +12,7 @@ js_repl = false
 theme = "ada"
 status_line = ["model-with-reasoning", "weekly-limit", "context-remaining"]
 status_line_use_colors = true
-sidebar_width_percent = 40
+sidebar_width_percent = 49
 status_line_provider = { server = "ada-usage-statusline", tool = "statusline" }
 
 [mcp_servers.ada-usage-statusline]

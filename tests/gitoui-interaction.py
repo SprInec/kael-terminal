@@ -1,6 +1,6 @@
 """Exercise a built Gitoui in an isolated repository and tmux server.
 
-python3 tests/gitoui-interaction.py /path/to/gitoui [ascii|sixel|kitty-unicode]
+python3 tests/gitoui-interaction.py /path/to/gitoui [ascii|sixel]
 """
 
 import os

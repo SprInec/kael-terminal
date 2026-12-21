@@ -69,6 +69,9 @@ function M.setup()
   local image = require("md-render.image")
   local images = {}
   local next_id = 0
+  -- md-render calls this upstream capability hook before any image
+  -- backend, including the Sixel transmitter installed below.
+  M.enabled = true
   image.supports_kitty = function()
     return true
   end

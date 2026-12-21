@@ -1,0 +1,1539 @@
+#!/usr/bin/env python3
+"""Offline, read-only command browser for kael-terminal."""
+import argparse
+import curses
+import json
+import locale
+import os
+import re
+import subprocess
+import sys
+import unicodedata
+from dataclasses import asdict, dataclass
+from functools import lru_cache
+from pathlib import Path
+
+# Header: name | purpose | synopsis. Each example and note gets its own line.
+CATALOG = r"""
+[Kael]
+kael|浏览终端命令、选项和快捷键|kael [--list 或 --json] [--] [关键词…]  /  kael --help-for "工具 [子命令]"
+$ kael gitoui
+$ kael
+$ kael --list 进度
+$ kael --json | jq '.[].name'
+$ kael --list -- --headless
+$ kael --help-for 'git log'
+- / 按名称、参数或中文用途搜索
+- Tab / Shift+Tab 切换分类
+- Enter 展开详情，p 退出并打印示例
+- --list 输出纯文本，--json 导出结构化数据
+- -h / --help 查看启动参数
+- 多个词同时匹配，含空格的短语可以加引号
+- 用 -- 分隔以 - 开头的搜索词
+- ↑↓ 或 j/k 选择，PgUp / PgDn 翻页，Home / End 跳转
+- Enter 展开，/ 搜索详情，n / N 下一个或上一个结果
+- h 本机帮助，t 选择子命令，左右键切换帮助主题，Esc 返回
+- Ctrl+U 清空，q 退出，NO_COLOR=1 禁用颜色
+
+./update.sh|从上游快进并增量更新，在项目目录运行|./update.sh [--local] [--config-only] [--headless 或 --terminal=tabby] [--dry-run]
+$ ./update.sh --dry-run
+$ ./update.sh
+$ ./update.sh --config-only
+$ ./update.sh --local --dry-run
+$ ./update.sh --headless --config-only
+$ ./update.sh --terminal=tabby
+- --dry-run 预览更新
+- --local 使用当前工作树，跳过 Git 同步
+- --config-only 只更新配置
+- --terminal=tabby 使用桌面模式
+- --headless 跳过桌面
+- 默认沿用上次部署，保留本地修改
+- 从当前分支的上游获取更新，只允许快进
+- 仓库有未提交改动时可用 --local 预览当前代码
+- --config-only 跳过工具构建，仍会同步仓库，配合 --local 可跳过同步
+- -h / --help 查看参数
+
+./uninstall.sh|卸载 Kael 并恢复安装前的配置|./uninstall.sh [--dry-run]
+$ ./uninstall.sh --dry-run
+$ ./uninstall.sh --help
+$ ./uninstall.sh
+- --dry-run 只预览，省略时执行卸载
+- 保留安装后修改的配置、备份和系统软件包
+- 无参数会实际卸载，先检查预览清单
+- 按部署记录恢复原文件，移除专属构建、链接和缓存
+- 修改过的 .zshrc 只移除匹配的托管块
+- 不会删除仓库或个人登录信息，完成后重开终端
+
+./bootstrap.sh|首次安装依赖、工具和项目配置|./bootstrap.sh [--headless] [--terminal=tabby] [--skip-apt] [--dry-run]
+$ ./bootstrap.sh --dry-run
+$ ./bootstrap.sh
+$ ./bootstrap.sh --terminal=tabby --skip-apt
+$ ./bootstrap.sh --headless --dry-run
+$ ./bootstrap.sh --headless --skip-apt
+- --terminal=tabby 使用桌面模式
+- --headless 只安装命令行环境
+- --skip-apt 跳过系统包
+- --dry-run 查看计划
+- 在项目根目录运行
+- 默认安装 Tabby、字体、插件和固定版本的工具
+- --headless 仍构建 tmux、Gitoui、SSHub
+- --with-sshub 兼容旧命令，现已默认构建
+- -h / --help 查看参数，运行前先退出相关桌面终端
+
+./install.sh|部署配置并备份旧文件|./install.sh [apply] [--headless] [--terminal tabby] [--only tmux-sessionx] [--dry-run]
+$ ./install.sh --dry-run
+$ ./install.sh apply
+$ ./install.sh --headless --dry-run
+$ ./install.sh --only tmux-sessionx
+$ ./install.sh --terminal tabby
+- --only tmux-sessionx 更新会话组件
+- --terminal tabby 使用桌面模式
+- --headless 跳过桌面
+- --dry-run 预览。正式部署会替换配置
+- apply 是默认操作，doctor 检查，rollback 回滚
+- XDG_CONFIG_HOME、XDG_DATA_HOME、XDG_STATE_HOME 改变部署位置
+- ZDOTDIR 指定 Zsh 目录，CODEX_HOME 指定 Codex 配置目录
+- --help 查看各操作和选项
+
+./install.sh doctor|检查命令路径、定制 tmux 和桌面插件|./install.sh doctor [--headless] [--terminal tabby]
+$ ./install.sh doctor --headless
+$ ./install.sh doctor
+$ ./install.sh doctor --terminal tabby
+- --headless 仅检查命令行工具
+- --terminal tabby 检查桌面插件
+- 仅检查，不安装缺失工具
+- 显示可执行文件位置，存在缺失项时返回非零
+
+./install.sh rollback|还原最近一次配置部署|./install.sh rollback [--dry-run] [--force]
+$ ./install.sh rollback --dry-run
+$ ./install.sh rollback
+$ ./install.sh rollback --force --dry-run
+- --dry-run 只列出恢复项
+- --force 允许覆盖后续编辑，请先备份
+- 不回退 Git 分支或二进制版本
+- 每次恢复最近一份尚未撤销的部署
+- --force 与 --dry-run 可预览强制回滚
+- 不回退仓库版本和系统软件包
+
+./git-local|在 Kael 仓库运行 Git|./git-local <Git 子命令> [参数]
+$ ./git-local status --short
+$ ./git-local diff --stat
+$ ./git-local log -5 --oneline
+$ ./git-local branch -vv
+- 优先使用已有的 .git-kael 元数据
+- status --short 简要列出改动
+- 其余参数原样传给 git，路径相对于项目根目录
+- 使用 -- 分隔选项和文件路径
+
+[会话]
+kael-tmux|启动或接入 Kael 终端会话|kael-tmux [tmux 命令] [参数]
+$ kael-tmux new-session -A -s dev
+$ kael-tmux
+$ KAEL_TMUX_MODE=plain kael-tmux list-sessions
+$ KAEL_TMUX_MODE=sixel kael-tmux new-session -A -s work
+$ kael-tmux list-commands
+$ kael-tmux list-keys -T prefix
+- 外部直接启动默认进入 work
+- KAEL_TMUX_MODE=auto、plain 或 sixel 选择套接字
+- KAEL_TMUX_BIN 指定兼容的 tmux
+- Ctrl+B 再按 Space 打开命令面板
+- task [--pane 目标] 动作 操作任务边框
+- 会话内复用当前套接字，会话外才读取 KAEL_TMUX_MODE
+- Ctrl+B 后按 Shift+O 搜索会话，Alt+Space 轮换布局
+- 命令面板中 Alt+1 工具，Alt+2 监控，Alt+3 窗格，Alt+0 重置
+
+tmux|管理会话、窗口与窗格|tmux [命令] [选项]
+$ kael-tmux list-keys
+$ tmux -V
+$ tmux list-commands
+$ tmux list-windows -a
+$ tmux capture-pane -p -S -100
+$ tmux show-options -g
+$ tmux list-keys -T copy-mode-vi
+- Kael Zsh 在兼容会话中将 tmux 指向 kael-tmux
+- Ctrl+B 再按 ? 查看绑定，Shift+O 打开 SessionX
+- Ctrl+B 再按 d 暂离，按 [ 进入复制模式
+- -V 查看版本，-L 名称或 -S 路径选择服务，-f 指定配置文件
+- -t 目标通常写作 会话:窗口.窗格，-F 指定输出格式
+- Ctrl+B 后按 $ 重命名会话，] 粘贴缓冲区，n / p 切换窗口
+- list-commands 输出当前版本支持的全部子命令签名
+
+kael-tmux new-session|创建工作会话|kael-tmux new-session [-AdDEPX] [-c 目录] [-e 变量] [-F 格式] [-f 标志] [-n 窗口] [-s 名称] [-t 组] [-x 宽] [-y 高] [命令…]
+$ kael-tmux new-session -A -s dev
+$ kael-tmux new -s api -d -c "$PWD"
+$ kael-tmux new-session -s test -n editor nvim
+$ kael-tmux new -dP -F '#{session_name}' -s batch
+- -A 同名时连接已有会话
+- -s 指定会话名，-d 后台创建
+- -n 首个窗口名，-c 起始目录，-e KEY=VALUE 传入环境变量
+- -P 输出新会话信息，-F 格式，-t 指定会话组
+- -x / -y 后台窗口尺寸，-E 跳过环境更新，-f 客户端标志
+- -A 配合 -D 暂离其他客户端，-X 还会向其父进程发送挂断信号
+
+kael-tmux list-sessions|列出当前套接字上的会话|kael-tmux list-sessions [-r] [-F 格式] [-f 过滤] [-O 排序]
+$ kael-tmux list-sessions
+$ kael-tmux ls -F '#{session_name} #{session_windows}'
+$ kael-tmux ls -f '#{session_attached}'
+$ kael-tmux ls -r
+- -F 自定义输出格式
+- 简称 ls，恢复会话时保持相同终端模式
+- -f 过滤表达式，-O 排序字段，-r 反序
+- session_name 名称，session_windows 窗口数，session_attached 客户端数
+
+kael-tmux attach-session|重新连接会话|kael-tmux attach-session [-dErx] [-c 目录] [-f 标志] [-t 会话]
+$ kael-tmux attach-session -t dev
+$ kael-tmux attach -r -t dev
+$ kael-tmux attach -t dev -c "$PWD"
+- -t 指定目标会话
+- 在会话内切换请用 switch-client -t 名称
+- -r 只读连接，-c 指定工作目录，-E 不更新环境
+- -d 让其他客户端暂离，-x 同时挂断其父进程，-f 设置客户端标志
+
+kael-tmux new-window|创建窗口|kael-tmux new-window [-abdEkPS] [-c 目录] [-e 变量] [-F 格式] [-n 名称] [-t 窗口] [命令…]
+$ kael-tmux new-window -n code -c "$PWD"
+$ kael-tmux neww -d -n logs 'tail -F app.log'
+$ kael-tmux new-window -a -n shell
+$ kael-tmux new-window -P -F '#{window_id}'
+- -n 命名，-c 指定起始目录
+- Ctrl+B 再按 c 新建，n / p 切换
+- -a 在目标之后插入，-b 在之前插入，-d 不切换
+- -t 目标窗口，-S 复用同名窗口，-k 替换现有窗口会结束其进程
+- -P 打印结果，-F 定制格式，-e 指定环境变量
+
+kael-tmux split-window|水平或垂直分屏|kael-tmux split-window [-bdEfhIkPvWZ] [-c 目录] [-e 变量] [-F 格式] [-l 尺寸] [-t 窗格] [命令…]
+$ kael-tmux split-window -h
+$ kael-tmux splitw -v -l 12
+$ kael-tmux splitw -h -l 35% -c '#{pane_current_path}'
+$ kael-tmux splitw -d -P -F '#{pane_id}' btop
+- -h 左右，-v 上下
+- Ctrl+B 再按 % 或 " 分屏，方向键切换
+- z 放大，F 切换浮动
+- -l 行列数或百分比，-t 目标，-c 起始目录
+- -b 在左侧或上方创建，-d 保持焦点，-f 沿整个窗口分割，-Z 保留缩放
+- -P / -F 输出窗格信息，-e 传入环境，-I 读取标准输入
+- -T 标题，-s 样式，-B 边框线，-S 活动边框，-R 非活动边框
+
+kael-tmux list-panes|列出窗格编号与前台命令|kael-tmux list-panes [-asr] [-F 格式] [-f 过滤] [-O 排序] [-t 目标]
+$ kael-tmux list-panes -F '#{pane_index} #{pane_current_command}'
+$ kael-tmux lsp -a -F '#{session_name}:#{window_index}.#{pane_index}'
+$ kael-tmux lsp -s -t dev
+$ kael-tmux lsp -f '#{pane_active}'
+- -a 所有会话，-F 自定义字段
+- -s 指定会话的全部窗口，-t 指定目标，-f 过滤
+- -O 指定排序，-r 反序，pane_id 可用作 --pane 参数
+
+kael-tmux display-message|检查图像协议和终端能力|kael-tmux display-message [-aCIjlNpv] [-c 客户端] [-d 毫秒] [-F 格式] [-t 窗格] [消息]
+$ kael-tmux display-message -p '#{image_support} #{client_termfeatures}'
+$ kael-tmux display -p '#{pane_current_path}'
+$ kael-tmux display -p '#{session_name}:#{window_index}.#{pane_index}'
+$ kael-tmux display -d 2000 '任务完成'
+- -p 输出到标准输出
+- Tabby 查看 sixel
+- -d 消息保留毫秒数，-c 客户端，-t 目标窗格
+- -a 列出格式变量，-F 格式，-v 显示展开过程，-l 按字面显示
+
+kael-tmux source-file|让当前服务重读配置|kael-tmux source-file [-Fnqv] [-t 窗格] 路径…
+$ kael-tmux source-file "${XDG_CONFIG_HOME:-$HOME/.config}/tmux/independent-borders.conf"
+$ kael-tmux source-file -n ~/.tmux.conf
+$ kael-tmux source-file -v ~/.tmux.conf
+- 新二进制需启动新服务才会加载
+- -n 仅解析检查，-q 忽略找不到的文件，-v 显示解析命令
+- -F 展开路径格式，-t 指定格式上下文，可同时指定多个文件
+
+kael-tmux set|调整状态栏和前缀提示|kael-tmux set [-aFgopqsuUw] [-t 目标] 选项 [值]
+$ kael-tmux set -g @kael-window-preview off
+$ kael-tmux set -g @kael-window-preview on
+$ kael-tmux set -gu @kael-prefix-hint
+$ kael-tmux set -g mouse on
+$ kael-tmux show-options -g
+- -g 全局设置，-gu 移除全局设置
+- @kael-prefix-hint 控制前缀提示
+- @kael-window-preview 控制窗口预览
+- -w 窗口，-p 窗格，-s 服务，-t 目标
+- -u 取消设置，-a 追加，-o 仅在未设置时写入，-q 静默
+- -F 在赋值前展开格式，@ 开头为用户选项
+
+kael-tmux set-window-option|切换当前窗口的边框发光|kael-tmux setw [-aFgoqu] [-t 窗口] 选项 [值]
+$ kael-tmux set-window-option @pane-border-glow off
+$ kael-tmux setw @pane-border-glow pulse-focused
+$ kael-tmux setw -u @pane-border-glow
+$ kael-tmux setw synchronize-panes off
+- on 开启，off 关闭
+- 简称 setw，-g 全局窗口默认值，-t 目标，-u 恢复默认
+- -a 追加，-o 仅写未设置项，-F 展开格式，-q 静默
+
+[任务]
+kael-tmux task|在窗格边框和状态栏显示任务状态|kael-tmux task [--pane 目标] 动作
+$ kael-tmux task progress 50
+$ kael-tmux task --help
+$ kael-tmux task --pane %3 progress 80
+$ kael-tmux task run -- make -j4
+- --pane 指定目标，默认当前窗格
+- 动作有 run、start、progress、done、fail、warn、watch、clear
+- --pane 必须放在动作前，使用 list-panes -F '#{pane_id}' 查编号
+- 动作后加 --help 查看对应参数
+
+kael-tmux task run|执行命令并报告成功或失败|kael-tmux task [--pane 目标] run -- 命令 [参数…]
+$ kael-tmux task run -- cargo test
+$ kael-tmux task run -- python3 -m unittest discover -s tests
+$ kael-tmux task --pane %3 run -- make -j4
+$ kael-tmux task run -- sh -c 'make && make test'
+- -- 后传入实际命令，保留退出状态
+- 不会隐式解析管道，组合命令可显式交给 Shell
+- 命令不存在返回 127，启动失败返回 126，中断通常返回 130
+
+kael-tmux task start|标记长任务开始|kael-tmux task [--pane 目标] start
+$ kael-tmux task start
+$ kael-tmux task --pane %3 start
+$ kael-tmux task start && kael-tmux task progress 0
+- 完成后用 done 或 fail 标记结果
+- 用于脚本分阶段报告，自动跟踪整条命令请用 run
+
+kael-tmux task progress|更新窗格进度条|kael-tmux task [--pane 目标] progress 百分比
+$ kael-tmux task progress 75
+$ kael-tmux task progress 0
+$ kael-tmux task --pane %3 progress 100
+- 数值为 0 至 100 的整数
+- 只传整数，不带 %。更新到 100 后仍可用 done 标记成功
+
+kael-tmux task done|显示成功提示|kael-tmux task [--pane 目标] done
+$ kael-tmux task done
+$ kael-tmux task --pane %3 done
+$ make && kael-tmux task done
+- 薄荷绿提示任务完成
+- 只报告结果，自动处理失败请使用 task run
+
+kael-tmux task fail|显示失败提示|kael-tmux task [--pane 目标] fail
+$ kael-tmux task fail
+$ kael-tmux task --pane %3 fail
+$ make || kael-tmux task fail
+- 红色提示，使用 clear 清除
+- 可在脚本的失败分支使用，clear 清除提示
+
+kael-tmux task warn|标记未读警告|kael-tmux task [--pane 目标] warn
+$ kael-tmux task warn
+$ kael-tmux task --pane %3 warn
+$ kael-tmux task warn --help
+- 失焦窗格显示琥珀色提示
+- 用于后台提醒，重新聚焦会清除警告
+
+kael-tmux task watch|转发日志并识别警告|kael-tmux task [--pane 目标] watch < 日志文件
+$ printf 'WARN sample\n' | kael-tmux task watch
+$ tail -F build.log | kael-tmux task watch
+$ kael-tmux task --pane %3 watch < app.log
+- 从标准输入逐行读取
+- 识别 WARN、WARNING、ERROR、CRITICAL 日志级别
+- 2>&1 将错误输出合入管道，Ctrl+C 停止跟随
+
+kael-tmux task clear|清除任务和警告标记|kael-tmux task [--pane 目标] clear
+$ kael-tmux task clear
+$ kael-tmux task --pane %3 clear
+$ kael-tmux task clear --help
+- 只清除状态，不会终止进程
+- 重置当前或指定窗格的边框进度及告警
+
+tudo|管理待办和 Markdown 笔记|tudo [--version]
+$ tudo
+$ tudo --version
+$ TUDO_CONFIG="$HOME/.config/tudo/config.json" tudo
+- 1 / 2 切换任务和笔记，Tab 切换面板
+- a 新增，Space 切换完成状态
+- n 编辑备注，Ctrl+S 保存
+- / 搜索，? 帮助，q 退出
+- Enter 打开笔记，Ctrl+S 保存，T 更换主题，S 查看数据位置
+- 编辑内容时使用应用内快捷键，? 查看当前面板全部按键
+
+[导航]
+zsh|进入交互式 Shell|zsh [选项] [-c 命令 或 脚本路径] [参数…]
+$ exec zsh -l
+$ zsh -f
+$ zsh -n ~/.zshrc
+$ zsh -ic 'type -a kael'
+$ zsh -c 'print -r -- "$PWD"'
+- -l 登录模式，exec 替换当前 Shell
+- Tab 补全，→ 接受建议
+- -i 交互，-c 执行字符串，-f 跳过常规启动文件，-n 仅检查语法
+- -x 跟踪命令，-s 从标准输入读脚本，--version 查看版本
+- Ctrl+R 历史搜索，Ctrl+T 选择路径，Ctrl+A / Ctrl+E 行首和行尾
+
+starship|查看提示符模块|starship explain
+$ starship explain
+$ starship module git_status
+$ starship timings
+$ starship print-config
+$ starship prompt
+- explain 解释当前提示符，init zsh 输出初始化代码
+- module 仅渲染一个模块，timings 查看耗时，print-config 显示合并配置
+- STARSHIP_CONFIG 指向自定义 TOML，--help 列出子命令
+
+atuin|搜索命令历史|atuin search [关键词]
+$ atuin search git
+$ atuin search --limit 10 cargo
+$ atuin search -i
+$ atuin stats
+$ atuin status
+- Ctrl+R 交互搜索，Tab 放回命令行，Enter 执行
+- -i 交互搜索，--limit 限制结果，--cwd 限定目录，--exit 限定退出码
+- history 管理历史，stats 查看统计，status 查看同步状态
+
+fzf|模糊查找文件和候选项|fzf [--multi] [--query 关键词]
+$ rg --files | fzf
+$ fd -t f | fzf --multi
+$ rg --files | fzf --preview 'bat --color=always {}'
+$ fzf --height 40% --reverse --border
+$ printf 'alpha\nbeta\n' | fzf --filter bet
+- Ctrl+T 选路径，--multi 多选，--query 预填搜索词
+- -m 多选，-q 初始查询，-f 非交互过滤，-e 精确匹配
+- --preview 指定预览命令，{} 代表当前项，--bind 绑定操作
+- --delimiter 字段分隔，--nth 搜索字段，--with-nth 显示字段
+- --ansi 识别颜色，--read0 / --print0 用空字符分隔
+
+zoxide|按访问频率查找目录|zoxide query [-l] [关键词]
+$ zoxide query -l
+$ zoxide query -i kael
+$ zoxide query --list --score
+$ zoxide add "$PWD"
+$ zoxide query --exclude "$PWD" work
+- -l 列出匹配目录，-i 交互选择
+- add 记录，remove 移除记录，query 查询，init 输出 Shell 初始化脚本
+- -s 显示分数，--exclude 排除路径，--all 包括不存在的目录
+
+z|跳到常用目录|z 目录关键词
+$ z kael-terminal
+$ z projects api
+$ z ..
+$ z -
+- 由 zoxide 初始化，先用 cd 访问目标
+- 多个关键词按顺序匹配路径；直接给目录可正常切换
+- 只在加载过 zoxide 的交互 Shell 中使用
+
+zi|交互选择历史目录|zi [目录关键词]
+$ zi kael
+$ zi
+$ zi work api
+- 使用 fzf 筛选匹配路径
+- 输入关键词后按 Enter 跳转，Esc 取消；需安装 fzf
+
+ls|列出目录内容|ls [选项] [路径]
+$ ls -al
+$ ls -a
+$ ls -lh /tmp
+$ ls -d */
+- 优先使用 eza，-a 含隐藏项，-l 详细列表
+- -d 仅列目录本身，-F 添加类型后缀，-R 递归
+- Kael 优先用 eza，command ls 调用系统版本
+
+l|以多列显示文件|l [路径]
+$ l .
+$ l ~/Downloads
+$ l -a config
+- 优先使用 eza -GF，回退到 ls -CF
+- 附加参数传给 eza 或 ls，-G 网格，-F 显示文件类型标记
+
+ll|显示完整文件详情|ll [路径]
+$ ll .
+$ ll ~/.config
+$ ll -d config
+- ls -alF 包含隐藏项及类型标记
+- 组合 -a 包含隐藏项、-l 长列表、-F 附加类型标记
+
+la|列出隐藏项|la [路径]
+$ la .
+$ la ~
+$ la -l ~/.config
+- ls -A 排除 . 和 ..
+- -A 包括隐藏项，追加 -l 查看权限和时间
+
+lt|显示两层目录树|lt [路径]
+$ lt config
+$ lt .
+$ lt ~/Documents
+- eza --tree --level=2 --icons=auto
+- 默认显示两层，更深目录请使用 eza --tree --level=4 路径
+
+lgit|显示文件的 Git 状态|lgit [路径]
+$ lgit config
+$ lgit .
+$ lgit src tests
+- eza -al --git --icons=auto
+- 在 Git 仓库中显示跟踪与修改状态，传入多个路径可分别查看
+
+eza|彩色文件列表与目录树|eza [选项] [目录]
+$ eza -al --git config
+$ eza -T -L 3 --git-ignore
+$ eza -lah --icons=auto
+$ eza -l --sort=modified --reverse
+$ eza -l --group-directories-first
+- --git 显示版本状态，--tree 树形，--level 指定深度
+- -T 目录树，-L 深度，-a 隐藏项，-l 长列表，-h 表头
+- -s 按字段排序，-r 反序，-D 只看目录，-f 只看文件
+- --git-ignore 排除忽略文件，--icons 控制图标，--color 控制着色
+
+tree|输出目录结构|tree [-L 深度] [目录]
+$ tree -L 2 config
+$ tree -a -L 3 -I node_modules
+$ tree -d -L 2 .
+$ tree -P '*.toml' config
+$ tree -J -L 2
+- -L 限制层级，-a 包含隐藏项
+- -d 仅目录，-f 完整路径，-P 包含模式，-I 排除模式
+- -J JSON，-h 易读大小，--dirsfirst 目录在前，--noreport 隐藏统计
+
+[文件]
+yazi|双栏导航、文件预览与管理|yazi [路径] [--cwd-file 文件]
+$ yazi config
+$ yazi .
+$ yazi ~/Downloads ~/Documents
+$ yazi --cwd-file=/tmp/yazi-cwd
+$ yazi --version
+- q 退出并切换目录，Q 保留原目录
+- s 查文件名，S 查内容，. 切换隐藏项
+- y / x / p 复制、剪切、粘贴，F1 查看帮助
+- 传多个目录打开多个标签，--cwd-file 写出退出路径，--chooser-file 写出所选文件
+- --debug 输出诊断，--version 显示版本，--help 查看帮助
+- ← / → 上级或进入，j / k 移动，Space 多选，. 显示隐藏项
+- a 新建，r 重命名，O 选择打开方式，t 新标签，[ / ] 切换
+- 显式指定 --cwd-file 时 Zsh 包装器不自动切换目录
+
+y|通过 Zsh 简写启动 Yazi|y [路径]
+$ y .
+$ y ~/Downloads
+$ y config/tabby
+- 等同于 yazi，Enter 打开，O 选择打开方式
+- 支持 yazi 的路径和参数；q 更新当前 Shell 目录，大写 Q 留在原目录
+
+ya|管理 Yazi 插件|ya <pkg、emit、emit-to、exec、pub、pub-to、sub、cache、env> [参数…]
+$ ya pkg list
+$ ya pkg --help
+$ ya pkg add yazi-rs/plugins:git
+$ ya env
+$ ya emit cd ~/Downloads
+- list 列出包，add 添加插件，ya pkg --help 查看管理选项
+- pkg 管理插件，cache 管理缓存，env 查看运行环境
+- emit / emit-to 发送操作，pub / pub-to 发布消息，sub 订阅
+- --version 显示版本，插件变更后重新部署相关配置
+
+fd|按文件名和扩展名搜索|fd [选项] [模式] [目录]
+$ fd -e toml . config
+$ fd -H -t f -e lua . config
+$ fd -t d 'src$'
+$ fd -g '*.md' -E vendor
+$ fd -0 -e py | xargs -0 -r wc -l
+- -e 扩展名，-t f 限定文件，-H 包含隐藏项
+- Debian 也可使用 fdfind
+- -g 通配符，-F 固定字符串，-i 不区分大小写，-s 区分大小写
+- -H 隐藏项，-I 不读取忽略规则，-L 跟随链接，-E 排除模式
+- -d 最大深度，-p 匹配完整路径，-0 空字符分隔，-x 对每项执行命令
+
+fdfind|使用系统提供的 fd|fdfind [选项] [模式] [目录]
+$ fdfind -t d config
+$ fdfind -H -e toml
+$ fdfind -t f -d 2 . config
+- -t d 查目录，-i 忽略大小写
+- 与 fd 使用同一套参数，-e 按扩展名，-H 包含隐藏项，-d 限制深度
+
+rg|用 ripgrep 搜索文件内容|rg [选项] 模式 [路径]
+$ rg -n -g '*.toml' theme config
+$ rg -i -n 'todo|fixme' .
+$ rg -F 'a.b' config
+$ rg --hidden -g '!.git' -l theme
+$ rg -C 3 'def main' libexec
+$ rg -t py --stats 'import' libexec
+- -n 显示行号，-g 文件通配符，-i 忽略大小写
+- --files 只列出文件路径
+- -F 固定字符串，-w 整词，-v 反选，-S 智能大小写
+- -t 文件类型，-g 通配符，--hidden 隐藏文件，--no-ignore 忽略屏蔽规则
+- -A / -B / -C 显示上下文，-l 只列文件名，-c 计数，-o 仅匹配部分
+- --json 结构化输出，--stats 统计，--type-list 查看类型
+
+bat|高亮阅读源文件|bat [选项] 文件
+$ bat --style=numbers bootstrap.sh
+$ bat -n README.md
+$ bat -r 10:40 --paging=never bootstrap.sh
+$ git diff | bat -l diff
+$ bat --list-themes
+- --style=numbers 显示行号，-l 指定语言，q 退出分页
+- -n 行号，-r 行范围，-p 纯文本样式，-A 显示不可见字符
+- --theme 主题，--color=always 管道保色，--list-languages 列语言
+
+glow|阅读 Markdown|glow [选项] [文件或目录]
+$ glow README.md
+$ glow -p README.md
+$ glow -t .
+$ glow -w 100 -s dark README.md
+$ glow config
+- -t 打开目录界面，-p 分页，config 编辑配置
+- -w 换行宽度，-s 样式，-p 分页，-t 强制使用 TUI
+- 可从标准输入读取 Markdown，q 退出
+
+ouch|打包、解压和预览压缩包|ouch <compress、decompress 或 list> 文件…
+$ ouch list archive.zip
+$ ouch compress src README.md project.tar.gz
+$ ouch decompress archive.zip -d output
+$ ouch list archive.tar.gz
+$ ouch compress --help
+- compress 文件… archive.zip 打包
+- decompress archive.zip 解压，list 查看内容
+- c / d / l 分别简写压缩、解压、列表，格式由扩展名决定
+- -d 解压目录，-y 自动同意，-n 自动拒绝，-H 包含隐藏项
+- --accessible 减少视觉装饰，子命令后加 --help 查看专属选项
+
+sshub|管理 SSH 主机与 SFTP 文件传输|sshub [--profile 名称] [--manage-profiles] [--dry-run] [子命令 [参数…]]
+$ sshub
+$ sshub --profile work
+$ sshub --manage-profiles
+$ sshub host list --format json
+$ sshub host show dev
+$ sshub host resolve dev
+- F6 搜索主机，2 打开 SFTP，Enter 连接
+- Tab 切换面板，方向键加入队列，c 开始传输
+- --profile 指定工作区，--manage-profiles 打开选择器，--dry-run 启动检查
+- host list 支持 --tag、--group、--sort、--format；host connect 连接主机
+- 主机信息可能包含内部地址，分享输出前请检查
+
+ssh|连接远程主机|ssh [-p 端口] [用户@]主机
+$ ssh -p 22 user@host
+$ ssh dev
+$ ssh -i ~/.ssh/id_ed25519 user@host
+$ ssh -G dev
+$ ssh -t dev 'tmux attach'
+$ ssh -J gateway user@host
+- -p 远程端口，-i 身份文件，-F 配置文件
+- -G 只打印生效配置，-v 增加日志，-t 分配终端，-T 禁用终端
+- -J 跳板主机，-o 指定配置项，-l 用户，-N 只建立转发连接
+- 在 ~/.ssh/config 定义别名后可直接使用主机名
+
+jq|筛选和格式化 JSON|jq 表达式 文件
+$ jq '.dependencies | keys' config/tabby/plugins/package.json
+$ jq -r '.name' package.json
+$ jq -c '.[]' data.json
+$ jq -n --arg name kael '{name: $name}'
+$ jq -s 'length' records.jsonl
+- -r 输出原始字符串，keys 列出键名
+- -c 紧凑输出，-s 汇总输入，-n 无输入，-R 原始文本输入
+- -e 按结果设置退出码，--arg 注入字符串，--argjson 注入 JSON
+
+file|识别文件格式|file 路径
+$ file README.md
+$ file -b --mime-type README.md
+$ file -L /bin/sh
+$ file -i config/tabby/config.yaml
+- -b 省略文件名，--mime-type 显示 MIME 类型
+- -i MIME 类型和编码，-L 跟随符号链接，-z 尝试查看压缩内容，-f 从文件读取路径
+
+chafa|用终端字符预览图片|chafa [选项] 图片
+$ chafa --format=symbols image.png
+$ chafa --size=80x30 image.png
+$ chafa --format=sixels image.png
+$ chafa --colors=256 --format=symbols image.png
+- --format=symbols 使用字符显示，--size 指定尺寸
+- -f 指定格式，-s 指定列数与行数，-c 选择色深，--animate=false 禁用动画
+- Sixel 输出需要客户端和 tmux 同时支持
+
+[开发]
+gitoui|浏览提交图、差异与仓库统计|gitoui [选项]
+$ gitoui --graph-renderer sixel
+$ gitoui -n 100 --graph-renderer ascii
+$ gitoui -o topo -g double -s smooth -i head
+$ gitoui --no-update-check
+$ KAEL_REDUCED_MOTION=1 gitoui
+$ KAEL_GITOUI_CLASSIC=1 gitoui
+- --graph-renderer 支持 auto、ascii、sixel、iterm（以本机 --help 为准）
+- -n 限制提交数，--no-update-check 禁用更新检查
+- Ctrl+P 命令面板，/ 搜索，F2 引用，F3 详情栏
+- F4 聚焦，F5 详情浮窗，F6 日期，F8 统计
+- KAEL_REDUCED_MOTION=1 减少动效，KAEL_GITOUI_CLASSIC=1 经典布局
+- -n / --max-count 数量，-o / --order 按 chrono 时间或 topo 拓扑排序
+- -g / --graph-width 选 auto、double、single；-s / --graph-style 选 smooth、rounded、angular
+- -i / --initial-selection 选 latest 或 head；-C / --clear-cache 清空当前仓库提交缓存
+- --why 介绍，-h 帮助，-V 版本。--update 可能替换定制构建，--uninstall 会请求卸载
+- 比较标记使用半透明青绿色，Tab 切换差异布局，双击提交与父提交比较
+
+git|检查工作区和提交历史|git [-C 目录] [-c 键=值] [--no-pager] <子命令> [参数…] [-- 路径…]
+$ git log --oneline --graph --decorate -15
+$ git status --short --branch
+$ git diff --stat
+$ git diff --cached -- README.md
+$ git branch -vv
+$ git log -p -3 -- README.md
+$ git show HEAD:README.md
+$ git add -p
+$ git switch -c feature/demo
+$ git pull --ff-only
+- status --short 查看改动，diff 查看差异
+- diff --cached 已暂存差异，branch -vv 跟踪分支
+- add -- 文件 暂存，commit -m 信息 提交
+- -C 目录 指定仓库，-c 键=值 临时配置，--no-pager 禁用分页
+- clone 克隆，init 初始化，fetch 获取远端引用，pull --ff-only 仅快进
+- switch 切换分支，restore 恢复文件，stash 暂存工作区，tag 管理标签
+- log --oneline --graph 查看分支图，show 查看对象，blame 查看行来源
+- 用 -- 分隔修订和文件路径，git help 子命令 查看完整选项
+
+codex|启动官方 Codex CLI 编程会话|codex [选项] [提示词]  /  codex [选项] <子命令> [参数…]
+$ codex resume --last
+$ codex "解释项目入口并列出测试方法"
+$ codex -C ./src
+$ codex -i screenshot.png "说明截图中的布局"
+$ codex exec "总结当前改动"
+$ codex review --uncommitted
+$ codex resume
+$ codex login status
+$ codex --no-alt-screen
+- login 登录，login status 检查登录，resume 恢复会话
+- --last 最近会话，-i 附加图片，-m 选择模型
+- -C 指定目录，--no-alt-screen 保留终端滚动历史
+- exec 非交互运行，--help 查看当前版本参数
+- -m / --model 指定模型，-p / --profile 选择配置，-c 键=值 临时覆盖 TOML
+- -C / --cd 工作目录，--add-dir 添加可写目录，-i / --image 图片
+- -s / --sandbox 选择沙箱，-a / --ask-for-approval 设置审批策略
+- fork 分叉会话，review 审查，mcp 管理服务，completion 生成补全
+- --enable / --disable 控制功能，-h 显示摘要，--help 查看本机长帮助，-V 查看版本
+
+vim|编辑文本和配置|vim [+行号] 文件
+$ vim +12 README.md
+$ vim -R README.md
+$ vim -d old.txt new.txt
+$ vim -O file1 file2
+$ vim -u NONE -N config.toml
+- i 插入，Esc 返回普通模式，/ 搜索
+- :w 保存，:q 退出，:wq 保存退出
+- -R 只读，-d 差异，-O 垂直分屏，-o 水平分屏，-p 标签页
+- -u 指定配置，+行号 定位，+/模式 定位文本，-c 执行编辑器命令
+- u 撤销，Ctrl+R 重做，yy 复制，p 粘贴，:help 查看手册
+
+nvim|使用 Neovim 和 LazyVim|nvim [目录或文件]
+$ nvim .
+$ nvim +20 README.md
+$ nvim -d a.txt b.txt
+$ nvim --clean
+$ nvim --headless -u NONE -i NONE +qa
+- :Lazy 插件，:Mason 语言工具，:checkhealth 诊断
+- Space e 文件树，Space Space 查文件，Space s g 搜内容
+- Space g g 打开 Gitoui，Space a a 切换 Codex
+- Space a f 发送文件，Space a v 发送选区，Space c f 格式化
+- --clean 临时干净配置，--headless 无界面，-u 指定配置，-i 指定 ShaDa 文件
+- -O 纵向分屏，-o 横向分屏，-p 新标签，-c 执行命令
+- gd 跳转定义，K 悬浮帮助，Space g G 在当前目录打开 Gitoui
+- Space m s 右侧预览 Markdown，Space m v 切换源码和预览
+
+tree-sitter|检查编辑器解析器工具|tree-sitter --version
+$ tree-sitter --version
+$ tree-sitter --help
+$ tree-sitter parse src/main.c
+$ tree-sitter test
+- Kael 的 Neovim 配置要求 CLI 0.26.1+
+- generate 生成解析器，parse 解析文件，test 运行语法测试
+- highlight 高亮，query 执行查询，需先配置对应语法
+
+node|运行 JavaScript|node [选项] [脚本]
+$ node --test tests/tabby-*.test.js
+$ node app.js
+$ node -e 'console.log(process.version)'
+$ node -p 'process.platform'
+$ node --check index.js
+$ node --test tests/tabby-gitoui-icons.test.js
+- --test 运行测试，--version 查看版本
+- -e 运行表达式，-p 输出计算结果，-c 检查语法，-i 交互
+- --watch 文件变化重启，--env-file 读取环境变量，--help 查看运行参数
+
+npm|管理 Node.js 依赖|npm <子命令> [参数]
+$ npm --version
+$ npm ci --ignore-scripts
+$ npm run
+$ npm run test -- --watch
+$ npm ls --depth=0
+$ npm --prefix config/tabby/plugins ls
+- ci 按锁文件安装，--prefix 指定目录，--ignore-scripts 禁用安装脚本
+- install 安装依赖，ci 按锁文件重建 node_modules，run 执行脚本
+- ls 列依赖，outdated 查看旧版本，view 查看包信息，-g 全局安装
+- --no-audit / --no-fund 关闭审计或资助提示，-- 向脚本传参
+
+python3|运行 Python 脚本和模块|python3 [选项] [-c 命令、-m 模块或脚本路径] [参数…]
+$ python3 -m unittest discover -s tests
+$ python3 script.py
+$ python3 -m venv .venv
+$ python3 -m pip list
+$ python3 -c 'import sys; print(sys.executable)'
+$ python3 -m unittest discover -s tests -p 'test_*.py'
+- -m 运行模块，--version 查看版本
+- -c 执行字符串，-i 脚本后进入交互，-u 无缓冲，-B 禁止写入字节码
+- -I 隔离环境，-S 跳过 site 初始化，-W 控制警告，-X 解释器选项
+- --help-all 显示扩展选项和环境变量
+
+conda|管理可选的 Python 环境|conda <子命令> [环境名]
+$ conda env list
+$ conda info
+$ conda list -n base
+$ conda create -n demo python=3.12
+$ conda activate demo
+$ conda run -n demo python --version
+$ conda deactivate
+- activate base 激活，deactivate 退出
+- -n 指定环境名，-p 指定路径，-c 指定渠道
+- create 创建，install 安装，list 列包，env export 导出环境
+
+cargo|构建和测试 Rust 项目|cargo <子命令> [选项]
+$ cargo --version
+$ cargo check --locked
+$ cargo build --release --locked
+$ cargo test --workspace
+$ cargo run -- --help
+$ cargo fmt --check
+- build --release 优化构建，--locked 使用锁文件，test 运行测试
+- --manifest-path 选择 Cargo.toml，-p 选择包，--workspace 整个工作区
+- -j 并行数，--target-dir 构建目录，--offline 离线，--frozen 禁止改锁和联网
+- run -- 后传给程序，test -- 后传给测试器，clippy 静态检查
+
+rustc|查看 Rust 编译器版本|rustc [选项]
+$ rustc --version
+$ rustc -vV
+$ rustc main.rs -o demo
+$ rustc --print host-tuple
+$ rustc --edition 2021 -O main.rs
+- --version 显示版本，-vV 显示主机架构
+- -o 输出，-O 优化，-g 调试信息，--edition 语言版本
+- --target 目标平台，--print 查询信息，--explain 解释错误码
+
+rustup|管理 Rust 工具链|rustup toolchain <操作> [版本]
+$ rustup toolchain list
+$ rustup show
+$ rustup toolchain install stable --profile minimal
+$ rustup component list --installed
+$ rustup which cargo
+- list 列出工具链，show 查看当前版本
+- toolchain 管理版本，component 管理组件，target 管理目标平台
+- run 指定工具链执行命令，which 定位程序，update 更新工具链
+
+[系统]
+tabby|打开 Tabby 桌面终端|tabby
+$ tabby
+$ tabby --version
+$ tabby --help
+$ TABBY_CONFIG_DIRECTORY="$HOME/.config/tabby" tabby
+- Ctrl+, 设置，默认使用 xterm Canvas、Sixel 和 Tabby Default
+- 字体为 Kael Starship Prompt Icons,Liberation Mono
+- 桌面程序需要图形会话，--help 以安装版本为准
+- Ctrl+, 打开设置，终端渲染器选 xterm Canvas，启用 Sixel
+- 切换配置目录前退出正在运行的实例，修改 Canvas 插件后重启
+
+btop|监控 CPU、内存、网络和进程|btop [-c 配置] [-f 过滤] [-p 预设] [-u 毫秒] [选项]
+$ btop
+$ btop -u 2000
+$ btop -f python
+$ btop -p 1 --low-color
+$ btop --default-config
+- Esc 菜单，q 退出，默认每 2 秒更新
+- -c 配置文件，-u 刷新间隔毫秒，-p 预设 0 至 9，-f 初始进程过滤
+- -t 精简终端模式，--no-tty 关闭，-l 降为 256 色，--force-utf 强制 UTF
+- -d 调试，--themes-dir 指定主题目录，-V 版本，-h 帮助
+
+dust|按目录查看磁盘占用|dust [-d 深度] [路径]
+$ dust -d 2 .
+$ dust -d 3 -n 15 ~/Downloads
+$ dust -r -i .
+$ dust -x -X node_modules .
+- -d 控制统计深度
+- -n 限制行数，-T 线程，-X 排除目录，-I 读取排除文件
+- -r 反转树，-i 忽略隐藏文件，-x 限制文件系统
+
+fc-match|检查字体匹配结果|fc-match 字体名
+$ fc-match 'Kael Starship Prompt Icons'
+$ fc-match 'Liberation Mono'
+$ fc-match -s monospace
+$ fc-match -f '%{file}\n' monospace
+- -s 列出后备字体
+- -f 格式化输出，-v 详细属性，-a 所有匹配，-V 版本
+
+fc-cache|刷新字体缓存|fc-cache [-f] [目录]
+$ fc-cache -f
+$ fc-cache -fv ~/.local/share/fonts
+$ fc-cache -V
+- -f 强制刷新，更换字体后重启终端
+- -v 显示过程，-r 清除并重扫，-s 只扫描系统目录
+- 不指定目录时使用 Fontconfig 路径
+
+xclip|读写 X11 剪贴板|xclip -selection clipboard [-o]
+$ xclip -selection clipboard -o
+$ printf '%s' kael | xclip -selection clipboard
+$ xclip -selection primary -o
+$ xclip -selection clipboard -t TARGETS -o
+- -o 输出剪贴板，-i 从标准输入写入
+- -selection 可选 primary、secondary、clipboard，-t 指定目标类型
+- -loops 响应次数，-display 指定 X 显示，-version 查看版本
+
+wl-paste|读取 Wayland 剪贴板|wl-paste [选项]
+$ wl-paste
+$ wl-paste -n
+$ wl-paste --list-types
+$ wl-paste --type text/plain
+- --list-types 列出内容类型，-n 不追加换行
+- --type 选择 MIME，--primary 读取主选择，--seat 指定座席
+- --watch 监听变化并运行命令，使用前先检查目标命令
+
+wl-copy|写入 Wayland 剪贴板|wl-copy [文本]
+$ wl-copy 'kael-terminal'
+$ printf '%s' hello | wl-copy
+$ wl-copy --type text/plain 'hello'
+$ wl-copy --primary 'selection'
+- 不带文本时读取标准输入，--type 指定类型
+- --primary 写主选择，--paste-once 只提供一次，--foreground 前台运行
+- --trim-newline 去除末尾换行，--clear 清空剪贴板
+
+tic|编译终端能力描述|tic [-x] [-o 目录] 文件
+$ tic -V
+$ tic -c terminal.ti
+$ tic -x -o /tmp/kael-terminfo terminal.ti
+- -V 查看版本，-x 启用扩展能力，-o 输出目录
+- -c 只检查，-v 增加诊断，-x 保留扩展项，-o 指定输出目录
+- 默认会编译并写入 terminfo 数据库
+
+infocmp|检查 terminfo 能力|infocmp [终端名]
+$ infocmp xterm-256color
+$ infocmp -1 "$TERM"
+$ infocmp -x tmux-256color
+$ infocmp -d xterm-256color tmux-256color
+- -1 每行输出一项能力
+- -x 扩展能力，-d 查看差异，-C 输出 termcap 格式，-V 查看版本
+
+[构建]
+./vendor/tmux/build.sh|构建定制 tmux|./vendor/tmux/build.sh 目标路径
+$ ./vendor/tmux/build.sh /tmp/kael-tmux-test
+$ KAEL_BUILD_JOBS=4 ./vendor/tmux/build.sh /tmp/kael-tmux
+$ ./vendor/tmux/build.sh "$HOME/.local/share/kael-terminal/bin/tmux"
+- 目标路径必填，KAEL_BUILD_JOBS 控制并行数
+- 读取随仓库提供的源码包及补丁，校验通过才编译
+- 相邻 .build 记录构建版本，运行中的服务需重新启动才会加载
+
+./vendor/gitoui/build.sh|重建带补丁的 Gitoui|./vendor/gitoui/build.sh [目标路径] [源码包]
+$ ./vendor/gitoui/build.sh
+$ ./vendor/gitoui/build.sh /tmp/gitoui
+$ ./vendor/gitoui/build.sh /tmp/gitoui /path/to/gitoui-0.5.5.crate
+- 校验源码并应用补丁，默认写入 Kael 的 bin 目录
+- 第一参数指定输出文件，第二参数替代下载，仍校验源码
+- 需 Rust 和 Cargo，构建成功才替换目标
+
+./vendor/sshub/build.sh|重建 SSHub|./vendor/sshub/build.sh [目标路径] [源码包]
+$ ./vendor/sshub/build.sh
+$ ./vendor/sshub/build.sh /tmp/sshub
+$ ./vendor/sshub/build.sh /tmp/sshub /path/to/sshub.tar.gz
+- 需 Rust、Cargo、pkg-config 和 libdbus-1-dev
+- 第一参数指定目标，第二参数指定已下载的源码包，校验后应用 UI 补丁
+
+./vendor/tudo/build.sh|构建带本地主题的 Tudo|./vendor/tudo/build.sh [目标路径] [源码包]
+$ ./vendor/tudo/build.sh "${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/tudo"
+$ ./vendor/tudo/build.sh /tmp/tudo
+$ ./vendor/tudo/build.sh /tmp/tudo /path/to/tudo.tar.gz
+- 可选构建，默认安装使用官方预编译版
+- 默认目标是 ~/.local/bin/tudo，第二参数传入本地源码归档
+- 如需覆盖专用工具目录中的版本，请显式指定目标
+
+build-terminal-icons.py|生成常规和粗体图标字体|python3 libexec/build-terminal-icons.py 输出目录
+$ python3 libexec/build-terminal-icons.py /tmp/kael-font-preview
+$ python3 libexec/build-terminal-icons.py --help
+$ python3 libexec/build-terminal-icons.py ./font-preview
+- 使用 Python 3.11+ 和 fonttools
+- output_directory 是必选目录，完成后检查生成的常规和粗体字体
+
+size-starship-monochrome-icons.py|调整单色图标尺寸|python3 libexec/size-starship-monochrome-icons.py
+$ python3 libexec/size-starship-monochrome-icons.py
+$ git diff --stat -- fonts
+$ git status --short -- fonts
+- 根据 Starship 配置更新字体
+- 无命令行参数，直接修改仓库字体，示例中的 Git 命令用于检查结果
+
+build-yazi-icons.py|生成 Yazi 图标配置与字体|python3 libexec/build-yazi-icons.py 预设路径
+$ python3 libexec/build-yazi-icons.py /path/to/yazi/yazi-config/preset
+$ python3 libexec/build-yazi-icons.py --help
+$ python3 libexec/build-yazi-icons.py ../yazi/yazi-config/preset
+- 传入本地 Yazi 源码的 preset 目录
+- preset 是必选目录，读取 Yazi 预设并重建图标、明暗主题及 Lua 配置
+
+build-nvim-statusline-icons.py|生成 Neovim 状态栏图标清单|python3 libexec/build-nvim-statusline-icons.py [--mini-icons 路径] [--which-key 路径] [--md-render 路径]
+$ python3 libexec/build-nvim-statusline-icons.py --help
+$ python3 libexec/build-nvim-statusline-icons.py
+$ python3 libexec/build-nvim-statusline-icons.py --mini-icons ~/.local/share/nvim/lazy/mini.icons
+- 需已安装 Neovim、mini.icons 和 Which-key
+- --mini-icons 指定 mini.icons 目录，--which-key 指定 Which-key 目录
+- --md-render 指定 md-render.nvim 目录，后两者默认与 mini.icons 同级
+"""
+
+
+@dataclass(frozen=True)
+class Entry:
+    group: str
+    name: str
+    purpose: str
+    usage: str
+    example: str
+    notes: list[str]
+    examples: list[str]
+
+
+def catalog():
+    for block in CATALOG.strip().split("\n\n"):
+        lines = block.splitlines()
+        if lines[0].startswith("["):
+            group = lines.pop(0)[1:-1]
+        name, purpose, usage = lines.pop(0).split("|", 2)
+        examples = [row[2:] for row in lines if row.startswith("$ ")]
+        notes = [row[2:] for row in lines if row.startswith("- ")]
+        yield Entry(group, name, purpose, usage, examples[0], notes, examples)
+
+
+ENTRIES = list(catalog())
+GROUPS = ["全部", *dict.fromkeys(e.group for e in ENTRIES)]
+
+
+def search(query, group=0):
+    query = query.casefold().strip()
+    words = query.split()
+    matches = []
+    for entry in ENTRIES:
+        if group and GROUPS[group] != entry.group:
+            continue
+        name = entry.name.casefold().removeprefix("./")
+        text = " ".join([name, entry.group, entry.purpose, entry.usage,
+                         *entry.examples, *entry.notes]).casefold()
+        if all(word in text for word in words):
+            matches.append(entry)
+    if query:
+        matches.sort(key=lambda e: (e.name.lstrip("./") != query.lstrip("./"),
+                                    not e.name.lstrip("./").startswith(query.lstrip("./")),
+                                    query not in e.name))
+    return matches
+
+
+def width(text):
+    return sum(0 if unicodedata.combining(c) else
+               2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
+def fit(text, size):
+    if width(text) <= size:
+        return text
+    used = 0
+    for i, char in enumerate(text):
+        used += width(char)
+        if used >= size:
+            return text[:i] + "…"
+    return text
+
+
+def wrap(text, size):
+    while width(text[:size + 1]) > size:
+        cut = len(fit(text[:size + 1], size + 1)) - 1
+        split = text.rfind(" ", size // 4, cut + 1)
+        cut = split if split > 0 else max(1, cut)
+        yield text[:cut]
+        text = text[cut:].lstrip()
+    yield text
+
+
+LOGO = ("█ ▄▀  ▄▀▀▄  █▀▀▀  █   ", "█▀▄   █▄▄█  █▀▀   █   ", "▀  ▀  ▀  ▀  ▀▀▀▀  ▀▀▀▀")
+ACCENT, SOFT, LABEL, DIM, ACTIVE, INK, RULE = range(1, 8)
+
+# Match the tmux palette. Tabby's Canvas plugin composites #384627 as
+# 24% grass green over a 20% black shade, leaving the text fully opaque.
+COLORS = ("dce5d3", "b1e969", "b0c1a0", "b1e969", "91a083", "f4ffe9", "dcefc9", "48533e")
+HIGHLIGHT = "384627"
+
+
+def rgb_sgr(hex_color):
+    return ";".join(map(str, bytes.fromhex(hex_color)))
+
+
+def direct_color():
+    env = os.environ
+    return "NO_COLOR" not in env and (
+        env.get("COLORTERM", "").lower() in ("truecolor", "24bit")
+        or env.get("TERM_PROGRAM", "").lower() == "tabby"
+        or env.get("TABBY_CONFIG_DIRECTORY")
+        or "/kael-borders" in env.get("TMUX", "")
+        or env.get("TERM", "").endswith("-direct"))
+
+
+def palette():
+    styles = [0, curses.A_BOLD, 0, curses.A_BOLD, curses.A_DIM,
+              curses.A_REVERSE | curses.A_BOLD, curses.A_BOLD, curses.A_DIM]
+    if "NO_COLOR" not in os.environ and curses.has_colors() and curses.COLOR_PAIRS > 8:
+        curses.use_default_colors()
+        colors = (188, 149, 151, 149, 108, 255, 194, 239) if curses.COLORS >= 256 else (7, 2, 7, 2, 7, 0, 7, 2)
+        for i, fg in enumerate(colors):
+            bg = (22 if curses.COLORS >= 256 else 2) if i == ACTIVE else -1
+            curses.init_pair(i + 1, fg, bg)
+            styles[i] = curses.color_pair(i + 1)
+    return styles
+
+
+def paint_rgb(screen, frame, previous):
+    # Keep curses for keyboard and resize handling. Direct RGB is not
+    # available in all terminfo databases, so emit only changed rows.
+    if previous is None:
+        screen.clear()
+        screen.refresh()
+    output = []
+    for y, runs in enumerate(frame):
+        if previous is not None and runs == previous[y]:
+            continue
+        output.append(f"\033[{y + 1};1H\033[0m\033[K")
+        for x, text, color in runs:
+            bg = ";48;2;" + rgb_sgr(HIGHLIGHT) if color == ACTIVE else ""
+            output.append(f"\033[{x + 1}G\033[0;38;2;{rgb_sgr(COLORS[color])}{bg}m{text}")
+    if output:
+        sys.stdout.write("".join(output) + "\033[0m")
+        sys.stdout.flush()
+
+
+# Only these fixed help invocations can run. Search text and examples are
+# never passed to a shell, and GUI or interactive-only tools use the catalog.
+HELP = {name: (name, "--help") for name in (
+    "starship atuin fzf zoxide ls eza tree ya fd fdfind rg bat glow ouch sshub "
+    "jq file chafa gitoui git codex vim nvim tree-sitter node npm python3 conda "
+    "cargo rustc rustup btop dust fc-match fc-cache wl-paste wl-copy"
+).split()}
+HELP["python3"] = ("python3", "--help-all")
+HELP["xclip"] = ("xclip", "-help")
+for tool, commands in {
+    "codex": "exec resume review login logout mcp plugin fork completion doctor sandbox features",
+    "cargo": "build check test run doc install update clean tree metadata fmt clippy",
+    "rustup": "toolchain component target run show update",
+    "starship": "init explain module prompt print-config timings",
+    "atuin": "search history stats status import init",
+    "zoxide": "add query remove edit init",
+    "ya": "pkg emit emit-to exec pub pub-to sub cache env",
+    "ya pkg": "list add delete install upgrade",
+    "ouch": "compress decompress list",
+    "tree-sitter": "parse test generate query highlight",
+    "conda": "create install list env run info",
+    "npm": "install ci run ls view outdated",
+}.items():
+    for command in commands.split():
+        topic = f"{tool} {command}"
+        HELP[topic] = (*topic.split(), "--help")
+for command in ("status diff log show branch switch restore add commit merge rebase fetch pull push "
+                "clone remote stash tag grep blame worktree reset config rev-parse init").split():
+    HELP["git " + command] = ("man", "1", "git-" + command)
+for name in ("ssh", "zsh", "tic", "infocmp", "tmux"):
+    HELP[name] = ("man", "1", name)
+HELP["kael-tmux"] = ("man", "1", "kael-tmux")
+ALIASES = {"l": "eza", "ll": "ls", "la": "ls", "lt": "eza", "lgit": "eza",
+           "z": "zoxide", "zi": "zoxide", "./git-local": "git"}
+
+
+def topics_for(name):
+    if name.startswith("kael-tmux ") and not name.startswith("kael-tmux task"):
+        name = "kael-tmux"
+    name = ALIASES.get(name, name)
+    return [t for t in HELP if t == name or t.startswith(name + " ")]
+
+
+def clean_help(text):
+    # Strip graphics, OSC, CSI and man-page overstrikes before showing output.
+    text = re.sub(r'\x1b[P_\]].*?(?:\x07|\x1b\\)', '', text, flags=re.S)
+    text = re.sub(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|.)|.\x08', '', text)
+    return "\n".join("".join(c for c in row.expandtabs() if c.isprintable()).rstrip()
+                     for row in text.splitlines()).strip()
+
+
+@lru_cache(maxsize=12)
+def local_help(topic):
+    args = HELP[topic]
+    env = dict(os.environ, TERM="dumb", NO_COLOR="1", MANPAGER="cat", PAGER="cat",
+               MANWIDTH="88", COLUMNS="88", npm_config_offline="true",
+               CARGO_NET_OFFLINE="true", GIT_PAGER="cat")
+    for key in ("TMUX", "TMUX_PANE", "TABBY_CONFIG_DIRECTORY", "TERM_PROGRAM", "COLORTERM"):
+        env.pop(key, None)
+    if topic in ("kael-tmux", "tmux"):
+        manual = Path(__file__).resolve().parent.parent / "share/man/man1/kael-tmux.1"
+        if not manual.is_file():
+            manual = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "kael-terminal/share/man/man1/kael-tmux.1"
+        if manual.is_file():
+            args = ("man", "-l", str(manual))
+        else:
+            args = ("man", "1", "tmux")
+    try:
+        result = subprocess.run(args, cwd="/", env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, errors="replace", timeout=4)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if result.returncode and not result.stdout:
+        return ""
+    return clean_help(result.stdout or result.stderr)
+
+
+def details(entry, size, example=0, preview=False):
+    hint = f"示例   {len(entry.examples)} 条   Enter 展开" if preview else f"示例   {example+1}/{len(entry.examples)}   [ ] 切换"
+    rows = [(entry.name, ACCENT), (entry.purpose, 0), ("", 0), ("用法", LABEL),
+            (entry.usage, INK), ("", 0), (hint, LABEL)]
+    for i, sample in enumerate(entry.examples[:2] if preview else entry.examples):
+        rows.append((("▸ " if i == example else "  ") + sample, ACCENT if i == example else INK))
+    rows.extend([("", 0), ("参数与操作", LABEL)])
+    rows.extend(("· " + note, 0) for note in entry.notes)
+    topics = topics_for(entry.name)
+    if topics:
+        rows.extend([("", 0), ("本机帮助   h", LABEL), ("  /  ".join(topics), SOFT)])
+    return [(part, color) for line, color in rows for part in wrap(line, size)]
+
+
+@lru_cache(maxsize=8)
+def manual_lines(topic, size):
+    text = local_help(topic) or "未找到对应的本机帮助，按 h 返回内置说明。"
+    return [(part, ACCENT if line.lstrip().startswith("-") or line.endswith(":") else 0)
+            for line in text.splitlines() for part in wrap(line, size)]
+
+
+def print_entry(entry):
+    print(f"[{entry.group}] {entry.name}  {entry.purpose}")
+    print(f"  用法  {entry.usage}\n  示例")
+    for example in entry.examples:
+        print(f"    $ {example}")
+    print("  参数与操作")
+    for note in entry.notes:
+        print(f"    · {note}")
+    topics = topics_for(entry.name)
+    if topics:
+        print("  本机帮助  kael --help-for 主题\n    " + "  /  ".join(topics))
+    print()
+
+
+class Display:
+    """Use curses for input and draw true-color terminals one dirty row at a time."""
+    def __init__(self, screen):
+        self.screen = screen
+        self.rgb = direct_color()
+        self.styles = None if self.rgb else palette()
+        self.previous = None
+        self.size = None
+
+    def begin(self):
+        size = self.screen.getmaxyx()
+        if size != self.size:
+            self.previous = None
+        self.size = size
+        if self.rgb:
+            self.frame = [[] for _ in range(size[0])]
+        else:
+            self.screen.erase()
+        return size
+
+    def put(self, y, x, text, color=0, limit=None):
+        h, w = self.size
+        room = min(w - x - 1, w if limit is None else limit)
+        if room < 1 or x < 0 or not 0 <= y < h:
+            return
+        text = fit(text, room)
+        if self.rgb:
+            self.frame[y].append((x, text, color))
+            return
+        try:
+            self.screen.addstr(y, x, text, self.styles[color])
+        except curses.error:
+            pass  # SIGWINCH during a draw
+
+    def read(self):
+        if self.rgb:
+            paint_rgb(self.screen, self.frame, self.previous)
+            self.previous = self.frame
+        else:
+            self.screen.refresh()
+        key = self.screen.get_wch()
+        if key == curses.KEY_RESIZE:
+            self.previous = None
+        return key
+
+
+def movement(key, rows):
+    return {curses.KEY_DOWN: 1, "j": 1, curses.KEY_UP: -1, "k": -1,
+            curses.KEY_NPAGE: rows, curses.KEY_PPAGE: -rows, " ": rows,
+            curses.KEY_HOME: -10**9, curses.KEY_END: 10**9}.get(key, 0)
+
+
+def edit(text, key):
+    if key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+        return text[:-1]
+    if isinstance(key, str) and key.isprintable() and len(text) < 120:
+        return text + key
+    return text
+
+
+ENTER = ("\n", "\r", curses.KEY_ENTER)
+
+
+def choose_topic(display, topics, current):
+    query = ""
+    index = current
+    while True:
+        h, w = display.begin()
+        rows = max(1, h - 4)
+        options = [i for i, name in enumerate(topics) if query.casefold() in name]
+        index = min(max(0, index), max(0, len(options) - 1))
+        display.put(0, 1, "◆ 本机帮助   /   " + query + "▏", ACCENT)
+        display.put(1, 1, "─" * max(0, w - 2), RULE)
+        start = max(0, min(index - rows // 2, len(options) - rows))
+        for y, i in enumerate(options[start:start+rows], 2):
+            selected = i == options[index]
+            display.put(y, 1, (" ▸ " if selected else "   ") + topics[i], ACTIVE if selected else INK)
+        if not options:
+            display.put(2, 1, "没有匹配项", SOFT)
+        display.put(h-1, 1, "输入筛选   ↑↓ 选择   Enter 打开   Esc 返回", SOFT)
+        key = display.read()
+        if key == "\x1b":
+            return None
+        if key in ENTER and options:
+            return options[index]
+        if isinstance(key, int) and key != curses.KEY_BACKSPACE:
+            index += movement(key, rows)
+        else:
+            query = "" if key == "\x15" else edit(query, key)
+            index = 0
+
+
+def read_entry(display, entry, native=False):
+    topics = topics_for(entry.name)
+    native = native and bool(topics)
+    put = display.put
+    editing = False
+    needle = ""
+    topic = example = scroll = match = 0
+    jump = False
+    while True:
+        h, w = display.begin()
+        size, rows = max(4, w - 5), max(1, h - 5)
+        if native:
+            title = f"本机帮助  /  {topics[topic]}   {topic+1}/{len(topics)}"
+            lines = manual_lines(topics[topic], size)
+        else:
+            title = f"{entry.group}  /  {entry.name}"
+            lines = details(entry, size, example)
+        hits = [i for i, (line, _) in enumerate(lines) if needle.casefold() in line.casefold()] if needle else []
+        if jump:
+            if hits:
+                match %= len(hits)
+                scroll = max(0, hits[match] - 2)
+            elif not needle and not native:
+                scroll = max(0, next((i for i, (s, _) in enumerate(lines) if s.startswith("▸ ")), 0) - 2)
+            jump = False
+        scroll = max(0, min(scroll, len(lines) - rows))
+        put(0, 1, "◆ " + title, ACCENT, w - 16)
+        put(0, w - 14, f"{scroll+1}/{len(lines)}", SOFT)
+        if needle or editing:
+            put(1, 1, "/ " + needle + ("▏" if editing else ""), INK, w - 15)
+            put(1, w - 13, f"{match+1 if hits else 0}/{len(hits)}", ACCENT)
+        elif native:
+            put(1, 1, "t 选主题   ← → 切换   h 内置说明", SOFT)
+        else:
+            put(1, 1, "[ ] 切换示例    p 打印当前示例" + ("    h 本机帮助   t 选主题" if topics else ""), SOFT)
+        put(2, 1, "─" * max(0, w - 2), RULE)
+        for y, (line, color) in enumerate(lines[scroll:scroll+rows], scroll):
+            if hits and hits[match] == y:
+                color = ACTIVE
+            put(3 + y - scroll, 2, line, color)
+        if len(lines) > rows:
+            put(3 + round(scroll * (rows - 1) / (len(lines) - rows)), w - 2, "┃", ACCENT)
+        put(h-2, 1, "─" * max(0, w - 2), RULE)
+        footer = ("Enter 确认   Esc 取消   Ctrl+U 清空" if editing else
+                  "/ 查找   n/N 跳转   PgUp/PgDn 翻页   Enter 返回   q 退出")
+        put(h-1, 1, footer if w > 55 else "/ 查找  n/N 跳转  ↵ 返回  q 退出", SOFT)
+        key = display.read()
+        if key == "\x15":
+            needle, match, scroll = "", 0, 0
+        elif editing:
+            if key in ENTER or key == "\x1b":
+                editing = False
+                if key == "\x1b":
+                    needle = ""
+            else:
+                needle = edit(needle, key)
+                jump, match = True, 0
+        elif key == "q":
+            return True, None
+        elif key in ENTER or key == "\x1b":
+            return False, None
+        elif key == "/":
+            needle, editing = "", True
+        elif key in ("n", "N") and hits:
+            match += 1 if key == "n" else -1
+            jump = True
+        elif key == "t" and topics:
+            chosen = choose_topic(display, topics, topic)
+            if chosen is not None:
+                topic, native = chosen, True
+                needle, scroll, match = "", 0, 0
+        elif key == "h" and topics:
+            native = not native
+            needle, scroll, match = "", 0, 0
+        elif key in ("[", "]", curses.KEY_LEFT, curses.KEY_RIGHT):
+            delta = -1 if key in ("[", curses.KEY_LEFT) else 1
+            needle, scroll, match = "", 0, 0
+            if native:
+                topic = (topic + delta) % len(topics)
+            else:
+                example = (example + delta) % len(entry.examples)
+                jump = True
+        elif key == "p" and not native:
+            return True, entry.examples[example]
+        else:
+            scroll += movement(key, rows)
+
+
+def browse(screen, query):
+    curses.set_escdelay(35)
+    try:
+        curses.curs_set(0)
+    except curses.error:
+        pass
+    display = Display(screen)
+    put = display.put
+    group = index = 0
+    editing = False
+    while True:
+        h, w = display.begin()
+        matches = search(query, group)
+        index = min(max(0, index), max(0, len(matches) - 1))
+        entry = matches[index] if matches else None
+
+        tall = h >= 20 and w >= 62
+        if tall:
+            for i, line in enumerate(LOGO):
+                put(i + 1, 2, line, (INK, ACCENT, SOFT)[i])
+            put(1, 28, "K A E L   /   T E R M I N A L", SOFT)
+            put(3, 28, f"命令手册   {len(ENTRIES):02} 条目   {len(GROUPS) - 1:02} 分类", DIM)
+            if w >= 82:
+                put(1, w - 21, "     ·      ✦  ", DIM)
+                put(2, w - 21, "✧ ── ◆ ────── ◇", SOFT)
+                put(3, w - 21, "  ·      ✧    ·", DIM)
+        else:
+            put(0, 1, f"◆ KAEL   /   {GROUPS[group]}   {len(matches)}", ACCENT)
+
+        top = 5 if tall else 1
+        pos = 1
+        if w >= sum(width(name) + 2 for name in GROUPS) + 2:
+            for i, name in enumerate(GROUPS):
+                put(top, pos, f" {name} ", ACTIVE if i == group else DIM)
+                pos += width(name) + 2
+            top += 1
+        elif tall:
+            put(top, 1, f"‹  {GROUPS[group]}  ›", ACCENT)
+            top += 1
+        prompt = query + ("▏" if editing else "")
+        while width(prompt) > max(1, w - 20) and prompt:
+            prompt = prompt[1:]
+        put(top, 1, " / ", LABEL if editing else SOFT)
+        put(top, 4, prompt or "搜索命令、参数或用途", 0 if prompt else DIM, w - 16)
+        put(top, w - 11, f"{index + bool(entry):02} / {len(matches):02}", ACCENT)
+        put(top + 1, 1, "─" * max(0, w - 2), RULE)
+        top += 2
+        rows = max(1, h - top - 2)
+        split = w >= 74 and rows >= 7
+        left = min(43, w * 2 // 5) if split else w - 1
+        if not entry:
+            put(top, 2, "没有匹配项，Ctrl+U 重置", LABEL)
+        else:
+            start = max(0, min(index - rows // 2, len(matches) - rows))
+            for y, item in enumerate(matches[start:start + rows], top):
+                active = item is entry
+                text = (" ▸ " if active else "   ") + item.name
+                if not split and w > 46:
+                    text = text.ljust(29) + "  " + item.purpose
+                put(y, 1, text.ljust(left - 1), ACTIVE if active else 0, left - 1)
+                if split:
+                    put(y, left, "│", RULE)
+        if entry and split:
+            x = left + 3
+            lines = details(entry, max(4, w - x - 2), preview=True)
+            for y, (line, color) in enumerate(lines[:rows], top):
+                put(y, x, line, color)
+            if len(lines) > rows:
+                put(top, w - 2, "┃", ACCENT)
+        put(h - 2, 1, "─" * max(0, w - 2), RULE)
+        footer = ("Enter 确认   Esc 返回   Ctrl+U 清空" if editing else
+                  "/ 搜索  Tab 分类  ↑↓ 选择  Enter 详情  h 帮助  p 打印  q 退出")
+        put(h - 1, 1, footer if w >= 63 else "/ 搜索  Tab 分类  ↵ 详情  h 帮助  q 退出", SOFT)
+        key = display.read()
+        if key == "\x15":
+            query, group, index = "", 0, 0
+        elif editing:
+            if key in ENTER or key == "\x1b":
+                editing = False
+            else:
+                query = edit(query, key)
+            index = 0
+        elif key == "q":
+            return
+        elif key == "\x1b":
+            if not query and not group:
+                return
+            query, group, index = "", 0, 0
+        elif key == "/":
+            editing = True
+        elif key == "p" and entry:
+            return entry.example
+        elif (key in ENTER or key == "h") and entry:
+            done, sample = read_entry(display, entry, key == "h")
+            if done:
+                return sample
+        elif key in ("\t", curses.KEY_BTAB, curses.KEY_LEFT, curses.KEY_RIGHT):
+            group = (group + (1 if key in ("\t", curses.KEY_RIGHT) else -1)) % len(GROUPS)
+            index = 0
+        else:
+            index += movement(key, rows)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="kael", description="Kael Terminal · 离线命令手册")
+    parser.add_argument("query", nargs="*", help="命令名、用途或关键词")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--list", action="store_true", help="以纯文本列出匹配项")
+    mode.add_argument("--json", action="store_true", help="以 JSON 导出匹配项")
+    mode.add_argument("--help-for", metavar="主题", help="读取本机帮助，如 'git log' 或 'codex exec'")
+    args = parser.parse_args()
+    if not sys.stdout.isatty():
+        # A pager or head may close its end of the pipe before the last page.
+        import signal
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    if args.help_for is not None:
+        topic = " ".join([args.help_for, *args.query]).strip()
+        if topic in HELP:
+            text = local_help(topic)
+            if text:
+                print(text)
+                return
+            print("本机帮助不可用，显示内置说明。", file=sys.stderr)
+            topic = topic.split()[0]
+        entry = next((e for e in ENTRIES if e.name == topic), None)
+        if not entry:
+            parser.error("未知帮助主题，请用 kael --list 查看目录")
+        print_entry(entry)
+        return
+    query = "".join(c for c in " ".join(args.query) if c.isprintable())
+    if not (args.list or args.json) and sys.stdin.isatty() and sys.stdout.isatty() and os.getenv("TERM", "dumb") != "dumb":
+        locale.setlocale(locale.LC_ALL, "")
+        try:
+            example = curses.wrapper(browse, query)
+        except curses.error:
+            pass  # Unknown terminfo: use the same plain output as a pipe.
+        else:
+            if example:
+                print(example)
+            return
+    entries = search(query)
+    if args.json:
+        records = []
+        for entry in entries:
+            record = asdict(entry)
+            if topics := topics_for(entry.name):
+                record["topics"] = topics
+            records.append(record)
+        print(json.dumps(records, ensure_ascii=False, indent=2))
+    else:
+        for entry in entries:
+            print_entry(entry)
+        if not entries:
+            print("没有匹配项", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, BrokenPipeError):
+        pass

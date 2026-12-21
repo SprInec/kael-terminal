@@ -20,7 +20,6 @@ work=$(mktemp -d)
 ./vendor/gitoui/build.sh "$work/gitoui"
 python3 tests/gitoui-interaction.py "$work/gitoui"
 python3 tests/gitoui-interaction.py "$work/gitoui" sixel
-python3 tests/gitoui-interaction.py "$work/gitoui" kitty-unicode
 python3 tests/gitoui-popup-borders.py "$work/gitoui"
 python3 tests/gitoui-redraw.py "$work/gitoui"
 ```

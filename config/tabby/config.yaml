@@ -320,10 +320,10 @@ terminal:
   rightClick: 'off'
   cursor: underline
   cursorBlink: true
-  font: Kael Starship Prompt Icons,SauceCodePro Nerd Font Mono,Liberation Mono
+  font: Kael Starship Prompt Icons,Liberation Mono
   sixel: true
 appearance:
-  colorSchemeMode: auto
+  colorSchemeMode: dark
   css: |
     terminaltab > .content {
       margin: 6px 6px 4px !important;

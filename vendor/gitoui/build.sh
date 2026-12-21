@@ -32,7 +32,6 @@ for patch in \
     terminal-graph-antialiasing.patch \
     compact-footer.patch \
     utf8-dialog-input.patch \
-    kitty-rendering.patch \
     kael-workspace.patch \
     sixel-cell-size.patch \
     graph-dimming.patch

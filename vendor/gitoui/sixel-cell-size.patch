@@ -28,7 +28,7 @@
      fn prepare_render(&mut self, terminal: &mut DefaultTerminal) -> Result<bool, std::io::Error> {
          let area: Rect = terminal.size()?.into();
          let resized = self.last_frame.as_ref().is_some_and(|b| b.area != area);
-@@ -2488,19 +2500,12 @@
+@@ -2488,19 +2500,15 @@
                  v.as_mut_list_state().reset_graph_viewport();
              }
          }
@@ -48,9 +48,27 @@
 +        if self.ctx.image_protocol.paints_into_cells() {
 +            if let View::List(v) = &mut self.view {
 +                if let Some(pixels) = Self::changed_cell_pixels() {
++                    // A taller SIXEL can leave pixels below the last graph row.
++                    // Clear the old raster before drawing at the new cell size.
++                    self.pending_clear = true;
 +                    crate::protocol::set_cell_pixels(Some(pixels));
 +                    v.as_mut_list_state()
 +                        .refresh_graph_metrics(&self.ctx.graph_color_set);
                  }
              }
          }
+--- a/src/protocol.rs
++++ b/src/protocol.rs
+@@ -90,4 +90,12 @@
+ fn sixel_from(get: &impl Fn(&str) -> Option<String>) -> bool {
+     get("TERM").is_some_and(|t| t.contains("sixel"))
++        || get("TMUX").is_some_and(|info| {
++            info.rsplitn(3, ',')
++                .nth(2)
++                .is_some_and(|socket| socket.ends_with("/kael-borders-sixel"))
++        })
++        || (!tmux_from(get)
++            && (get("TERM_PROGRAM").is_some_and(|tp| tp.eq_ignore_ascii_case("tabby"))
++                || get("TABBY_CONFIG_DIRECTORY").is_some_and(|dir| !dir.is_empty())))
+         || get("TERM_PROGRAM").is_some_and(|tp| tp == "wezterm")
+ }

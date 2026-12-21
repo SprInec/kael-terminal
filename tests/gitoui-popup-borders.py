@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory() as tmp:
         # image columns and any dates or live status text.
         return [row[17:42] for row in capture()[5:20]]
 
-    for renderer in sys.argv[2:] or ("ascii", "sixel", "kitty-unicode", "kitty"):
+    for renderer in sys.argv[2:] or ("ascii", "sixel"):
         try:
             tm(
                 "new",

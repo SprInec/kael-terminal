@@ -1,3 +1,2 @@
 # Unified diff context lines contain significant leading whitespace.
 vendor/tmux/kael.patch -whitespace
-vendor/codex/responsive-sixel-sidebar.patch -whitespace

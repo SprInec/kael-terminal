@@ -5,15 +5,17 @@ desktop=1
 terminal=tabby
 dry_run=0
 use_apt=1
+incremental=0
 for argument in "$@"; do
     case "$argument" in
+        --incremental) incremental=1; use_apt=0 ;;
         --headless) desktop=0 ;;
-        --terminal=tabby|--terminal=kitty|--terminal=both) terminal=${argument#*=} ;;
+        --terminal=tabby) terminal=${argument#*=} ;;
         --dry-run) dry_run=1 ;;
         --skip-apt) use_apt=0 ;;
         --with-sshub) : ;; # SSHub is now built by default; keep old commands working.
         -h|--help)
-            echo '用法：./bootstrap.sh [--terminal=tabby|kitty|both] [--headless] [--dry-run] [--skip-apt]'
+            echo '用法：./bootstrap.sh [--terminal=tabby] [--headless] [--dry-run] [--skip-apt]'
             exit 0
             ;;
         *) echo "未知参数：$argument" >&2; exit 2 ;;
@@ -43,22 +45,62 @@ if (( desktop )); then
     packages+=(fontconfig fonts-liberation xclip wl-clipboard chafa)
 fi
 tabby_version=1.0.238
-kitty_version=0.51.1
 codex_version=0.171.0
 rust_version=1.97.1
 rust_minimum=1.90.0
 release_manifest="$root/libexec/releases.tsv"
-deploy_args=(--tudo-official --terminal "$terminal")
+deploy_args=(--bootstrap --tudo-official --terminal "$terminal")
 if (( !desktop )); then
     deploy_args+=(--headless)
+fi
+data="${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal"
+if (( incremental )); then
+    deploy_args+=(--incremental)
+fi
+
+# Hash build inputs independently so a change to one tool cannot rebuild the others.
+registry=
+declare -A fingerprints
+builds=()
+for component in tmux gitoui sshub; do
+    digest=$(cd "$root/vendor/$component" &&
+        find . -type f ! -name '*.md' -print0 | sort -z | xargs -0 sha256sum | sha256sum)
+    fingerprints[$component]=${digest%% *}
+    stamp="$data/bin/$component.inputs"
+    if (( !incremental )) || [[ ! -x $data/bin/$component || ! -f $stamp ||
+        $(cat "$stamp") != "${fingerprints[$component]}" ]]; then
+        builds+=("$component")
+    fi
+done
+if (( desktop )); then
+    plugins="$root/config/tabby/plugins"
+    hash=$(cd "$plugins" && sha256sum package.json package-lock.json | sha256sum)
+    registry="$data/opt/tabby-plugins-${hash%% *}"
+fi
+if (( incremental && dry_run )); then
+    for component in "${builds[@]}"; do echo "需要构建 $component"; done
+    while read -r tool arch checksum url; do
+        [[ $arch == "$machine" && $tool != tabby ]] || continue
+        [[ -d $data/opt/$tool-$checksum ]] || echo "检查工具 $tool"
+    done < "$release_manifest"
+    if [[ $("$data/bin/codex" --version 2>/dev/null || :) != "codex-cli $codex_version" ]]; then
+        echo "需要安装 Codex CLI $codex_version"
+    fi
+    if [[ -n ${registry:-} ]]; then
+        if [[ -d $registry ]]; then
+            deploy_args+=(--tabby-modules "$registry/node_modules")
+        else
+            echo '需要安装 Tabby 插件依赖'
+        fi
+    fi
+    exec "$root/install.sh" --dry-run "${deploy_args[@]}"
 fi
 if (( dry_run )); then
     if (( use_apt )); then
         printf 'APT 依赖：%s\n' "${packages[*]}"
     fi
-    awk -v machine="$machine" -v desktop="$desktop" -v terminal="$terminal" \
-        '$2 == machine && ($1 != "tabby" && $1 != "kitty" ||
-          desktop && (terminal == "both" || $1 == terminal)) { print $1, $4 }' "$release_manifest"
+    awk -v machine="$machine" -v desktop="$desktop" \
+        '$2 == machine && ($1 != "tabby" || desktop) { print $1, $4 }' "$release_manifest"
     printf '优先复用 Rust/Cargo %s+，否则自动安装 Kael 专用工具链 %s。\n' "$rust_minimum" "$rust_version"
     printf '构建定制 tmux、Gitoui 和 SSHub，安装 Codex %s。\n' "$codex_version"
     exec "$root/install.sh" --dry-run "${deploy_args[@]}"
@@ -74,7 +116,7 @@ if (( use_apt )); then
     "${sudo_cmd[@]}" apt-get update
     "${sudo_cmd[@]}" apt-get install -y "${packages[@]}"
 fi
-if ! command -v pkg-config >/dev/null || ! pkg-config --exists dbus-1; then
+if [[ " ${builds[*]} " == *" sshub "* ]] && { ! command -v pkg-config >/dev/null || ! pkg-config --exists dbus-1; }; then
     echo '构建 SSHub 需要 pkg-config 和 libdbus-1-dev。' >&2
     exit 1
 fi
@@ -84,7 +126,7 @@ if ! command -v zsh >/dev/null; then
     echo '未找到 zsh，请先安装并确保它在 PATH 中。' >&2
     exit 1
 fi
-if (( desktop && !use_apt )) && [[ $terminal == tabby || $terminal == both ]] && ! command -v tabby >/dev/null; then
+if (( desktop && !use_apt && !incremental )) && ! command -v tabby >/dev/null; then
     echo '使用 --skip-apt 时请预装 Tabby，或同时指定 --headless。' >&2
     exit 1
 fi
@@ -92,7 +134,6 @@ fi
 "$root/install.sh" --help >/dev/null
 
 stage='准备安装目录'
-data="${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/kael-terminal/downloads"
 mkdir -p "$data/bin" "$data/opt" "$cache"
 exec 9>"$data/bootstrap.lock"
@@ -159,11 +200,18 @@ prepare_rust() {
 }
 
 stage='准备 Rust 和 Cargo'
-prepare_rust
+if [[ " ${builds[*]} " == *" gitoui "* || " ${builds[*]} " == *" sshub "* ]]; then
+    prepare_rust
+fi
 
 link_command() {
     local target=$1 name=$2
-    ln -sfnT -- "$target" "$data/bin/$name"
+    link_if_changed "$target" "$data/bin/$name"
+}
+
+link_if_changed() {
+    if [[ $(readlink "$2" || :) == "$1" ]]; then return; fi
+    ln -sfnT -- "$1" "$2"
 }
 
 install_binary() {
@@ -181,15 +229,9 @@ while read -r tool architecture checksum url; do
     [[ $architecture == "$machine" ]] || continue
     stage="安装 $tool"
     if [[ $tool == tabby ]]; then
-        (( desktop && use_apt )) && [[ $terminal == tabby || $terminal == both ]] || continue
+        (( desktop && use_apt )) || continue
         if [[ $(dpkg-query -W -f='${Version}' tabby-terminal 2>/dev/null || :) == "$tabby_version" ]] &&
            command -v tabby >/dev/null; then
-            continue
-        fi
-    fi
-    if [[ $tool == kitty ]]; then
-        (( desktop )) && [[ $terminal == kitty || $terminal == both ]] || continue
-        if [[ $(kitty --version 2>/dev/null || :) == "kitty $kitty_version "* ]]; then
             continue
         fi
     fi
@@ -211,9 +253,6 @@ while read -r tool architecture checksum url; do
             *) tar -xf "$asset" -C "$extraction" ;;
         esac
         case "$tool" in
-            kitty)
-                cp -a "$extraction"/. "$staged/"
-                ;;
             node)
                 cp -a "$extraction"/node-v*/. "$staged/"
                 ;;
@@ -234,10 +273,6 @@ while read -r tool architecture checksum url; do
         mv -T -- "$staged" "$release"
     fi
     case "$tool" in
-        kitty)
-            link_command "$release/bin/kitty" kitty
-            link_command "$release/bin/kitten" kitten
-            ;;
         node)
             link_command "$release/bin/node" node
             link_command "$release/bin/npm" npm
@@ -249,9 +284,9 @@ while read -r tool architecture checksum url; do
         ouch)
             link_command "$release/ouch" ouch
             mkdir -p "$data/share/zsh/site-functions" "$data/share/man/man1"
-            ln -sfnT -- "$release/completions/_ouch" "$data/share/zsh/site-functions/_ouch"
+            link_if_changed "$release/completions/_ouch" "$data/share/zsh/site-functions/_ouch"
             for page in ouch ouch-compress ouch-decompress ouch-list; do
-                ln -sfnT -- "$release/man/man1/$page.1" "$data/share/man/man1/$page.1"
+                link_if_changed "$release/man/man1/$page.1" "$data/share/man/man1/$page.1"
             done
             ;;
         *) link_command "$release/$tool" "$tool" ;;
@@ -268,18 +303,15 @@ if [[ $("$data/bin/codex" --version 2>/dev/null || :) != "codex-cli $codex_versi
     npm install --global --prefix "$data" --no-audit --no-fund "@openai/codex@$codex_version"
 fi
 
-stage='构建定制 tmux'
-"$root/vendor/tmux/build.sh" "$data/bin/tmux"
-stage='构建 Gitoui'
-"$root/vendor/gitoui/build.sh" "$data/bin/gitoui"
-stage='构建 SSHub'
-"$root/vendor/sshub/build.sh" "$data/bin/sshub"
-if (( desktop )) && [[ $terminal == tabby || $terminal == both ]]; then
+for component in "${builds[@]}"; do
+    stage="构建 $component"
+    echo "$stage"
+    "$root/vendor/$component/build.sh" "$data/bin/$component"
+    printf '%s\n' "${fingerprints[$component]}" > "$work/$component.inputs"
+    mv -fT "$work/$component.inputs" "$data/bin/$component.inputs"
+done
+if (( desktop )); then
     stage='安装 Tabby 插件'
-    plugins="$root/config/tabby/plugins"
-    hash=$(cd "$plugins" && find package.json package-lock.json local -type f -print0 |
-        sort -z | xargs -0 sha256sum | sha256sum)
-    registry="$data/opt/tabby-plugins-${hash%% *}"
     if [[ ! -d $registry ]]; then
         mkdir "$work/tabby-plugins"
         cp -a "$plugins/package.json" "$plugins/package-lock.json" "$plugins/local" "$work/tabby-plugins/"

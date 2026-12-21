@@ -73,7 +73,26 @@ done""")
         self.assertFalse((self.home / ".local").exists())
         self.assertFalse((self.home / "events").exists())
         self.assertIn("cargo 1.97.1", self.bootstrap())
-        self.assertTrue((self.home / ".config/tabby/config.yaml").exists())
+        config = self.home / ".config"
+        tabby = (config / "tabby/config.yaml").read_text()
+        self.assertIn("font: Kael Starship Prompt Icons,Liberation Mono\n", tabby)
+        self.assertIn("name: Tabby Default\n", tabby)
+        self.assertIn("colorSchemeMode: dark", tabby)
+        plugin = config / "tabby/plugins/node_modules/tabby-tmux-capsule-alignment"
+        for script_name in ("gitoui-icons.js", "codex-input.js", "codex-meters.js"):
+            self.assertTrue((plugin / script_name).is_file())
+        gitoui = (config / "gitoui/config.toml").read_text()
+        self.assertIn('theme = "kael-tmux"', gitoui)
+        self.assertIn('graph_enabled = true', gitoui)
+        self.assertTrue((config / "gitoui/themes/kael-tmux.toml").is_file())
+        codex = (self.home / ".codex/config.toml").read_text()
+        self.assertIn("sidebar_width_percent = 49", codex)
+        provider = self.home / ".codex/statusline/ada-usage-statusline/statusline.py"
+        self.assertTrue(provider.is_file())
+        self.assertIn(str(provider), codex)
+        self.assertFalse((self.home / ".local/share/kael-terminal/codex-tabby-preview.py").exists())
+        self.assertNotIn("function codex()", (config / "kael-terminal/terminal-tools.zsh").read_text())
+        self.assertTrue((self.home / ".local/share/kael-terminal/bin/kael").is_file())
         self.assertIn("配置已是当前版本", self.bootstrap())
         self.assertEqual((self.home / "events").read_text().splitlines(),
                          ["update", "install", "installed", "update", "install"])
@@ -103,3 +122,61 @@ done""")
         output = self.bootstrap("--skip-apt", "--headless", success=False)
         self.assertIn("SHA-256", output)
         self.assertFalse((self.home / ".zshrc").exists())
+
+    def test_incremental_builds_only_changed_component(self):
+        for name in ("tmux", "gitoui", "sshub"):
+            script(self.home / f"vendor/{name}/build.sh", f"""
+echo {name} >> "$HOME/builds"
+touch "$1"
+chmod +x "$1"
+""")
+        self.bootstrap("--headless")
+        log = self.home / "builds"
+        self.assertEqual(log.read_text().splitlines(), ["tmux", "gitoui", "sshub"])
+        log.write_text("")
+        self.bootstrap("--headless", "--incremental")
+        self.assertEqual(log.read_text(), "")
+        (self.home / "vendor/gitoui/render.patch").touch()
+        self.assertIn("需要构建 gitoui", self.bootstrap("--headless", "--incremental", "--dry-run"))
+        self.assertEqual(log.read_text(), "")
+        self.bootstrap("--headless", "--incremental")
+        self.assertEqual(log.read_text(), "gitoui\n")
+        self.assertEqual((self.home / "events").read_text().splitlines(),
+                         ["update", "install", "installed"])
+
+    def test_uninstall_restores_initial_config_and_preserves_local_edits(self):
+        original = self.home / ".config/gitoui/config.toml"
+        original.parent.mkdir(parents=True)
+        original.write_text("# before Kael\n")
+        zsh = self.home / ".zshrc"
+        zsh.write_text("export ORIGINAL=yes\n")
+        self.bootstrap("--headless")
+        self.bootstrap("--headless")
+        zsh.write_text(zsh.read_text() + "export AFTER=yes\n")
+        local = self.home / ".codex/config.toml"
+        local.write_text("# user edit\n")
+        private = self.home / ".local/share/kael-terminal"
+        binary = private / "bin/kael"
+        extra = private / "bin/my-script"
+        extra.touch()
+        link = private / "bin/node"
+        package = private / "opt" / ("node-" + "a" * 64)
+        package.mkdir()
+        (package / "node").touch()
+        link.symlink_to(package / "node")
+
+        def uninstall(*options):
+            return subprocess.check_output([ROOT / "uninstall.sh", *options], env=self.env, text=True)
+
+        self.assertIn(str(binary), uninstall("--dry-run"))
+        self.assertTrue(binary.exists())
+        self.assertTrue(link.exists())
+        self.assertIn("保留本地修改", uninstall())
+        self.assertFalse(binary.exists())
+        self.assertFalse(link.is_symlink())
+        self.assertFalse(package.exists())
+        self.assertTrue(extra.exists())
+        self.assertEqual(original.read_text(), "# before Kael\n")
+        self.assertEqual(local.read_text(), "# user edit\n")
+        self.assertEqual(zsh.read_text(), "export ORIGINAL=yes\n\nexport AFTER=yes\n")
+        self.assertIn("没有活动", uninstall())

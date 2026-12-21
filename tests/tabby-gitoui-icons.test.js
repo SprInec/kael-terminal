@@ -87,3 +87,27 @@ test('bookmarks follow the text center for inline and sidebar tags at different 
         assert.deepEqual(centers, [[28 * scale, 44 * scale], [28 * scale, 71.5 * scale]]);
     }
 });
+
+test('Comparison uses half-opacity teal only in Gitoui on transparent Canvas', () => {
+    let text = '◆ gitoui', saved;
+    const fills = [];
+    const ctx = { fillStyle: '#2d7870', save() { saved = this.fillStyle; },
+        restore() { this.fillStyle = saved; } };
+    const layer = { _ctx: ctx, _alpha: true, _fillCells() { fills.push(ctx.fillStyle); } };
+    const original = layer._fillCells;
+    const term = { rows: 1, buffer: { active: { type: 'alternate', viewportY: 0,
+        getLine: () => ({ translateToString: () => text, getCell: () => ({
+            isBgRGB: () => true, getBgColor: () => 0x2d7870, isInverse: () => false }) }) } } };
+    const dims = { device: { cell: { width: 8, height: 25 } }, css: { cell: { height: 25 } } };
+    const render = () => withGitouiIcons(term, layer, dims, () => layer._fillCells(0, 0, 12, 1));
+    render();
+    text = ' Comparison: ';
+    render();
+    text = 'unrelated';
+    render();
+    layer._alpha = false;
+    text = '◆ gitoui';
+    render();
+    assert.deepEqual(fills, ['rgba(66, 217, 200, 0.5)', 'rgba(66, 217, 200, 0.5)', '#2d7870', '#2d7870']);
+    assert.equal(layer._fillCells, original);
+});

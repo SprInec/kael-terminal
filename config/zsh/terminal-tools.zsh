@@ -2,10 +2,6 @@
 [[ -o interactive ]] || return 0
 [[ -z ${_kael_terminal_loaded-} ]] || return 0
 typeset -g _kael_terminal_loaded=1
-if [[ ${TERM_PROGRAM:l} == kitty || ${TMUX-} == */kael-borders-kitty,* ||
-      ( -z ${TERM_PROGRAM-} && -n ${KITTY_WINDOW_ID-} ) ]]; then
-  unset NO_COLOR TABBY_CONFIG_DIRECTORY
-fi
 typeset -g _kael_config="${XDG_CONFIG_HOME:-$HOME/.config}"
 typeset -g _kael_data="${XDG_DATA_HOME:-$HOME/.local/share}"
 
@@ -87,18 +83,9 @@ if (( $+commands[zoxide] )); then
   eval "$(zoxide init zsh)"
 fi
 if (( $+commands[starship] )); then
-  if [[ -z ${STARSHIP_CONFIG-} || ${STARSHIP_CONFIG-} == "$_kael_config/starship.toml" ||
-        ${STARSHIP_CONFIG-} == "$_kael_config/starship-kitty.toml" ]]; then
-    if [[ ${TERM_PROGRAM:l} == kitty || ${TMUX-} == */kael-borders-kitty,* ||
-          ( -z ${TERM_PROGRAM-} && -n ${KITTY_WINDOW_ID-} ) ]]; then
-      STARSHIP_CONFIG="$_kael_config/starship-kitty.toml"
-    else
-      STARSHIP_CONFIG="$_kael_config/starship.toml"
-    fi
-  fi
-  export STARSHIP_CONFIG
+  export STARSHIP_CONFIG="${STARSHIP_CONFIG:-$_kael_config/starship.toml}"
   eval "$(starship init zsh)"
-  if [[ -n ${TMUX_PANE-} && ( ${TMUX-} == */kael-borders,* || ${TMUX-} == */kael-borders-sixel,* || ${TMUX-} == */kael-borders-kitty,* ) ]]; then
+  if [[ -n ${TMUX_PANE-} && ( ${TMUX-} == */kael-borders,* || ${TMUX-} == */kael-borders-sixel,* ) ]]; then
     _kael_tmux_set_prompt_failure() {
       local failed=$1
       [[ ${_kael_tmux_prompt_failed-} != "$failed" ]] || return 0
@@ -138,21 +125,9 @@ fi
 # Use a dedicated socket outside tmux and keep commands on the same socket inside it.
 if [[ -x "${KAEL_TMUX_BIN:-$_kael_data/kael-terminal/bin/tmux}" ]]; then
   case "${TMUX-}" in
-    ''|*/kael-borders,*|*/kael-borders-sixel,*|*/kael-borders-kitty,*) alias tmux='kael-tmux' ;;
+    ''|*/kael-borders,*|*/kael-borders-sixel,*) alias tmux='kael-tmux' ;;
   esac
 fi
-
-function codex() {
-  local preview="$_kael_data/kael-terminal/codex-tabby-preview.py"
-  if [[ -t 0 && -t 1 && -r "$preview" ]] &&
-     [[ ${TERM_PROGRAM:l} == tabby || -n ${TABBY_CONFIG_DIRECTORY-} ||
-        ${TERM_PROGRAM:l} == kitty || -n ${KITTY_WINDOW_ID-} ||
-        ${TMUX-} == */kael-borders-sixel,* || ${TMUX-} == */kael-borders-kitty,* ]]; then
-    command python3 "$preview" --terminal-default "$@"
-  else
-    command codex "$@"
-  fi
-}
 
 [[ ! -r "$_kael_config/kael-terminal/local.zsh" ]] ||
   source "$_kael_config/kael-terminal/local.zsh"

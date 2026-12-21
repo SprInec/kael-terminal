@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tarfile
 from dataclasses import dataclass
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +33,6 @@ XDG_DATA = location("XDG_DATA_HOME", HOME / ".local/share")
 XDG_STATE = location("XDG_STATE_HOME", HOME / ".local/state")
 CODEX = location("CODEX_HOME", HOME / ".codex")
 TABBY = location("TABBY_CONFIG_DIRECTORY", XDG_CONFIG / "tabby")
-KITTY = location("KITTY_CONFIG_DIRECTORY", XDG_CONFIG / "kitty")
 ATUIN = location("ATUIN_CONFIG_DIR", location("ATUIN_HOME", HOME / ".atuin"))
 SSHUB = location("SSHUB_CONFIG_DIR", location(
     "SSH_LAUNCHER_CONFIG_DIR",
@@ -149,7 +149,6 @@ def nvim_config_files():
     for relative in ("lazy-lock.json", "lua/config/lazy.lua", "lua/config/options.lua",
                      "lua/plugins/appearance.lua", "lua/plugins/editor.lua",
                      "lua/plugins/markdown.lua", "lua/kael/markdown-sixel.lua",
-                     "lua/kael/markdown-kitty-tmux.lua",
                      "lua/kael/markdown-math.lua", "lua/kael/render-markdown-math.cjs", *extensions):
         mapping[f"nvim/{relative}"] = nvim / relative
     return mapping
@@ -170,11 +169,19 @@ def yazi_plugin_settings(directory):
     return settings
 
 
-def config_files(headless, tabby_modules, tudo_official=False, terminal="tabby"):
+def tmux_manual():
+    # Use the manual shipped with the same source snapshot as the custom build.
+    archive = ROOT / "vendor/tmux/independent-borders.tar.gz"
+    with tarfile.open(archive, "r:gz") as package:
+        for member in package:
+            if member.isfile() and member.name.endswith("/tmux.1"):
+                with package.extractfile(member) as source:
+                    return File(DATA / "share/man/man1/kael-tmux.1", source.read())
+    raise ValueError(f"缺少 tmux 手册：{archive}")
+
+
+def config_files(headless, tabby_modules, tudo_official=False):
     zsh = os.path.abspath(shutil.which("zsh") or "/usr/bin/zsh")
-    kitty_bin = shutil.which("kitty", path=str(DATA / "bin") + os.pathsep + os.environ.get("PATH", ""))
-    kitty_icon = (Path(kitty_bin).resolve().parent.parent / "share/icons/hicolor/256x256/apps/kitty.png"
-                  if kitty_bin else None)
     tokens = {
         "@@TMUX_STATUS@@": tmux_quote(XDG_CONFIG / "tmux/status.conf"),
         "@@TMUX_BASE@@": tmux_quote(HOME / ".tmux.conf"),
@@ -182,17 +189,17 @@ def config_files(headless, tabby_modules, tudo_official=False, terminal="tabby")
         "@@TMUX_SESSIONX@@": tmux_quote(DATA / "plugins/tmux-sessionx/sessionx.tmux"),
         "@@ZSH@@": tmux_quote(zsh),
         '"@@TABBY_ZSH@@"': json.dumps(zsh, ensure_ascii=False),
-        "@@KITTY_ZSH@@": zsh,
-        "@@KITTY_BIN@@": kitty_bin or "",
-        "@@KITTY_ICON@@": str(kitty_icon) if kitty_icon else "",
         "@@ADA_PYTHON@@": json.dumps(shutil.which("/usr/bin/python3") or "python3"),
         "@@ADA_SCRIPT@@": json.dumps(str(CODEX / "statusline/ada-usage-statusline/statusline.py"),
                                     ensure_ascii=False),
     }
     files = [
         File(ZSHRC, managed_zshrc(), 0o600),
+        File(DATA / "bin/kael", (ROOT / "bin/kael").read_bytes(), 0o755),
         File(DATA / "bin/kael-tmux", (ROOT / "bin/kael-tmux").read_bytes(), 0o755),
     ]
+    if (ROOT / "vendor/tmux/independent-borders.tar.gz").is_file():
+        files.append(tmux_manual())
     sessionx = ROOT / "vendor/tmux-sessionx"
     for source in sorted((sessionx / "scripts").glob("*.sh")):
         files.append(File(DATA / "plugins/tmux-sessionx/scripts" / source.name,
@@ -226,7 +233,6 @@ def config_files(headless, tabby_modules, tudo_official=False, terminal="tabby")
         "tmux/tmux.conf": HOME / ".tmux.conf",
         "tmux/status.conf": XDG_CONFIG / "tmux/status.conf",
         "tmux/independent-borders.conf": XDG_CONFIG / "tmux/independent-borders.conf",
-        "tmux/kitty.conf": XDG_CONFIG / "tmux/kitty.conf",
         "tmux/status.py": XDG_CONFIG / "tmux/status.py",
         "tmux/monitor.py": XDG_CONFIG / "tmux/monitor.py",
         "tmux/palette.py": XDG_CONFIG / "tmux/palette.py",
@@ -235,7 +241,6 @@ def config_files(headless, tabby_modules, tudo_official=False, terminal="tabby")
         "starship/git-host.py": XDG_CONFIG / "starship/git-host.py",
         "codex/config.toml": CODEX / "config.toml",
         "codex/ada-statusline.py": CODEX / "statusline/ada-usage-statusline/statusline.py",
-        "codex/codex-tabby-preview.py": DATA / "codex-tabby-preview.py",
         "yazi/yazi.toml": XDG_CONFIG / "yazi/yazi.toml",
         "yazi/theme.toml": XDG_CONFIG / "yazi/theme.toml",
         "yazi/init.lua": XDG_CONFIG / "yazi/init.lua",
@@ -248,31 +253,22 @@ def config_files(headless, tabby_modules, tudo_official=False, terminal="tabby")
     }
     mapping.update(nvim_config_files())
     if not headless:
-        if terminal in ("tabby", "both"):
-            mapping["tabby/config.yaml"] = TABBY / "config.yaml"
-            for source in sorted(PLUGINS.rglob("*")):
-                relative = source.relative_to(PLUGINS)
-                if source.is_file() and "node_modules" not in relative.parts:
-                    mapping[str(source.relative_to(CONFIG))] = TABBY / "plugins" / relative
-            for name, dependency in tabby_dependencies().items():
-                target = TABBY / "plugins/node_modules" / name
-                if dependency.startswith("file:"):
-                    if target.is_dir() and not target.is_symlink():
-                        raise ValueError(f"本地 Tabby 插件目录与托管链接冲突：{target}")
-                    files.append(File(target, link=f"../local/{name}"))
-                elif tabby_modules and (target.is_symlink() or not target.is_dir()):
-                    source = tabby_modules.absolute() / name
-                    if not (source / "package.json").is_file():
-                        raise ValueError(f"Tabby 插件未安装：{source}")
-                    files.append(File(target, link=str(source)))
-        if terminal in ("kitty", "both"):
-            mapping["starship/starship-kitty.toml"] = XDG_CONFIG / "starship-kitty.toml"
-            for name in ("kitty.conf", "kael-symbols.conf", "color-icon-map.json",
-                         "dark-theme.auto.conf", "light-theme.auto.conf",
-                         "no-preference-theme.auto.conf"):
-                mapping[f"kitty/{name}"] = KITTY / name
-            if kitty_bin and kitty_icon and kitty_icon.is_file():
-                mapping["kitty/kitty.desktop"] = XDG_DATA / "applications/kitty.desktop"
+        mapping["tabby/config.yaml"] = TABBY / "config.yaml"
+        for source in sorted(PLUGINS.rglob("*")):
+            relative = source.relative_to(PLUGINS)
+            if source.is_file() and "node_modules" not in relative.parts:
+                mapping[str(source.relative_to(CONFIG))] = TABBY / "plugins" / relative
+        for name, dependency in tabby_dependencies().items():
+            target = TABBY / "plugins/node_modules" / name
+            if dependency.startswith("file:"):
+                if target.is_dir() and not target.is_symlink():
+                    raise ValueError(f"本地 Tabby 插件目录与托管链接冲突：{target}")
+                files.append(File(target, link=f"../local/{name}"))
+            elif tabby_modules and (target.is_symlink() or not target.is_dir()):
+                source = tabby_modules.absolute() / name
+                if not (source / "package.json").is_file():
+                    raise ValueError(f"Tabby 插件未安装：{source}")
+                files.append(File(target, link=str(source)))
         yazi_icons = "yazi/plugins/kael-yazi-icons.yazi/main.lua"
         mapping[yazi_icons] = XDG_CONFIG / yazi_icons
         for variant in ("dark", "light"):
@@ -302,47 +298,87 @@ def journal():
     return Path(tempfile.mkdtemp(prefix=prefix, dir=backups))
 
 
+PROFILE = STATE / "deployment.json"
+
+
+def previous_deployment():
+    if PROFILE.is_file():
+        return json.loads(PROFILE.read_bytes())
+    # Before deployment profiles, each journal recorded only changed files.
+    known = {}
+    for path in sorted((STATE / "backups").glob("*/manifest.json")):
+        if not (path.parent / "restored").exists():
+            for entry in json.loads(path.read_bytes()):
+                known[entry["target"]] = entry["after"]
+    tabby = str(TABBY / "config.yaml") in known
+    return {"files": known, "headless": not tabby,
+            "bootstrap": (DATA / "bin/node").is_symlink() or (DATA / "bin/gitoui.inputs").exists()}
+
+
+def update(args):
+    profile = previous_deployment()
+    if not profile["files"]:
+        raise ValueError("没有找到部署记录，请先运行 ./bootstrap.sh 或 ./install.sh。")
+    headless = args.headless or (not args.terminal and profile["headless"])
+    options = []
+    if headless:
+        options.append("--headless")
+    if args.dry_run:
+        options.append("--dry-run")
+    if profile["bootstrap"] and not args.config_only:
+        command = [str(ROOT / "bootstrap.sh"), "--incremental"]
+    else:
+        command = [str(ROOT / "install.sh"), "--incremental"]
+        if profile["bootstrap"]:
+            command.append("--tudo-official")
+    os.execv(command[0], command + options)
+
+
 def apply(args):
     changes = []
-    files = config_files(args.headless, args.tabby_modules, args.tudo_official, args.terminal)
+    files = config_files(args.headless, args.tabby_modules, args.tudo_official)
     if args.only == "tmux-sessionx":
         plugin_dir = DATA / "plugins/tmux-sessionx"
         files = [file for file in files if file.target == HOME / ".tmux.conf" or
                  file.target in (XDG_CONFIG / "tmux/palette.py", XDG_CONFIG / "tmux/monitor.py") or
                  plugin_dir in file.target.parents]
-        if not args.headless and args.terminal in ("tabby", "both"):
-            tabby_config = TABBY / "config.yaml"
-            current_tabby = read_file(tabby_config)
-            old_font = b"font: Kael Starship Prompt Icons,Liberation Mono"
-            new_font = b"font: Kael Starship Prompt Icons,SauceCodePro Nerd Font Mono,Liberation Mono"
-            if current_tabby is not None and current_tabby.link is None and old_font in current_tabby.content:
-                files.append(File(tabby_config, current_tabby.content.replace(old_font, new_font, 1),
-                                  current_tabby.mode))
-    elif args.only == "kitty":
-        specific = {
-            DATA / "bin/kael-tmux",
-            DATA / "codex-tabby-preview.py",
-            XDG_CONFIG / "kael-terminal/terminal-tools.zsh",
-            XDG_CONFIG / "starship-kitty.toml",
-            XDG_CONFIG / "starship/git-host.py",
-            XDG_CONFIG / "tmux/kitty.conf",
-            XDG_CONFIG / "nvim/lua/plugins/gitoui.lua",
-            XDG_CONFIG / "nvim/lua/plugins/markdown.lua",
-            XDG_CONFIG / "nvim/lua/kael/markdown-kitty-tmux.lua",
-            XDG_DATA / "applications/kitty.desktop",
-        }
-        files = [file for file in files if file.target in specific or
-                 file.target.parent in (KITTY, FONT_DIR)]
+    profile = previous_deployment()
+    known = profile["files"]
     for new in files:
         before = read_file(new.target)
+        key = str(new.target)
         if file_fingerprint(before) != new.fingerprint():
+            if args.incremental and file_fingerprint(before) != known.get(key):
+                print(f"保留本地修改 {new.target}")
+                continue
             changes.append((new, before))
+        known[key] = new.fingerprint()
+    if not args.only:
+        # Retire only an unmodified copy of the former preview launcher.
+        retired = DATA / "codex-tabby-preview.py"
+        old = read_file(retired)
+        if old and old.link is None and old.fingerprint()["sha256"] == (
+                "5e236f064407a893929b0d1e4a26cc600d9d5ed9d780b823f5acbbf2e17c55a2"):
+            changes.append((None, old))
+            known.pop(str(retired), None)
+        profile.pop("terminal", None)
+        profile.update(headless=args.headless,
+                       bootstrap=args.bootstrap or profile["bootstrap"])
+    state = File(PROFILE, json.dumps(profile, sort_keys=True, ensure_ascii=False).encode(), 0o600)
+    previous = read_file(PROFILE)
+    if state.fingerprint() != file_fingerprint(previous):
+        changes.append((state, previous))
+    write_changes(changes, args.dry_run, args.incremental)
+
+
+def write_changes(changes, dry_run, incremental=False):
     if not changes:
-        print("配置已是当前版本。")
+        print("没有需要写入的配置。" if incremental else "配置已是当前版本。")
         return
     for new, before in changes:
-        print(f"{'更新并备份' if before else '添加'} {new.target}")
-    if args.dry_run:
+        action = "移除并备份" if new is None else "更新并备份" if before else "添加"
+        print(f"{action} {(new or before).target}")
+    if dry_run:
         return
 
     backup = journal()
@@ -351,18 +387,121 @@ def apply(args):
         snapshot = str(index)
         if before is not None:
             File(backup / snapshot, before.content, before.mode, before.link).install()
-        manifest.append({"target": str(new.target), "snapshot": snapshot,
-                         "before": file_fingerprint(before), "after": new.fingerprint()})
+        manifest.append({"target": str((new or before).target), "snapshot": snapshot,
+                         "before": file_fingerprint(before), "after": file_fingerprint(new)})
     File(backup / "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode(),
          0o600).install()
     print(f"回滚备份位于 {backup}", flush=True)
     try:
-        for new, _ in changes:
-            new.install()
+        for new, before in changes:
+            if new is None:
+                before.target.unlink()
+            else:
+                new.install()
     except (OSError, KeyboardInterrupt):
         restore(backup, manifest, force=False, dry_run=False)
         raise
     refresh_fonts(manifest)
+
+
+def tool_paths():
+    """Only remove private build products, never system packages or shared caches."""
+    for name in ("tmux", "tmux.build", "tmux.inputs", "gitoui", "gitoui.inputs",
+                 "sshub", "sshub.inputs"):
+        path = DATA / "bin" / name
+        if path.is_file() and not path.is_symlink():
+            yield path
+    if (DATA / "codex-preview").is_symlink():
+        yield DATA / "codex-preview"
+    managed_links = {"node", "npm", "codex", "ya", "fd", "_ouch", "ouch.1",
+                     "ouch-compress.1", "ouch-decompress.1", "ouch-list.1"}
+    for row in (ROOT / "libexec/releases.tsv").read_text().splitlines():
+        if row and not row.startswith("#"):
+            managed_links.add(row.split()[0])
+    for directory in ("bin", "share/zsh/site-functions", "share/man/man1"):
+        folder = DATA / directory
+        if folder.is_symlink():
+            continue
+        for path in folder.glob("*"):
+            if path.name in managed_links and path.is_symlink() and (
+                    path.resolve().is_relative_to(DATA.resolve()) or path.name == "fd"
+                    and path.resolve().name == "fdfind"):
+                yield path
+    if not (DATA / "opt").is_symlink():
+        for path in (DATA / "opt").glob("*"):
+            package, _, digest = path.name.rpartition("-")
+            if path.name == "rust" or (package in managed_links | {"tabby-plugins"}
+                                       and re.fullmatch(r"[a-f0-9]{64}", digest)):
+                yield path
+    yield DATA / "lib/node_modules/@openai/codex"
+    yield location("XDG_CACHE_HOME", HOME / ".cache") / "kael-terminal/downloads"
+
+
+def uninstall(dry_run):
+    # Collapse active journals to the pre-install snapshot and the last write.
+    journals = []
+    first, latest = {}, {}
+    for path in sorted((STATE / "backups").glob("*/manifest.json")):
+        if (path.parent / "restored").exists():
+            continue
+        journals.append(path.parent)
+        for entry in json.loads(path.read_bytes()):
+            target = Path(entry["target"])
+            first.setdefault(target, (path.parent, entry))
+            latest[target] = entry["after"]
+    if not journals:
+        print("没有活动的 Kael 部署记录，未移除文件。")
+        return
+
+    changes = []
+    for target, (backup, entry) in first.items():
+        current = read_file(target)
+        if file_fingerprint(current) == entry["before"]:
+            continue
+        if file_fingerprint(current) != latest[target]:
+            if target == ZSHRC and current and current.link is None:
+                block = (CONFIG / "zsh/zshrc").read_bytes()
+                if current.content.count(block) == 1:
+                    changes.append((target, File(target, current.content.replace(block, b"", 1), current.mode)))
+                    continue
+            print(f"保留本地修改 {target}")
+            continue
+        snapshot = read_file(backup / entry["snapshot"])
+        if file_fingerprint(snapshot) != entry["before"]:
+            raise ValueError(f"卸载备份不完整：{target}")
+        changes.append((target, snapshot))
+
+    tools = []
+    if previous_deployment()["bootstrap"]:
+        if DATA.is_symlink():
+            raise ValueError(f"工具目录是符号链接，未卸载：{DATA}")
+        for path in dict.fromkeys(tool_paths()):
+            if path in first or not (path.exists() or path.is_symlink()):
+                continue
+            # Refuse to traverse redirected subdirectories of private roots.
+            if path.is_relative_to(DATA) and not path.parent.resolve().is_relative_to(DATA.resolve()):
+                raise ValueError(f"工具路径指向部署目录之外：{path}")
+            tools.append(path)
+    for target, snapshot in changes:
+        print(f"{'恢复' if snapshot else '移除'} {target}")
+    for path in tools:
+        print(f"移除工具或缓存 {path}")
+    if dry_run:
+        return
+    for target, snapshot in changes:
+        if snapshot:
+            File(target, snapshot.content, snapshot.mode, snapshot.link).install()
+        else:
+            target.unlink(missing_ok=True)
+    for path in tools:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
+    for folder in journals:
+        File(folder / "restored").install()
+    refresh_fonts([{"target": str(target)} for target, _ in changes])
+    print(f"卸载完成。部署备份保留在 {STATE / 'backups'}。请重新打开终端。")
 
 
 def latest_backup():
@@ -410,14 +549,11 @@ def refresh_fonts(manifest):
         subprocess.run([fc_cache, "-f", str(FONT_DIR)], check=False)
 
 
-def doctor(headless, terminal):
+def doctor(headless):
     paths = os.pathsep.join((str(DATA / "bin"), str(HOME / ".local/bin"), os.environ.get("PATH", "")))
-    commands = "zsh tmux codex starship yazi ya ouch tudo zoxide vim fzf eza tree dust btop atuin bat glow gitoui sshub kael-tmux"
+    commands = "zsh tmux codex starship yazi ya ouch tudo zoxide vim fzf eza tree dust btop atuin bat glow gitoui sshub kael kael-tmux"
     if not headless:
-        if terminal in ("tabby", "both"):
-            commands += " tabby"
-        if terminal in ("kitty", "both"):
-            commands += " kitty"
+        commands += " tabby"
     missing = []
     for command in commands.split():
         executable = shutil.which(command, path=paths)
@@ -428,7 +564,7 @@ def doctor(headless, terminal):
     if not os.access(custom_tmux, os.X_OK):
         print(f"定制 tmux    缺失（{custom_tmux}）")
         missing.append("custom tmux")
-    if not headless and terminal in ("tabby", "both"):
+    if not headless:
         for name in tabby_dependencies():
             if not (TABBY / "plugins/node_modules" / name / "package.json").is_file():
                 print(f"Tabby 插件   缺失（{name}）")
@@ -438,29 +574,42 @@ def doctor(headless, terminal):
 
 def main():
     parser = argparse.ArgumentParser(description="部署、检查或回滚 Kael 终端配置")
-    parser.add_argument("action", nargs="?", default="apply", choices=("apply", "rollback", "doctor"))
+    parser.add_argument("action", nargs="?", default="apply", choices=("apply", "rollback", "doctor", "update", "uninstall"))
     parser.add_argument("--headless", action="store_true", help="跳过桌面终端与字体")
-    parser.add_argument("--terminal", choices=("tabby", "kitty", "both"), default="tabby",
+    parser.add_argument("--terminal", choices=("tabby",),
                         help="桌面终端配置（默认：tabby）")
     parser.add_argument("--dry-run", action="store_true", help="预览将变更的文件")
     parser.add_argument("--force", action="store_true", help="回滚时允许覆盖后来修改过的配置")
     parser.add_argument("--tabby-modules", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tudo-official", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--only", choices=("tmux-sessionx", "kitty"),
+    parser.add_argument("--only", choices=("tmux-sessionx",),
                         help="仅部署指定组件及其配置")
+    parser.add_argument("--incremental", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--bootstrap", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--config-only", action="store_true", help="仅更新配置")
     args = parser.parse_args()
-    if args.only == "kitty" and args.terminal == "tabby":
-        args.terminal = "kitty"
+    if args.action == "update":
+        update(args)
     if args.action == "doctor":
-        return doctor(args.headless, args.terminal)
+        return doctor(args.headless)
 
+    if args.action == "uninstall" and not STATE.exists():
+        print("没有活动的 Kael 部署记录，未移除文件。")
+        return 0
     if not args.dry_run:
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    build_lock = nullcontext()
+    if args.action == "uninstall" and not args.dry_run and (DATA / "bootstrap.lock").exists():
+        build_lock = (DATA / "bootstrap.lock").open("a")
     lock = nullcontext() if args.dry_run else (STATE / "install.lock").open("a")
-    with lock as handle:
+    with build_lock as building, lock as handle:
+        if building:
+            fcntl.flock(building, fcntl.LOCK_EX)
         if handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
-        if args.action == "apply":
+        if args.action == "uninstall":
+            uninstall(args.dry_run)
+        elif args.action == "apply":
             apply(args)
         else:
             manifest = latest_backup()

@@ -87,7 +87,7 @@ local function forward(target, group)
 end
 
 function M.setup(target)
-  local socket = vim.env.TMUX or vim.env.KAEL_CODEX_TMUX_SOCKET or ""
+  local socket = vim.env.TMUX or ""
   local sixel = socket:find("/kael-borders-sixel", 1, true) or vim.env.TERM == "tmux-sixel"
   if not (sixel or vim.env.TABBY_CONFIG_DIRECTORY or (vim.env.TERM_PROGRAM or ""):lower() == "tabby") then
     return

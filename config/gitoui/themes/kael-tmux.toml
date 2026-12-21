@@ -7,8 +7,9 @@ divider_fg = "#48533e"
 
 list_selected_fg = "#dce5d3"
 list_selected_bg = "#293322"
-list_compare_marked_fg = "#17210f"
-list_compare_marked_bg = "#f3b849"
+# 50% #42d9c8 over Tabby Default (#171717) for opaque terminals.
+list_compare_marked_fg = "#f5fffd"
+list_compare_marked_bg = "#2d7870"
 list_ref_paren_fg = "#929e85"
 list_ref_branch_fg = "#a5bb8b"
 list_ref_remote_branch_fg = "#a9c7b5"

@@ -36,6 +36,7 @@ TOOLS = [
     ('任务', 'Tudo 待办与笔记', 'todo notes', 'tudo'),
     ('监控', 'CPU 核心状态', 'cores temperature', 'cpu'),
     ('监控', 'GPU 训练监控', 'vram training', 'gpu'),
+    ('帮助', 'Kael 命令手册', 'kael commands help', 'kael'),
 ]
 
 
@@ -67,6 +68,7 @@ HELP = {
     'sshub': '选择 SSH 主机，连接终端或传输文件',
     'btop': '查看系统负载、磁盘和网络活动',
     'tudo': '浏览待办列表和 Markdown 笔记',
+    'kael': '按分类浏览命令、参数、快捷键和使用示例',
 }
 
 

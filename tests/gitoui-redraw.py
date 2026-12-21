@@ -65,12 +65,12 @@ with tempfile.TemporaryDirectory() as tmp:
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 176, 1760, 704))
     proc = subprocess.Popen(
-        [binary, "--graph-renderer", "sixel", "--no-update-check"],
+        [binary, "--no-update-check"],
         stdin=slave,
         stdout=slave,
         stderr=slave,
         cwd=repo,
-        env=env,
+        env=dict(env, TERM_PROGRAM="Tabby"),
     )
     os.close(slave)
     try:
@@ -102,6 +102,9 @@ with tempfile.TemporaryDirectory() as tmp:
             size = struct.pack("HHHH", 32, 176, 176 * w, 32 * h)
             fcntl.ioctl(master, termios.TIOCSWINSZ, size)
             data = collect(master, 1.2)
+            # Old 32px images can spill into the footer on a 25px grid.
+            assert data.count(b"\033[2J") == 1, (w, h, data.count(b"\033[2J"))
+            data = data.split(b"\033[2J")[1]
             rows = re.findall(rb"\033P[0-9;]*q(.*?)\033\\", data, re.S)
             assert len(rows) >= 28, (w, h, len(rows))
             # Each '-' advances by six pixels on a continuous branch line.
@@ -142,8 +145,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     resize(190)
     proc = subprocess.Popen(
-        [binary, "--graph-renderer", "sixel", "--no-update-check"],
-        stdin=slave, stdout=slave, stderr=slave, cwd=repo, env=env,
+        [binary, "--no-update-check"],
+        stdin=slave, stdout=slave, stderr=slave, cwd=repo,
+        env=dict(env, TERM_PROGRAM="tmux", TMUX=tmp + "/kael-borders-sixel,123,0"),
     )
     os.close(slave)
     try:
