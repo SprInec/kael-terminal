@@ -55,6 +55,14 @@ with tempfile.TemporaryDirectory() as tmp:
         run('inner', 'send-keys', 'echo preview-marker', 'Enter')
         run('inner', 'select-pane', '-T', 'original-title')
         wait_for(lambda rows: 'original-title' in rows[0])
+        # A half-filled transfer keeps the normal idle colour on the remaining border.
+        run('inner', 'send-keys', r"printf '\033]9;4;1;50\007'", 'Enter')
+        def transfer_visible(rows):
+            frame = run('outer', 'capture-pane', '-p', '-e')
+            return '38;2;122;175;255' in frame and '38;2;46;52;50' in frame
+
+        wait_for(transfer_visible)
+        run('inner', 'send-keys', r"printf '\033]9;4;0;0\007'", 'Enter')
         keys('C-b', 'Space')
         wait_for(lambda rows: 'Kael Command Palette' in ''.join(rows))
         palette = run('outer', 'capture-pane', '-p', '-e')

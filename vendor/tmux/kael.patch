@@ -1690,7 +1690,7 @@
 +		gc->fg = COLOUR_FLAG_RGB | (g->colour != -1 ? g->colour :
 +		    border_progress_rgb(g, position, perimeter));
 +	else
-+		gc->fg = COLOUR_FLAG_256 | 238;
++		gc->fg = COLOUR_FLAG_RGB | 0x2e3432; /* Match the idle pane border. */
 +	gc->attr &= ~GRID_ATTR_REVERSE;
 +}
 +
