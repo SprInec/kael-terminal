@@ -24,7 +24,11 @@ test('filled and empty meters share a centerline and leave a gap at each scale',
             }
         });
         assert.equal(native, 2);
-        assert.deepEqual(paths.map(p => p[0]), [1, 0.09, 0.09]);
+        assert.deepEqual(paths.map(p => p[0]), [1, 0.20, 0.20]);
+        const outer = paths[0][1];
+        const gap = paths[1][1][0][0] - outer[1][0];
+        assert.ok(gap / scale > 2.3 && gap / scale < 2.5);
+        assert.ok(Math.abs((outer[2][1] - outer[0][1]) / scale - 5.52) < 0.01);
         for (const [i, [,points]] of paths.entries()) {
             assert.equal(points.length, i ? 8 : 4);
             for (const [x] of points) assert.ok(x > (i + 1) * width && x < (i + 2) * width);

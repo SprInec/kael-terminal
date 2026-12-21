@@ -97,7 +97,7 @@ test('focus adds only a transient border canvas and never dims pane contents', (
                     createLinearGradient() { return { addColorStop() {} }; },
                     createRadialGradient() { assert.fail('entry should not paint a halo'); },
                     translate() {}, scale() {}, rect() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, bezierCurveTo() {}, closePath() {}, stroke() {}, strokeRect() { cuts.push(this.globalAlpha); }, beginPath() {}, roundRect() {}, clip() {},
-                    fillText() { accents.push([this.fillStyle, this.globalAlpha]); }, fillRect() {}, fill() {}, drawImage(...args) { images.push(args); },
+                    fillText(_, x, y) { accents.push([this.fillStyle, this.globalAlpha, x, y]); }, fillRect() {}, fill() {}, drawImage(...args) { images.push(args); },
                 }; },
             };
         },
@@ -166,7 +166,14 @@ test('focus adds only a transient border canvas and never dims pane contents', (
     assert.equal(host.children[0].height, live.height, 'include status bar on entry');
     tick(400);
     assert.ok(accents.length > 550, 'a dense wave crosses even an empty 100x30 grid');
-    assert.ok(accents.some(([color, alpha]) => color === '#b1e969' && alpha === 1));
+    const cx = live.width / 2, cy = live.height / 2;
+    for (const [, , x, y] of accents) {
+        const distance = Math.hypot(x - cx, y - cy) / Math.hypot(cx, cy);
+        assert.ok(distance > 0.36 && distance < 0.64, 'glyphs stay in a circular band at mid-sweep');
+    }
+    const greens = new Set(accents.filter(([, alpha]) => alpha === 1).map(([color]) => color));
+    assert.ok(greens.size > 8, 'the wave varies in shade even at full opacity');
+    for (const color of greens) assert.match(color, /^hsl\(86, 54%, ([3-5]\d|6[0-2])%\)$/);
     tick(799);
     assert.equal(host.children.length, 1);
     tick(800);
@@ -619,7 +626,7 @@ test('attach hides the first frame and reveals each layer once, with early cance
     const image = layer('xterm-image-layer', 255);
     host.appendChild(image);
     tick(400);
-    assert.match(live.style.maskImage, /black 50\./);
+    assert.match(live.style.maskImage, /black 36%/);
     assert.equal(image.style.maskImage, live.style.maskImage);
     assert.notEqual(status.style.maskImage, live.style.maskImage);
     assert.notEqual(title.style.maskImage, live.style.maskImage);
@@ -646,9 +653,12 @@ test('attach hides the first frame and reveals each layer once, with early cance
     update(fitted);
     tick(400);
     assert.equal(host.children.at(-1), reveal);
-    assert.match(live.style.maskImage, /black 50\./);
+    assert.match(live.style.maskImage, /black 36%/);
     assert.equal(reveal.height, live.height + 4);
-    assert.ok(status.style.maskImage.includes(`ellipse 50% ${50 * reveal.height / status.height}%`));
+    const radius = Math.hypot(host.clientWidth, reveal.height) / 2;
+    for (const el of [live, title, status, image]) {
+        assert.ok(el.style.maskImage.startsWith(`radial-gradient(circle ${radius}px at 50% `));
+    }
     tick(800);
     resize();
     update(fitted);

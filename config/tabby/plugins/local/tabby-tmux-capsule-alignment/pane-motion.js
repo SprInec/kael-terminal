@@ -694,6 +694,8 @@ function entryMask(host, live, overlay, head, win) {
     let stops = 'transparent, transparent';
     function apply() {
         const height = live.height + head;
+        // CSS masks use CSS pixels, while the overlay uses device pixels.
+        const radius = Math.hypot(live.width, height) / 2 * host.clientWidth / live.width;
         for (const layer of host.children) {
             if (layer === overlay || !layer.style ||
                 !(layer === live || layer.tagName === 'CANVAS' || layer.className === 'kael-liquid-cursor')) continue;
@@ -703,7 +705,7 @@ function entryMask(host, live, overlay, head, win) {
             const status = layer.className === 'kael-status-motion';
             const h = (title || status) && layer.height || live.height;
             const y = title ? 0 : status ? height - h : head;
-            layer.style.maskImage = `radial-gradient(ellipse 50% ${50 * height / h}% at 50% ${100 * (height / 2 - y) / h}%, ${stops})`;
+            layer.style.maskImage = `radial-gradient(circle ${radius}px at 50% ${100 * (height / 2 - y) / h}%, ${stops})`;
         }
     }
     // The status and SIXEL canvases may be created after renderRows starts.
@@ -723,32 +725,35 @@ function entryMask(host, live, overlay, head, win) {
     };
 }
 
+// Keep the grass-green hue fixed as the inner highlight fades outwards.
+const entryDark = Array.from({ length: 32 }, (_, i) => `hsl(86, 54%, ${62 - i}%)`);
+const entryLight = Array.from({ length: 32 }, (_, i) => `hsl(86, 54%, ${25 + i}%)`);
+
 function revealEntry(ctx, rows, style, t) {
     const { cw, ch, head, light } = style;
     const { width, height } = ctx.canvas;
     const symbols = '01<>/+=:{}[]#&*%';
-    const beam = light ? '#54851c' : '#b1e969';
-    const tip = light ? '#304e12' : '#edffd5';
+    const palette = light ? entryLight : entryDark;
     const step = Math.floor(t * 20);
-    // Normalize each axis to the viewport: all four edges are reached
-    // together on wide terminals, and the last pixels are the four corners.
-    const rx = width / 2, ry = height / 2;
-    const band = 0.40;
-    const front = (0.6 * smooth(t) + 0.4 * t) * (Math.SQRT2 + band) - band;
+    // One radius for both axes, reaching the corners at the end of the sweep.
+    const cx = width / 2, cy = height / 2;
+    const radius = Math.hypot(cx, cy);
+    const band = 0.28;
+    const front = (0.6 * smooth(t) + 0.4 * t) * (1 + band) - band;
     style.mask.reveal(front, band);
     ctx.font = 'bold ' + Math.round(Math.min(ch * 0.85, cw * 1.6)) + 'px monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (let row = 0; row < rows.length; row++) {
         const y = head + (row + 0.5) * ch - (row === 0 ? style.shift : row === rows.length - 1 ? style.footer : 0);
-        const dy = (y - ry) / ry;
+        const dy = y - cy;
         for (const col of rows[row]) {
             const x = (col + 0.5) * cw;
-            const phase = (Math.hypot((x - rx) / rx, dy) - front) / band;
+            const phase = (Math.hypot(x - cx, dy) / radius - front) / band;
             if (phase <= 0 || phase >= 1) continue;
             const seed = Math.imul(col * 101 + row * 37 + step, 0x9e3779b1) >>> 12;
             ctx.globalAlpha = Math.min(1, phase / 0.24, (1 - phase) / 0.4);
-            ctx.fillStyle = phase < 0.32 ? tip : beam;
+            ctx.fillStyle = palette[Math.round(smooth((phase - 0.24) / 0.76) * (palette.length - 1))];
             ctx.fillText(symbols[(seed ^ (seed >>> 8)) % symbols.length], x, y);
         }
     }

@@ -26,10 +26,11 @@ function monitorBounds(term, buffer) {
 // Both shapes share an outer path. Inset the outline instead of stroking
 // across the cell boundary, including at fractional display scales.
 function drawSegment(ctx, x, y, width, height, scale, filled, color) {
-    const gap = Math.max(1, Math.round(scale));
+    // Keep fractional insets so the gap scales smoothly across display densities.
+    const gap = Math.max(0.5, 0.55 * scale);
     const w = width - gap;
-    const h = Math.max(3, Math.round(Math.min(height * 0.24, width * 0.65)));
-    const slant = Math.min(w * 0.28, h * 0.42);
+    const h = Math.max(3, Math.min(height * 0.25, width * 0.69));
+    const slant = Math.min(w * 0.25, h * 0.38);
     const inset = Math.min(scale * 0.8, h / 4, (w - slant) / 4);
     const cx = x + width / 2, cy = y + height / 2;
     function contour(d) {
@@ -47,7 +48,7 @@ function drawSegment(ctx, x, y, width, height, scale, filled, color) {
     ctx.beginPath();
     contour(0);
     if (!filled) {
-        ctx.globalAlpha *= 0.09;
+        ctx.globalAlpha *= 0.20;
         contour(inset);
     }
     ctx.fill('evenodd');
