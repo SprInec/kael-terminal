@@ -233,6 +233,25 @@ test('scrolling past the chevron keeps history below the Codex tabs tinted in th
     }
 });
 
+test('quoted replies stay tinted while an approval replaces the composer', () => {
+    for (const bg of [history, 0x3c3c3c]) {
+        const rows = [[bg, ''], [bg, '↪ Re: 现在可以重启吗？'], [bg, ''], [bg, '  可以'], [bg, ''],
+            [0, ''], [panel, '  Would you like to run the following command?'], [blue, '› 1. Yes']];
+        const dirty = [0, 1, 2, 3, 4];
+        const expected = dirty.map(y => [tint, 0, y * 20, 378, 20]);
+        assert.deepEqual(popup(rows, dirty).paint, expected);
+        for (const y of dirty) {
+            const { paint, native } = popup(rows, [y]);
+            assert.deepEqual(paint, [expected[y]]);
+            assert.deepEqual(native, [[43, y]]);
+        }
+        for (const text of ['  Re: ordinary text', '↪ unrelated']) {
+            rows[1] = [bg, text];
+            assert.deepEqual(popup(rows, dirty).paint, []);
+        }
+    }
+});
+
 test('clipped history above the return hint retains its 15% fill', () => {
     const rows = [[history, '  quoted'], [history, ''], [input, 'New activity · ↓ Back to bottom · esc']];
     assert.deepEqual(popup(rows, [0]).paint, [[tint, 0, 0, 378, 20]]);

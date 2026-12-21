@@ -1,5 +1,5 @@
 diff --git a/src/app.rs b/src/app.rs
-index 6a4c0ef..80dffd1 100644
+index 6a4c0ef..01bf5bf 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -285,6 +285,8 @@ struct AppStatus {
@@ -402,7 +402,20 @@ index 6a4c0ef..80dffd1 100644
                      }
                      AppEvent::Mouse(mouse) => {
                          let selection_before = self.text_selection;
-@@ -1663,8 +1712,9 @@ impl App<'_> {
+@@ -1552,7 +1601,11 @@ impl App<'_> {
+                         }
+                     }
+                     AppEvent::CiStatusUpdated => {}
+-                    AppEvent::CiPoke => self.ci.poke(),
++                    AppEvent::CiPoke => {
++                        // A successful background push updates tracking refs without rebuilding the list.
++                        self.desk.reload_refs();
++                        self.ci.poke();
++                    }
+                     AppEvent::OpenTerminal => {
+                         self.open_terminal(terminal)?;
+                     }
+@@ -1663,8 +1716,9 @@ impl App<'_> {
                          let is_dialog = matches!(self.view, View::Dialog(_));
                          let is_input =
                              matches!(self.app_status.status_line, StatusLine::Input(_, _, _));
@@ -414,7 +427,7 @@ index 6a4c0ef..80dffd1 100644
                          let throttled = self
                              .app_status
                              .last_auto_refresh
-@@ -1836,7 +1886,9 @@ impl App<'_> {
+@@ -1836,7 +1890,9 @@ impl App<'_> {
                      AppEvent::DialogConfirm => self.dialog_confirm(),
                      AppEvent::DialogInput(_input) => {}
                      AppEvent::ExecuteGitAction { target, action } => {
@@ -425,7 +438,7 @@ index 6a4c0ef..80dffd1 100644
                      }
                      AppEvent::OpenBranchDetail { branch_name } => {
                          self.clear_image(Some(terminal))?;
-@@ -1894,11 +1946,7 @@ impl App<'_> {
+@@ -1894,11 +1950,7 @@ impl App<'_> {
                              .bg_full_load_in_progress
                              .load(std::sync::atomic::Ordering::Acquire)
                          {
@@ -438,7 +451,7 @@ index 6a4c0ef..80dffd1 100644
                              self.app_status.spinner_frame =
                                  (self.app_status.spinner_frame + 1) % total;
                              needs_draw = true;
-@@ -2432,8 +2480,30 @@ impl App<'_> {
+@@ -2432,8 +2484,30 @@ impl App<'_> {
          }
      }
  
@@ -470,7 +483,7 @@ index 6a4c0ef..80dffd1 100644
          let status_rows = self.notification_rows(area.width).len().max(1) as u16;
          let [_, view_area, _, _] = split_app_areas_with_header(area, status_rows);
          self.update_state(view_area);
-@@ -2442,7 +2512,18 @@ impl App<'_> {
+@@ -2442,7 +2516,18 @@ impl App<'_> {
                  session.resize(view_area.height, view_area.width);
              }
          }
@@ -490,7 +503,7 @@ index 6a4c0ef..80dffd1 100644
          // Skip graph image generation while the cd popup is open.
          // Kitty's persistent placements sit on top of buffer cells,
          // so any graph image under the dropdown bleeds through. The
-@@ -2454,7 +2535,7 @@ impl App<'_> {
+@@ -2454,7 +2539,7 @@ impl App<'_> {
          if !self.dir_input.active || self.ctx.image_protocol.paints_into_cells() {
              self.view.prepare_graph_uploads();
          }
@@ -499,7 +512,7 @@ index 6a4c0ef..80dffd1 100644
      }
  
      /// Route a key to the dir-input overlay. Returns `Some(target)` when the
-@@ -2710,76 +2791,8 @@ impl App<'_> {
+@@ -2710,76 +2795,8 @@ impl App<'_> {
                  ctx.graph_color_set =
                      crate::color::build_graph_color_set(&color_theme, &ctx.graph_config.color);
                  self.view.update_color_theme(color_theme);
@@ -576,7 +589,7 @@ index 6a4c0ef..80dffd1 100644
      }
 
      fn flush_pending_graph_uploads(&mut self) -> Result<(), std::io::Error> {
-@@ -2791,8 +2804,6 @@ impl App<'_> {
+@@ -2791,8 +2808,6 @@ impl App<'_> {
                  .unwrap()
                  .drain_pending_uploads(),
          );
@@ -585,7 +598,7 @@ index 6a4c0ef..80dffd1 100644
          if uploads.is_empty() {
              return Ok(());
          }
-@@ -2990,10 +3001,23 @@ impl App<'_> {
+@@ -2990,10 +3005,23 @@ impl App<'_> {
          let [header_area, view_area, divider_area, status_line_area] =
              split_app_areas_with_header(f.area(), notification.len().max(1) as u16);
 
@@ -611,7 +624,7 @@ index 6a4c0ef..80dffd1 100644
  
          // Dir-input dropdown overlays the top of the view content while the
          // overlay is active. Drawn AFTER the view so it paints on top.
-@@ -3005,11 +3029,6 @@ impl App<'_> {
+@@ -3005,11 +3033,6 @@ impl App<'_> {
              self.dir_dropdown_area = None;
          }
 
@@ -623,7 +636,7 @@ index 6a4c0ef..80dffd1 100644
          if notification.len() > 1 {
              // An error or a warning too long for one row is wrapped over
              // the rows the footer grew by, not cut.
-@@ -3051,8 +3070,10 @@ impl App<'_> {
+@@ -3051,8 +3074,10 @@ impl App<'_> {
          if self.dir_input.active {
              if let Some((anchor_x, anchor_y)) = self.dir_input_cursor_anchor.take() {
                  let before_count =
@@ -636,7 +649,7 @@ index 6a4c0ef..80dffd1 100644
                  // Char to highlight: the one to the right of the cursor, or
                  // a space when the cursor is past the end of the input.
                  let cursor_char: String = self.dir_input.text[self.dir_input.cursor..]
-@@ -3061,7 +3082,7 @@ impl App<'_> {
+@@ -3061,7 +3086,7 @@ impl App<'_> {
                      .map(|c| c.to_string())
                      .unwrap_or_else(|| " ".to_string());
                  let blink_on = (self.app_status.spinner_frame % 12) < 6;
@@ -645,7 +658,7 @@ index 6a4c0ef..80dffd1 100644
                      // `virtual_cursor_fg` is `Color::Reset` in every shipped
                      // theme, using it as bg produces a transparent block
                      // Inverted cursor, bg = theme.fg, fg = theme.bg.
-@@ -3290,14 +3311,14 @@ impl App<'_> {
+@@ -3290,14 +3315,14 @@ impl App<'_> {
                  String::new()
              };
  
@@ -667,7 +680,7 @@ index 6a4c0ef..80dffd1 100644
          };
  
          // Numeric prefix (vim-style count, e.g. "10" before `j` to skip 10
-@@ -3311,27 +3332,13 @@ impl App<'_> {
+@@ -3311,27 +3336,13 @@ impl App<'_> {
              // <digits> + " │ " (3 cells: space, bar, space)
              prefix_str.chars().count() as u16 + 3
          };
@@ -699,7 +712,7 @@ index 6a4c0ef..80dffd1 100644
          // Header text uses theme-aware colors so the path stays readable
          // on light themes too. Hardcoded white/Rgb(160,160,160) here
          // would render invisible on Catppuccin Latte / Solarized Light
-@@ -3426,6 +3433,47 @@ impl App<'_> {
+@@ -3426,6 +3437,47 @@ impl App<'_> {
                  }
              }
  
@@ -747,7 +760,7 @@ index 6a4c0ef..80dffd1 100644
              f.render_widget(Paragraph::new(Line::from(path_spans)), left_area);
          }
  
-@@ -3451,144 +3499,30 @@ impl App<'_> {
+@@ -3451,144 +3503,30 @@ impl App<'_> {
              );
          }
  
@@ -909,7 +922,7 @@ index 6a4c0ef..80dffd1 100644
      }
  
      fn render_status_line(&self, f: &mut Frame, area: Rect) {
-@@ -3827,6 +3761,7 @@ impl App<'_> {
+@@ -3827,6 +3765,7 @@ impl App<'_> {
                          // user is logged in to GitHub AND the repo has a
                          // GitHub-hosted remote.
                          let mut parts = vec![
@@ -917,7 +930,7 @@ index 6a4c0ef..80dffd1 100644
                              g(UserEvent::Search, "search"),
                              g(UserEvent::RefList, "refs"),
                              g(UserEvent::Refresh, "fetch"),
-@@ -4414,6 +4349,20 @@ impl<'a> App<'a> {
+@@ -4414,6 +4353,20 @@ impl<'a> App<'a> {
                          }
                          _ => None,
                      };
@@ -938,7 +951,7 @@ index 6a4c0ef..80dffd1 100644
                  MouseSelection::Handled(false)
              }
              MouseEventKind::Drag(MouseButton::Left) => {
-@@ -4472,7 +4421,7 @@ enum MouseSelection {
+@@ -4472,7 +4425,7 @@ enum MouseSelection {
      Click(ratatui::crossterm::event::MouseEvent),
  }
  
@@ -947,7 +960,7 @@ index 6a4c0ef..80dffd1 100644
  
  /// Where the path text and the CI dot go in the left part of the header.
  #[derive(Debug, PartialEq, Eq)]
-@@ -4585,16 +4534,10 @@ impl<'a> App<'a> {
+@@ -4585,16 +4538,10 @@ impl<'a> App<'a> {
          self.app_status.view_area = view_area;
      }
  
@@ -968,7 +981,7 @@ index 6a4c0ef..80dffd1 100644
          Ok(())
      }
  
-@@ -4822,7 +4765,10 @@ impl<'a> App<'a> {
+@@ -4822,7 +4769,10 @@ impl<'a> App<'a> {
                  // doesn't carry the committer trio (that's in the on-
                  // demand full `Commit`), and author_date is what the
                  // list view already sorts on anyway.
@@ -1055,7 +1068,7 @@ index 6ef9e2f..8efbc96 100644
      // so the resulting Graph isn't tied to the borrow of `commits`.
      let mut commit_pos_map: CommitPosMap = FxHashMap::default();
 diff --git a/src/graph/image.rs b/src/graph/image.rs
-index cff202c..fbd3b12 100644
+index cff202c..761bb80 100644
 --- a/src/graph/image.rs
 +++ b/src/graph/image.rs
 @@ -34,6 +34,7 @@ pub enum GraphImageWidthMode {
@@ -1096,10 +1109,15 @@ index cff202c..fbd3b12 100644
          self.drawing_pixels = DrawingPixels::new(&self.image_params);
          self.clear_prepared_images();
      }
-@@ -215,8 +222,23 @@ impl GraphImageManager {
+@@ -215,8 +222,28 @@ impl GraphImageManager {
          self.clear_prepared_images();
      }
  
++    pub(crate) fn unpushed_symbol(&self, hash: &CommitHash) -> Option<char> {
++        let accent = self.accents.get(hash)?;
++        accent.unpushed.then_some(if accent.diamond { '◇' } else { '○' })
++    }
++
 +    pub fn set_accent(&mut self, hash: &CommitHash, accent: RowAccent) -> bool {
 +        if self.accents.get(hash).copied().unwrap_or_default() == accent {
 +            return false;
@@ -1121,7 +1139,7 @@ index cff202c..fbd3b12 100644
              return;
          }
          let is_head = self.head_commit_hash.as_ref() == Some(commit_hash);
-@@ -224,6 +246,7 @@ impl GraphImageManager {
+@@ -224,6 +251,7 @@ impl GraphImageManager {
          let head = is_head;
          let image_id = graph_image_id(self.session_nonce, commit_hash, head);
  
@@ -1129,7 +1147,7 @@ index cff202c..fbd3b12 100644
          let graph_row_image = build_single_graph_row_image(
              &self.graph,
              &self.image_params,
-@@ -320,8 +343,9 @@ fn graph_image_id(session_nonce: u32, commit_hash: &CommitHash, head: bool) -> u
+@@ -320,8 +348,9 @@ fn graph_image_id(session_nonce: u32, commit_hash: &CommitHash, head: bool) -> u
      hasher.finish() as u32
  }
  
@@ -1140,7 +1158,7 @@ index cff202c..fbd3b12 100644
      width: u16,
      height: u16,
      line_width: u16,
-@@ -390,6 +414,7 @@ impl ImageParams {
+@@ -390,6 +419,7 @@ impl ImageParams {
              width,
              height,
              line_width,
@@ -1148,7 +1166,7 @@ index cff202c..fbd3b12 100644
              circle_inner_radius,
              circle_outer_radius,
              edge_colors,
-@@ -452,7 +477,11 @@ pub fn build_single_graph_row_image(
+@@ -452,7 +482,11 @@ pub fn build_single_graph_row_image(
      // commits also aren't in `graph.commits` so the find() can
      // miss; fall back to "normal commit" defaults rather than
      // unwrapping a None.
@@ -1161,7 +1179,7 @@ index cff202c..fbd3b12 100644
      let is_stash = commit_opt
          .map(|c| matches!(c.commit_type, crate::git::CommitType::Stash))
          .unwrap_or(false);
-@@ -496,9 +525,14 @@ pub fn build_single_graph_row_image(
+@@ -496,9 +530,14 @@ pub fn build_single_graph_row_image(
          (GraphImageWidthMode::Compact, GraphStyle::Smooth) => {
              // Legacy edges take different routes from the Bézier curves and
              // may leave out a right-hand lane that a curve crosses in this row.
@@ -1179,7 +1197,7 @@ index cff202c..fbd3b12 100644
          }
          (GraphImageWidthMode::Compact, _) => edges.iter().map(|e| e.pos_x).fold(pos_x, usize::max),
          (GraphImageWidthMode::Fixed, _) => graph.max_pos_x,
-@@ -538,6 +572,7 @@ type Pixels = FxHashSet<(i32, i32)>;
+@@ -538,6 +577,7 @@ type Pixels = FxHashSet<(i32, i32)>;
  
  #[derive(Debug)]
  pub struct DrawingPixels {
@@ -1187,7 +1205,7 @@ index cff202c..fbd3b12 100644
      circle: Pixels,
      circle_edge: Pixels,
      circle_gap: Pixels,
-@@ -572,6 +607,7 @@ impl DrawingPixels {
+@@ -572,6 +612,7 @@ impl DrawingPixels {
          let left_bottom_edge = calc_left_bottom_edge_drawing_pixels(image_params);
 
          Self {
@@ -1195,16 +1213,26 @@ index cff202c..fbd3b12 100644
              circle,
              circle_edge,
              circle_gap,
-@@ -1076,7 +1112,7 @@ pub fn calc_graph_row_image(
+@@ -1052,7 +1093,8 @@ pub fn calc_graph_row_image(
+
+     // Draw commit circle on top of edges (mirrors VS Code Git Graph SVG z-ordering)
+     let node_color = commit_color;
+-    if head {
++    // Unpushed nodes get a single contour in draw_accent, even at HEAD.
++    if head && !image_params.accent.unpushed {
+         draw_head_commit(
+             &mut img_buf,
+             commit_pos_x,
+@@ -1076,7 +1118,7 @@ pub fn calc_graph_row_image(
              drawing_pixels,
              node_color,
          );
 -    } else {
-+    } else if !image_params.accent.diamond {
++    } else if !image_params.accent.diamond && !image_params.accent.unpushed {
          draw_commit_circle(
              &mut img_buf,
              commit_pos_x,
-@@ -1086,6 +1122,14 @@ pub fn calc_graph_row_image(
+@@ -1086,6 +1128,14 @@ pub fn calc_graph_row_image(
          );
      }
  
@@ -1219,7 +1247,7 @@ index cff202c..fbd3b12 100644
      let bytes = build_image(&img_buf, image_width, image_height);
  
      GraphRowImage { bytes, cell_count }
-@@ -1269,6 +1313,18 @@ fn draw_edge(
+@@ -1269,6 +1319,18 @@ fn draw_edge(
      drawing_pixels: &DrawingPixels,
      color: image::Rgba<u8>,
  ) {
@@ -1238,7 +1266,7 @@ index cff202c..fbd3b12 100644
      let pixels = match edge.edge_type {
          EdgeType::Vertical => &drawing_pixels.vertical_edge,
          EdgeType::Horizontal => &drawing_pixels.horizontal_edge,
-@@ -1317,8 +1373,12 @@ fn draw_diagonal_connected_edge(
+@@ -1317,8 +1379,12 @@ fn draw_diagonal_connected_edge(
              .find(|e| e.edge_type == expected_side_edge_type);
          // No side edge found, nothing to draw (should not happen)
          if let Some(side_edge) = side_edge_opt {
@@ -1253,7 +1281,7 @@ index cff202c..fbd3b12 100644
 
              // NOTE: Select y_offset of the corner edge based on the cell width.
              // The hard-coded value `height / 10.0` is based on the assumption that the cell
-@@ -1517,6 +1577,44 @@ fn draw_smooth_bezier_segment(
+@@ -1517,6 +1583,44 @@ fn draw_smooth_bezier_segment(
      // Row boundaries in absolute pixel coordinates
      let row_abs_top = row_y as f32 * cell_height;
 
@@ -1298,7 +1326,7 @@ index cff202c..fbd3b12 100644
      // Sample the global Bézier and clip to this row's pixel range.
      // Pure sampling handles the non-monotone y(t) of the S-curve correctly, no inversion needed.
      let steps = 500;
-@@ -1647,6 +1745,7 @@ mod tests {
+@@ -1647,6 +1751,7 @@ mod tests {
  
      fn test_image_params() -> ImageParams {
          ImageParams {
@@ -1306,11 +1334,10 @@ index cff202c..fbd3b12 100644
              width: 50,
              height: 56,
              line_width: 5,
-@@ -1665,6 +1764,153 @@ mod tests {
-         image::load_from_memory(&row.bytes).unwrap().to_rgba8()
+@@ -1666,6 +1771,172 @@ mod tests {
      }
 
-+    #[test]
+     #[test]
 +    fn merge_diamond_matches_circle_ink_at_terminal_sizes() {
 +        let colors = GraphColorSet::new(&GraphColorConfig::default());
 +        for mode in [CellWidthType::Single, CellWidthType::Double] {
@@ -1363,9 +1390,28 @@ index cff202c..fbd3b12 100644
 +                    },
 +                    false,
 +                );
-+                let tag = render(RowAccent { tag: true, ..merge }, false);
++                let local = RowAccent { unpushed: true, ..Default::default() };
++                let round = render(local, false);
++                let local_merge = RowAccent { diamond: true, ..local };
++                let rhombus = render(local_merge, false);
++                assert!((area(&rhombus) / area(&round) - 1.).abs() < 0.03);
++                let right_edge = |img: &image::RgbaImage| {
++                    (cx..img.width()).rfind(|&x| img.get_pixel(x, cy)[3] >= 128).unwrap()
++                };
++                assert!(right_edge(&round) < right_edge(&render(RowAccent::default(), true)));
++                assert!(right_edge(&rhombus) > right_edge(&diamond));
++                for accent in [local, local_merge] {
++                    let plain = if accent.diamond { &rhombus } else { &round };
++                    assert_eq!(plain.get_pixel(cx, cy)[3], 0);
++                    assert_eq!(&render(accent, true), plain);
++                    let focused = render(RowAccent { selected: true, ..accent }, true);
++                    for (x, y, pixel) in plain.enumerate_pixels() {
++                        if pixel[3] > 0 {
++                            assert_eq!(focused.get_pixel(x, y), pixel);
++                        }
++                    }
++                }
 +                let head = render(merge, true);
-+                assert_eq!(tag.get_pixel(cx, cy)[3], 0);
 +                assert_eq!(head.get_pixel(cx + r, cy)[3], 0);
 +                assert_eq!(*head.get_pixel(cx + r + 2, cy), params.edge_color(0));
 +                for (x, y, pixel) in diamond.enumerate_pixels() {
@@ -1457,10 +1503,11 @@ index cff202c..fbd3b12 100644
 +        }
 +    }
 +
-     #[test]
++    #[test]
      fn compact_smooth_row_keeps_the_right_side_of_a_curve() {
          let image_params = test_image_params();
-@@ -1696,9 +1942,11 @@ mod tests {
+         let drawing_pixels = DrawingPixels::new(&image_params);
+@@ -1696,9 +1967,11 @@ mod tests {
              false,
          );
          assert_eq!(row.cell_count, 3);
@@ -1475,7 +1522,7 @@ index cff202c..fbd3b12 100644
      }
  
      #[test]
-@@ -2295,3 +2543,91 @@ mod tests {
+@@ -2295,3 +2568,101 @@ mod tests {
          std::fs::create_dir_all(path).unwrap();
      }
  }
@@ -1485,7 +1532,7 @@ index cff202c..fbd3b12 100644
 +    pub selected: bool,
 +    pub lane: Option<usize>,
 +    pub diamond: bool,
-+    pub tag: bool,
++    pub unpushed: bool,
 +}
 +
 +fn blend_coverage(dst: &mut image::Rgba<u8>, mut ink: image::Rgba<u8>, coverage: u8) {
@@ -1504,7 +1551,7 @@ index cff202c..fbd3b12 100644
 +) {
 +    use std::f32::consts::{FRAC_1_SQRT_2, PI};
 +    let a = params.accent;
-+    if !(a.selected || a.diamond || a.tag) {
++    if !(a.selected || a.diamond || a.unpushed) {
 +        return;
 +    }
 +    let cx = (column as f32 + 0.5) * params.width as f32;
@@ -1513,8 +1560,15 @@ index cff202c..fbd3b12 100644
 +    let outer = f32::from(params.circle_outer_radius);
 +    // Match the rasterized circle's ink area. Slightly round the four
 +    // tips so they survive downsampling without looking longer than the circle.
-+    let corner = r * 0.22;
-+    let half_side = if head {
++    // Match both the enclosed area and the ink of the hollow shapes.
++    // A rounded square of half-side h and corner c has area 4h² - (4-π)c².
++    let hollow_outer = r * 1.16;
++    let hollow_inner = r * 0.82;
++    let inner_half_side = hollow_inner * PI.sqrt() * 0.5;
++    let corner = r * if a.unpushed { 0.33 } else { 0.22 };
++    let half_side = if a.unpushed {
++        (PI * hollow_outer.powi(2) + (4. - PI) * corner.powi(2)).sqrt() * 0.5
++    } else if head {
 +        // Leave a gap inside HEAD's circular outline.
 +        r * 0.72
 +    } else {
@@ -1543,20 +1597,23 @@ index cff202c..fbd3b12 100644
 +                    major
 +                } - corner;
 +                // Mask connecting lines just outside the edge, as for circles.
-+                if edge <= 1.5 && (!head || u * u + v * v <= r * r) {
++                if edge <= 1.5 && (a.unpushed || !head || u * u + v * v <= r * r) {
 +                    *p = params.background_color;
 +                    let mut coverage = (0.5 - edge).clamp(0., 1.);
-+                    if a.tag {
-+                        coverage *= (0.5 + (u + v - r * 0.62) * FRAC_1_SQRT_2).clamp(0., 1.);
++                    if a.unpushed {
++                        coverage *= (0.5 + (u + v) * FRAC_1_SQRT_2 - inner_half_side)
++                            .clamp(0., 1.);
 +                    }
 +                    blend_coverage(p, colour, (coverage * 255.).round() as u8);
 +                }
-+            } else if a.tag && d <= r * 1.1 {
-+                *p = if dx + dy <= r * 1.08 && dx + dy >= r * 0.62 {
-+                    colour
-+                } else {
-+                    params.background_color
-+                };
++            } else if a.unpushed {
++                let radius = (x as f32 - cx.floor()).hypot(y as f32 - cy.floor());
++                if radius <= hollow_outer + 1.5 {
++                    *p = params.background_color;
++                    let coverage = (0.5 + (radius - hollow_inner).min(hollow_outer - radius))
++                        .clamp(0., 1.);
++                    blend_coverage(p, colour, (coverage * 255.).round() as u8);
++                }
 +            }
 +            if a.selected && d > outer + 1. {
 +                let coverage = (thickness + 0.5 - (d - ring).abs()).clamp(0., 1.);
@@ -2537,7 +2594,7 @@ index a2bef7d..94781c2 100644
              list_state.set_hovered_branch(None);
              list_state.set_hovered_tag(None);
 diff --git a/src/widget/commit_list.rs b/src/widget/commit_list.rs
-index 526736c..4883b84 100644
+index 526736c..9fceabc 100644
 --- a/src/widget/commit_list.rs
 +++ b/src/widget/commit_list.rs
 @@ -53,7 +53,7 @@ const ELLIPSIS: &str = "…";
@@ -2617,7 +2674,7 @@ index 526736c..4883b84 100644
          self.height = height;
  
          if self.total > self.height && self.total - self.height < self.offset {
-@@ -526,6 +532,113 @@ impl<'a> CommitListState<'a> {
+@@ -526,6 +532,119 @@ impl<'a> CommitListState<'a> {
          self.selected_visible = true;
      }
  
@@ -2691,7 +2748,12 @@ index 526736c..4883b84 100644
 +        }
 +    }
 +
-+    pub(crate) fn kael_accents(&mut self, selected: Option<usize>, lane: Option<usize>) {
++    pub(crate) fn kael_accents(
++        &mut self,
++        selected: Option<usize>,
++        lane: Option<usize>,
++        unpushed: impl Fn(&str) -> bool,
++    ) {
 +        let graph = self.graph();
 +        let focus = selected.and_then(|i| self.commits.get(i));
 +        let lane = lane.or_else(|| {
@@ -2709,12 +2771,13 @@ index 526736c..4883b84 100644
 +            .skip(self.offset)
 +            .take(self.height)
 +        {
-+            let accent = if selected.is_some() {
++            let unpushed = unpushed(c.commit.commit_hash.as_str());
++            let accent = if selected.is_some() || unpushed {
 +                crate::graph::RowAccent {
++                    unpushed,
 +                    selected: Some(idx) == selected,
 +                    lane,
 +                    diamond: c.commit.parent_commit_hashes.len() > 1,
-+                    tag: c.refs.iter().any(|r| matches!(r, Ref::Tag { .. })),
 +                }
 +            } else {
 +                Default::default()
@@ -2731,7 +2794,7 @@ index 526736c..4883b84 100644
      pub fn ensure_visible_graph_uploaded(&mut self) {
          let current_head_hash = self.head_commit_hash.clone();
          let manager_head = self.graph_image_manager.head_commit_hash().cloned();
-@@ -1760,14 +1873,21 @@ impl<'a> CommitListState<'a> {
+@@ -1760,14 +1879,21 @@ impl<'a> CommitListState<'a> {
  }
  
  pub struct CommitList<'a> {
@@ -2753,7 +2816,7 @@ index 526736c..4883b84 100644
              _marker: std::marker::PhantomData,
          }
      }
-@@ -1786,10 +1906,16 @@ impl<'a> StatefulWidget for CommitList<'a> {
+@@ -1786,10 +1912,16 @@ impl<'a> StatefulWidget for CommitList<'a> {
          // Compute once per render, avoids 4 separate mutex lock/unlock cycles
          let avatars_enabled = self.ctx.avatar_manager.lock().unwrap().is_enabled();
  
@@ -2772,7 +2835,7 @@ index 526736c..4883b84 100644
              )
          } else {
              (None, area)
-@@ -1822,28 +1948,17 @@ impl<'a> StatefulWidget for CommitList<'a> {
+@@ -1822,28 +1954,17 @@ impl<'a> StatefulWidget for CommitList<'a> {
  
          if let Some(header_area) = header_area {
              self.render_header(buf, header_area, state, avatars_enabled);
@@ -2812,7 +2875,7 @@ index 526736c..4883b84 100644
          let show_graph = self.ctx.ui_config.list.graph_enabled;
          let columns: Vec<UserListColumnType> = if show_graph {
              self.ctx.ui_config.list.columns.clone()
-@@ -1867,7 +1982,19 @@ impl<'a> StatefulWidget for CommitList<'a> {
+@@ -1867,7 +1988,19 @@ impl<'a> StatefulWidget for CommitList<'a> {
          );
          let chunks = Layout::horizontal(constraints).split(commits_area);
  
@@ -2832,7 +2895,7 @@ index 526736c..4883b84 100644
              match col {
                  UserListColumnType::Graph => {
                      self.render_graph(buf, chunks[i], state);
-@@ -2092,39 +2219,28 @@ impl CommitList<'_> {
+@@ -2092,39 +2225,28 @@ impl CommitList<'_> {
          }
  
          let key = (state.offset, state.height, area, state.graph_scroll_x);
@@ -2892,7 +2955,7 @@ index 526736c..4883b84 100644
              let bg = self.ctx.color_theme.bg;
              let bg_style = Style::default().bg(bg);
              let graph_style = state.graph_image_manager.graph_style();
-@@ -2137,9 +2253,9 @@ impl CommitList<'_> {
+@@ -2137,9 +2259,9 @@ impl CommitList<'_> {
                  .collect();
              let uncommitted_color = Color::Rgb(128, 128, 128);
              let ascii_lane_width = match state.graph_image_manager.cell_width_type() {
@@ -2905,7 +2968,23 @@ index 526736c..4883b84 100644
              let max_w = area.width.saturating_sub(1) as usize;
              let scroll_x = state.graph_scroll_x() as usize;
  
-@@ -2199,7 +2315,7 @@ impl CommitList<'_> {
+@@ -2175,10 +2297,14 @@ impl CommitList<'_> {
+                         uncommitted_lane,
+                         ascii_lane_width,
+                     );
++                    let hollow = state.graph_image_manager.unpushed_symbol(hash);
+                     let visible = cells.iter().skip(scroll_x).take(max_w);
+                     for (x, ac) in visible.enumerate() {
+                         let cell = &mut buf[(area.left() + x as u16, y)];
+-                        let s = String::from(ac.ch);
++                        let s = String::from(match ac.ch {
++                            '●' | '○' => hollow.unwrap_or(ac.ch),
++                            ch => ch,
++                        });
+                         cell.set_symbol(&s);
+                         cell.set_style(Style::default().fg(ac.color).bg(bg));
+                         cell.set_skip(false);
+@@ -2199,7 +2325,7 @@ impl CommitList<'_> {
                      }
                  });
  
@@ -2914,7 +2993,7 @@ index 526736c..4883b84 100644
              return;
          }
  
-@@ -2215,6 +2331,15 @@ impl CommitList<'_> {
+@@ -2215,6 +2341,15 @@ impl CommitList<'_> {
  
              self.rendering_commit_info_iter(state_ref)
                  .for_each(|(i, commit_info)| {
@@ -2930,7 +3009,7 @@ index 526736c..4883b84 100644
                      let Some(prepared_image) = state_ref.prepared_image(commit_info, i) else {
                          return;
                      };
-@@ -2232,65 +2357,52 @@ impl CommitList<'_> {
+@@ -2232,65 +2367,52 @@ impl CommitList<'_> {
                      // when scroll_x > 0 keeps the whole graph coherent.
                      let needs_crop_path = native_cells > max_graph_width || scroll_x > 0;
                      if needs_crop_path {
@@ -3039,7 +3118,7 @@ index 526736c..4883b84 100644
                          }
                          return;
                      }
-@@ -2454,6 +2566,31 @@ impl CommitList<'_> {
+@@ -2454,6 +2576,31 @@ impl CommitList<'_> {
                      .lines()
                      .next()
                      .unwrap_or(&commit.commit_message);
@@ -3071,7 +3150,7 @@ index 526736c..4883b84 100644
                  let truncate = console::measure_text_width(subject) > max_width;
                  let commit_message = if truncate {
                      console::truncate_str(subject, max_width, ELLIPSIS).to_string()
-@@ -2953,12 +3090,9 @@ fn refs_spans<'a>(
+@@ -2953,12 +3100,9 @@ fn refs_spans<'a>(
          let mut remote_branches: Vec<(&'a str, &'a str, Color)> = Vec::new();
          let mut tags: Vec<(&'a str, Color)> = Vec::new();
  
@@ -3085,7 +3164,7 @@ index 526736c..4883b84 100644
  
          for r in refs.iter() {
              match r {
-@@ -2969,7 +3103,7 @@ fn refs_spans<'a>(
+@@ -2969,7 +3113,7 @@ fn refs_spans<'a>(
                              .copied()
                              .unwrap_or(color_theme.list_ref_branch_fg)
                      } else {
@@ -3094,7 +3173,7 @@ index 526736c..4883b84 100644
                      };
                      local_branches.push((name.as_str(), fg));
                  }
-@@ -2984,7 +3118,7 @@ fn refs_spans<'a>(
+@@ -2984,7 +3128,7 @@ fn refs_spans<'a>(
                              })
                              .unwrap_or(color_theme.list_ref_remote_branch_fg)
                      } else {
@@ -3103,7 +3182,7 @@ index 526736c..4883b84 100644
                      };
                      let base = name
                          .split_once('/')
-@@ -3096,8 +3230,11 @@ fn refs_spans<'a>(
+@@ -3096,8 +3240,11 @@ fn refs_spans<'a>(
              Style::default().fg(*fg).add_modifier(Modifier::BOLD)
          };
 

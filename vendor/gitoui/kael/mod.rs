@@ -3,7 +3,6 @@ mod data;
 mod panels;
 use crate::{
     event::{AppEvent as E, DialogKind as D, EventController, UserEvent as U, UserEventWithCount},
-    git::Ref,
     view::View,
     widget::commit_list::{CommitInfo, CommitListState as State},
 };
@@ -469,9 +468,12 @@ impl Desk {
         self.hover = None;
         self.hover_ready = false;
     }
-    fn reload(&mut self) {
+    pub(crate) fn reload_refs(&mut self) {
         let root = self.root.clone();
         self.ref_rx = Some(spawn(move || refs(&root)));
+    }
+    fn reload(&mut self) {
+        self.reload_refs();
         self.cache.clear();
         self.stats = None;
         self.pending = None;
@@ -1153,6 +1155,8 @@ impl Desk {
 
 impl Desk {
     pub fn prepare(&mut self, view: &mut View) {
+        // Apply completed ref scans before preparing cached graph images.
+        self.poll();
         if self
             .hover
             .is_some_and(|(_, _, t)| t.elapsed().as_millis() >= 350)
@@ -1171,7 +1175,7 @@ impl Desk {
                 )
             };
             let lane = self.hover_lane(s);
-            s.kael_accents(target, lane);
+            s.kael_accents(target, lane, |hash| self.refs.unpushed(hash));
         }
     }
     fn hover_lane(&self, s: &State) -> Option<usize> {

@@ -76,8 +76,15 @@ with tempfile.TemporaryDirectory() as tmp:
         )
         if i == 5:
             git("tag", "v1.0")
+    git("tag", "v1.1")
     git("merge", "topic", "--no-edit")
-    git("update-ref", "refs/remotes/origin/topic", "topic")
+    git("tag", "v2.0")
+    git("init", "--bare", str(base / "remote.git"))
+    git("remote", "add", "origin", str(base / "remote.git"))
+    git("push", "origin", "topic")
+    git("push", "origin", "main~4:refs/heads/main")
+    git("branch", "--set-upstream-to=origin/main", "main")
+    ascii_graph = len(sys.argv) < 3 or sys.argv[2] == "ascii"
     original = git("rev-parse", "HEAD")
 
     def tm(*a):
@@ -136,6 +143,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "" in first.splitlines()[2]
         assert "  topic" in first and "󰅣  origin/topic" in first
         assert "  v1.0" in first and " v1.0" in first
+        if ascii_graph:
+            # Tag badges stay visible but never change the graph node.
+            assert " v2.0" in first.splitlines()[2] and "◇" in first.splitlines()[2], first
+            assert " v1.1" in first.splitlines()[3] and "○" in first.splitlines()[3], first
+            assert "●" in next(row for row in first.splitlines() if " v1.0" in row), first
+            assert "●" in next(row for row in first.splitlines() if "topic|origin" in row), first
         # Moving the cursor must leave the entire comparison highlight intact.
         def comparison_marker():
             row = tm("capture-pane", "-p", "-e").splitlines()[2]
@@ -147,6 +160,8 @@ with tempfile.TemporaryDirectory() as tmp:
         marked = comparison_marker()
         key("Down")
         moved = snap("marked-away")
+        if ascii_graph:
+            assert "○" in moved.splitlines()[3], moved
         assert comparison_marker() == marked
         assert "" in moved.splitlines()[3]
         esc()
@@ -252,6 +267,11 @@ with tempfile.TemporaryDirectory() as tmp:
         assert git("rev-parse", "HEAD") == original
         esc()
         esc()
+        if ascii_graph:
+            key("Home", "P")
+            pushed = snap("push")
+            assert git("rev-parse", "refs/remotes/origin/main") == original, pushed
+            assert " v1.1" in pushed.splitlines()[3] and "●" in pushed.splitlines()[3], pushed
         for width, height in [(65, 14), (40, 9), (100, 28)]:
             tm("resize-window", "-x", str(width), "-y", str(height))
             time.sleep(0.13)

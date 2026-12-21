@@ -57,8 +57,6 @@ fn node(c: &CommitInfo, head: bool) -> &'static str {
         "◉"
     } else if c.commit.parent_commit_hashes.len() > 1 {
         "◆"
-    } else if c.refs.iter().any(|r| matches!(r, Ref::Tag { .. })) {
-        "◇"
     } else {
         "●"
     }
@@ -80,7 +78,6 @@ fn date(c: &CommitInfo) -> String {
 }
 impl Desk {
     pub fn draw(&mut self, f: &mut Frame, view: &View) {
-        self.poll();
         if !matches!(view, View::List(_)) || self.classic {
             self.hover = None;
             self.hover_ready = false;
@@ -583,6 +580,10 @@ impl Desk {
                         continue;
                     }
                     if matches!(cell.symbol(), "●" | "○" | "◉" | "◆" | "◯") {
+                        // Preserve hollow nodes through selection, hover and startup animation.
+                        if self.refs.unpushed(c.commit.commit_hash.as_str()) {
+                            continue;
+                        }
                         let glyph = if selected && self.motion && start < 300 {
                             if start < 100 {
                                 "·"

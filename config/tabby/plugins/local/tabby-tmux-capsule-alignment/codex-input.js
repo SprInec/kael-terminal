@@ -358,6 +358,12 @@ function withCodexInput(term, layer, dimensions, draw, ripples) {
         // block's padding, even when only a table row is being repainted.
         let row = top + 1, defaultInk = false;
         for (; matches(x, row, color); row++) {
+            // A reply has its own header instead of ›. During approval there
+            // is no composer below it to identify the surrounding padding.
+            if (/^[↪↳→]$/u.test(cell.getChars())) {
+                const header = buffer.getLine(buffer.viewportY + row)?.translateToString?.(true, x, x + count);
+                if (header && /^[↪↳→]\s*Re:/u.test(header)) return true;
+            }
             if (!cell.getChars().trim() && cell.isFgRGB() && cell.getFgColor() === foreground) defaultInk = true;
         }
         for (; row < term.rows; row++) {

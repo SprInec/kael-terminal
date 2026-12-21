@@ -105,9 +105,18 @@ pub struct Refs {
     pub local: HashSet<String>,
     pub shared: HashSet<String>,
     pub current: String,
+    has_remote: bool,
+}
+impl Refs {
+    pub fn unpushed(&self, hash: &str) -> bool {
+        self.has_remote && self.local.contains(hash)
+    }
 }
 pub fn refs(root: &Path) -> Refs {
-    let mut r = Refs::default();
+    let mut r = Refs {
+        has_remote: git(root, &["remote"]).is_ok_and(|names| !names.is_empty()),
+        ..Refs::default()
+    };
     if let Ok(bytes)=git(root,&["for-each-ref","--sort=-committerdate","--format=%(HEAD)%09%(refname)%09%(objectname)%09%(*objectname)%09%(committerdate:short)","refs/heads","refs/remotes","refs/tags"]){
  for line in String::from_utf8_lossy(&bytes).lines(){
  let p:Vec<_>=line.split('\t').collect(); if p.len()!=5||p[1].ends_with("/HEAD"){continue}
@@ -258,6 +267,25 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unpushed_requires_a_remote_and_excludes_shared_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = |args: &[&str]| git(root, args).unwrap();
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "Test"]);
+        run(&["config", "user.email", "test@example.org"]);
+        run(&["commit", "--allow-empty", "--no-gpg-sign", "-m", "initial"]);
+        let id = String::from_utf8(run(&["rev-parse", "HEAD"])).unwrap();
+        let id = id.trim();
+        assert!(!refs(root).unpushed(id));
+        run(&["remote", "add", "origin", "."]);
+        assert!(refs(root).unpushed(id));
+        run(&["commit", "--allow-empty", "--no-gpg-sign", "-m", "next"]);
+        run(&["update-ref", "refs/remotes/origin/other", "HEAD"]);
+        assert!(!refs(root).unpushed(id));
+    }
+
     #[test]
     fn numstat_paths_remain_values() {
         let f = stat(b"\n14\t6\tpath with \t tabs.txt").unwrap();
