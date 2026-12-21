@@ -33,7 +33,7 @@ unset_main = { fg = "#17210f", bg = "#e6a091", bold = true }
 unset_alt = { fg = "#e4ead7", bg = "#3b452c" }
 
 [status]
-overall = { fg = "#dce5d3", bg = "#171b16" }
+overall = { fg = "#dce5d3", bg = "reset" }
 sep_left = { open = "", close = "" }
 sep_right = { open = "", close = "" }
 perm_type = { fg = "#a5bb8b" }
