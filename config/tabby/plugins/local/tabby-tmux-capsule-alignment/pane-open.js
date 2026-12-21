@@ -156,42 +156,22 @@ function createOpening(term, plan, box, capture, resume) {
     return state;
 }
 
-function drawOpening(ctx, state, old, style, ms) {
-    const { cw, ch, head, background, stroke } = style;
+function drawOpening(ctx, state, style, ms) {
+    const { cw, ch, head, stroke } = style;
     const { plan, box, ink, ready } = state;
     const { pane, vertical, near } = plan;
     const left = (pane.x + 1) * cw, top = head + (pane.y + 1) * ch;
     const w = (pane.w - 2) * cw, h = (pane.h - 2) * ch;
     const progress = ready === null ? 0 : clamp((ms - ready) / assemblyMs);
-    // Mask only the new interior. Revealing live pixels preserves CJK,
-    // ligatures, selection and updates from a running command.
-    if (ms < openingMs || ink) {
-        ctx.fillStyle = background;
-        ctx.globalAlpha = ready === null ? 1 - smooth((ms - 300) / 100) :
-            1 - smooth((progress - 0.47) / 0.52);
-        ctx.fillRect(left, top, w, h);
-        ctx.globalAlpha = 1;
-    }
+    // Keep the live terminal background visible throughout the sweep and assembly.
     if (ms < 180) {
         const u = smooth((ms - 30) / 150);
         const extent = vertical ? w : h;
-        const remaining = Math.round((1 - u) * extent);
-        const x = left + (vertical && !near ? w - remaining : 0);
-        const y = top + (!vertical && !near ? h - remaining : 0);
-        const width = vertical ? remaining : w, height = vertical ? h : remaining;
-        // For a leading split tmux already moved the old origin into the
-        // sibling. Replaying its old pixels here would duplicate the prompt.
-        if (!near && width && height) ctx.drawImage(old, x, y, width, height, x, y, width, height);
-        ctx.save();
-        ctx.globalAlpha = 0.085 * (1 - u);
-        ctx.fillStyle = style.light ? '#18323c' : '#000000';
-        ctx.fillRect(x, y, width, height);
-        ctx.restore();
+        const front = (vertical ? left : top) + Math.round((near ? 1 - u : u) * extent);
         ctx.save();
         ctx.beginPath();
         ctx.rect(left, top, w, h);
         ctx.clip();
-        const front = vertical ? (near ? x + width : x) : (near ? y + height : y);
         const back = front + (near ? 1 : -1) * Math.min(8 * cw, extent * 0.6);
         const beam = vertical ? ctx.createLinearGradient(front, 0, back, 0) :
             ctx.createLinearGradient(0, front, 0, back);

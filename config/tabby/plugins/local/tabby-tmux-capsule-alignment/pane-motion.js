@@ -779,7 +779,7 @@ function paint(ctx, kind, t, old, live, before, after, style) {
     } else if (kind === 'close') {
         drawSand(ctx, t, style);
     } else if (kind === 'split') {
-        drawOpening(ctx, style.opening, old, style, t * openingMs);
+        drawOpening(ctx, style.opening, style, t * openingMs);
     } else if (kind === 'resize') {
         // Highlight only the moving edge. Limit overshoot even for a large drag.
         const a = rail(before.active, style), b = rail(after.active, style);
@@ -1039,12 +1039,13 @@ function attachPaneMotion(term, settings = {}) {
             style.mask = entryLayers = entryMask(host, live, overlay, head, win);
             style.entry = entryRows(term);
         }
-        const snapshot = plan ? !plan.near : movingGrid;
+        // Splits draw accents over the live grid from frame zero. Replaying
+        // a snapshot here would also replay its background over the new pane.
         let old = interrupted && !reverse ? interrupted : null;
-        if (!old && snapshot) {
-            old = (movingGrid && before.source) || capture(overlay.height, glass, movingGrid ? imageLayer() : null);
+        if (movingGrid && !old) {
+            old = before.source || capture(overlay.height, glass, imageLayer());
+            if (!old) return stop();
         }
-        if (snapshot && !old) return stop();
         if ((floating || (glass && kind === 'window')) && before.footer > footer) {
             // The last tiled pane may have raised the status row by a few
             // pixels. Exclude those pixels when the new layout has no footer lift.

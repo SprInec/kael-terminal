@@ -342,7 +342,7 @@ test('floating motion starts at the tile and ends exactly at the positioned floa
 function glassFixture(glass = true) {
     const term = terminal(right);
     const media = new EventTarget();
-    const cursor = { style: { visibility: 'visible' } };
+    const cursor = { style: { visibility: 'visible' }, animate: () => ({ cancel() {} }) };
     const title = { canvas: { style: { visibility: '' } }, headroom: 4, alpha: glass };
     const fills = [], composites = [], images = [];
     let tick, resized;
@@ -356,7 +356,7 @@ function glassFixture(glass = true) {
                 remove() { host.children = host.children.filter(el => el !== this); },
                 getContext() {
                     return { canvas: this, clearRect() {}, save() {}, restore() {}, clip() {},
-                        drawImage(...args) { images.push(args); }, transform() {},
+                        setLineDash() {}, strokeRect() {}, drawImage(...args) { images.push(args); }, transform() {},
                         createLinearGradient() { return { addColorStop() {} }; },
                         beginPath() {}, closePath() {}, rect() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {},
                         bezierCurveTo() {}, fill() {}, stroke() {}, fillRect() { fills.push(this.canvas); },
@@ -666,4 +666,21 @@ test('attach hides the first frame and reveals each layer once, with early cance
     assert.equal(host.children.length, 4);
     for (const el of host.children) assert.equal(el.style.maskImage, 'none');
     motion.dispose();
+});
+
+test('splits never composite a snapshot over the live pane, even on the first frame', () => {
+    for (const pane of [left, right, upper, lower]) {
+        const { update, host, motion, images, tick, restored } = glassFixture();
+        const nested = pane === upper || pane === lower;
+        update(nested ? right : whole, framesFor(nested ? [left, right] : [whole]));
+        update(pane, framesFor(nested ? [left, upper, lower] : [left, right]));
+        assert.equal(host.children[0].className, 'kael-pane-open');
+        assert.equal(images.length, 0);
+        for (const ms of [16, 90, 179, 300]) {
+            tick(ms);
+            assert.equal(images.length, 0);
+        }
+        motion.dispose();
+        restored();
+    }
 });

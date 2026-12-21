@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { splitPlan, borderPath, createOpening } =
+const { splitPlan, borderPath, createOpening, drawOpening } =
     require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/pane-open');
 
 const whole = { x: 0, y: 0, w: 100, h: 29 };
@@ -65,4 +65,26 @@ test('a delayed prompt assembles once, only from inside the target pane', () => 
     assert(blank.advance(1099));
     assert.equal(blank.advance(1100), false);
     blank.dispose();
+});
+
+test('opening in any direction leaves the pane background visible', () => {
+    const beam = { addColorStop() {} };
+    const style = { cw: 10, ch: 18, head: 0, stroke: 2, titleGaps: [],
+        background: '#101315', accent: '#b1e969', tip: '#f7fff1' };
+    const ctx = {
+        save() {}, restore() {}, beginPath() {}, rect() {}, clip() {},
+        setLineDash() {}, strokeRect() {}, translate() {}, createLinearGradient() { return beam; },
+        fillRect() {
+            assert([beam, style.accent, style.tip].includes(this.fillStyle),
+                'unexpected split fill ' + this.fillStyle);
+        },
+    };
+    for (const pane of [left, right, top, bottom]) {
+        const plan = { pane, vertical: pane.h === whole.h, near: pane === left || pane === top };
+        const state = { plan, box, path: borderPath(box, plan), ready: null, ink: null };
+        drawOpening(ctx, state, style, 90);
+        state.ready = 150;
+        state.ink = { ...box, grains: [] };
+        drawOpening(ctx, state, style, 250);
+    }
 });
