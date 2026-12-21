@@ -22,9 +22,9 @@ A terminal workspace for Ubuntu and Debian. Navigate projects with Zsh and Stars
 | --- | --- |
 | OS and architecture | Ubuntu or Debian with APT, on `x86_64` or `aarch64` |
 | Installer | Git, Bash, and Python 3.10 or later. Run as your regular user. The script calls `sudo` for system package installation |
-| Network | Full installation needs access to APT repositories, GitHub, Node.js downloads, npm, and the Cargo registry |
+| Network | Full installation needs access to APT repositories, GitHub, Node.js downloads, npm, and the Cargo registry. Automatic Rust installation also needs `static.rust-lang.org` |
 | Desktop environment | The default installer sets up Tabby and fonts. Use `--terminal=kitty` or `--terminal=both` to select kitty. Quit running terminals before deployment |
-| Rust toolchain | The default installation builds Gitoui and SSHub. Install Rust and Cargo first. Gitoui requires Rust 1.88+; both builds were tested with 1.97.1 |
+| Rust toolchain | Bootstrap reuses Rust and Cargo 1.90.0+ from PATH or `${CARGO_HOME:-$HOME/.cargo}/bin` for Gitoui and SSHub. Otherwise it verifies the installer and installs 1.97.1 under `opt/rust` in the Kael data directory, leaving your default toolchain unchanged |
 | Optional components | Install Neovim and the Tree-sitter CLI separately. Conda integration uses an existing `~/anaconda3` installation |
 
 ### First installation
@@ -47,7 +47,7 @@ On an SSH host or a system without a desktop, preview with `./bootstrap.sh --hea
 | Full desktop installation | `./bootstrap.sh` | Installs system dependencies and pinned tools, builds tmux, Gitoui, and SSHub, then deploys Tabby, configuration, and fonts |
 | kitty desktop installation | `./bootstrap.sh --terminal=kitty` | Installs pinned kitty and deploys its configuration and shared tools; `--terminal=both` installs Tabby too |
 | Headless installation | `./bootstrap.sh --headless` | Also installs command-line tools and builds Gitoui and SSHub, skipping Tabby, desktop fonts, and the Yazi glyph plugin |
-| System dependencies already installed | `./bootstrap.sh --skip-apt` | Skips APT and continues with downloads, builds, and deployment. Requires Python 3.10+, `zsh`, `libdbus-1-dev`, and Rust/Cargo. Tabby mode also requires `tabby` |
+| System dependencies already installed | `./bootstrap.sh --skip-apt` | Skips APT and continues with downloads, builds, and deployment. Preinstall system dependencies including Python 3.10+, `zsh`, and `libdbus-1-dev`. Rust is still installed as needed. Tabby mode also requires `tabby` |
 | Configuration only | `./install.sh` or `./install.sh --headless` | Deploys configuration. Desktop mode deploys the local Tabby plugins. The full installer supplies third-party npm plugins |
 | Adapt an existing kitty | `./install.sh --only kitty` | Deploys kitty configuration, fonts, and the required Shell, tmux, Codex, and Gitoui entry points |
 | Check installation | `./install.sh doctor` or `./install.sh doctor --headless` | Reports the locations of the main executables and checks the custom tmux build and applicable Tabby plugins |

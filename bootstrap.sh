@@ -45,6 +45,8 @@ fi
 tabby_version=1.0.238
 kitty_version=0.51.1
 codex_version=0.171.0
+rust_version=1.97.1
+rust_minimum=1.90.0
 release_manifest="$root/libexec/releases.tsv"
 deploy_args=(--tudo-official --terminal "$terminal")
 if (( !desktop )); then
@@ -57,13 +59,9 @@ if (( dry_run )); then
     awk -v machine="$machine" -v desktop="$desktop" -v terminal="$terminal" \
         '$2 == machine && ($1 != "tabby" && $1 != "kitty" ||
           desktop && (terminal == "both" || $1 == terminal)) { print $1, $4 }' "$release_manifest"
+    printf '优先复用 Rust/Cargo %s+，否则自动安装 Kael 专用工具链 %s。\n' "$rust_minimum" "$rust_version"
     printf '构建定制 tmux、Gitoui 和 SSHub，安装 Codex %s。\n' "$codex_version"
     exec "$root/install.sh" --dry-run "${deploy_args[@]}"
-fi
-
-if ! command -v cargo >/dev/null || ! command -v rustc >/dev/null; then
-    echo '构建 Gitoui 和 SSHub 需要 Rust 与 Cargo。请先安装 Rust 工具链。' >&2
-    exit 1
 fi
 
 stage='安装系统依赖'
@@ -117,6 +115,51 @@ download() {
     fi
     mv -fT -- "$work/download" "$archive"
 }
+
+rust_ready() {
+    local tool version
+    for tool in rustc cargo; do
+        version=$("$tool" --version 2>/dev/null) || return 1
+        [[ $version =~ ^$tool[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+) ]] || return 1
+        printf '%s\n' "$rust_minimum" "${BASH_REMATCH[1]}" | sort -VC || return 1
+    done
+}
+
+prepare_rust() {
+    local cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+    if rust_ready; then
+        return
+    fi
+    if [[ -x $cargo_bin/rustc && -x $cargo_bin/cargo ]] && PATH="$cargo_bin:$PATH" rust_ready; then
+        export PATH="$cargo_bin:$PATH"
+        return
+    fi
+
+    # Keep rustup's proxies and default toolchain separate from the user's.
+    local base="$data/opt/rust" host="$machine-unknown-linux-gnu" checksum
+    local bin="$base/rustup/toolchains/$rust_version-$host/bin"
+    if [[ ! -x $bin/rustc || ! -x $bin/cargo ]] || ! PATH="$bin:$PATH" rust_ready; then
+        echo "自动安装 Rust 和 Cargo $rust_version（仅用于 Kael 构建）"
+        case "$machine" in
+            x86_64) checksum=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c ;;
+            aarch64) checksum=e3853c5a252fca15252d07cb23a1bdd9377a8c6f3efa01531109281ae47f841c ;;
+        esac
+        local installer="$cache/rustup-init-1.28.2-$host"
+        download "https://static.rust-lang.org/rustup/archive/1.28.2/$host/rustup-init" "$checksum" "$installer"
+        install -m 755 "$installer" "$work/rustup-init"
+        CARGO_HOME="$base/cargo" RUSTUP_HOME="$base/rustup" RUSTUP_INIT_SKIP_PATH_CHECK=yes \
+            "$work/rustup-init" -y --no-modify-path --profile minimal \
+            --default-host "$host" --default-toolchain "$rust_version" >/dev/null
+    fi
+    export PATH="$bin:$PATH"
+    if ! rust_ready; then
+        echo "无法使用 Rust 和 Cargo $rust_version，请检查 $bin。" >&2
+        return 1
+    fi
+}
+
+stage='准备 Rust 和 Cargo'
+prepare_rust
 
 link_command() {
     local target=$1 name=$2

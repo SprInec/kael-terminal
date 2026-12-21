@@ -22,9 +22,9 @@
 | --- | --- |
 | 系统与架构 | 使用 APT 的 Ubuntu 或 Debian，`x86_64` 或 `aarch64` |
 | 安装入口 | Git、Bash 和 Python 3.10 或更新版本。用日常账户运行，脚本会在安装系统软件包时调用 `sudo` |
-| 网络 | 完整安装需要访问 APT 软件源、GitHub、Node.js 下载站、npm 和 Cargo 软件包源 |
+| 网络 | 完整安装需要访问 APT 软件源、GitHub、Node.js 下载站、npm 和 Cargo 软件包源。自动安装 Rust 时还需访问 `static.rust-lang.org` |
 | 桌面环境 | 默认安装 Tabby 和字体；可用 `--terminal=kitty` 或 `--terminal=both` 选择 kitty。部署前退出正在运行的终端 |
-| Rust 工具链 | 默认构建 Gitoui 和 SSHub，需预装 Rust 与 Cargo。Gitoui 要求 Rust 1.88+；两者已用 1.97.1 验证 |
+| Rust 工具链 | 无需预装。构建 Gitoui 和 SSHub 时优先复用 PATH 或 `${CARGO_HOME:-$HOME/.cargo}/bin` 中的 Rust 和 Cargo 1.90.0+。否则自动校验并安装 1.97.1 到 Kael 数据目录的 `opt/rust`，不更改用户的默认工具链 |
 | 可选组件 | 自行安装 Neovim 和 Tree-sitter CLI。已有 `~/anaconda3` 时可使用 Conda |
 
 ### 首次安装
@@ -47,7 +47,7 @@ exec zsh -l
 | 完整桌面安装 | `./bootstrap.sh` | 安装系统依赖和固定版本工具，构建 tmux、Gitoui、SSHub，部署 Tabby、配置与字体 |
 | kitty 桌面安装 | `./bootstrap.sh --terminal=kitty` | 安装固定版本 kitty，并部署 Kitty 配置与通用工具；`--terminal=both` 同时安装 Tabby |
 | 无桌面安装 | `./bootstrap.sh --headless` | 同样安装命令行工具并构建 Gitoui、SSHub，跳过 Tabby、桌面字体和 Yazi 字形插件 |
-| 系统依赖已备齐 | `./bootstrap.sh --skip-apt` | 跳过 APT，继续下载、构建和部署。提前准备 Python 3.10+、`zsh`、`libdbus-1-dev` 和 Rust/Cargo；选择 Tabby 时还需预装 `tabby` |
+| 系统依赖已备齐 | `./bootstrap.sh --skip-apt` | 跳过 APT，继续下载、构建和部署。提前准备 Python 3.10+、`zsh`、`libdbus-1-dev` 等系统依赖，仍会按需安装 Rust；选择 Tabby 时还需预装 `tabby` |
 | 仅部署配置 | `./install.sh` 或 `./install.sh --headless` | 写入配置。桌面模式部署本地 Tabby 插件，第三方 npm 插件由完整安装提供 |
 | 仅适配已有 kitty | `./install.sh --only kitty` | 只部署 kitty 配置、字体和必要的 Shell、tmux、Codex、Gitoui 入口 |
 | 检查安装 | `./install.sh doctor` 或 `./install.sh doctor --headless` | 列出主要可执行文件的位置，并按模式检查定制 tmux 和 Tabby 插件 |
