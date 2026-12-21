@@ -150,7 +150,7 @@ index 6a4c0ef..01bf5bf 100644
 +                self.clear_image(Some(terminal))?;
 +                self.clear_terminal(terminal)?;
 +                needs_draw = true;
-+            } else if covered && !self.desk.covering() {
++            } else if covered && !self.desk.modal() {
 +                // Ratatui restores text by diff. Only image cells under the
 +                // popup need to be placed again; do not blank the terminal.
 +                let overlay = self.desk.take_overlay();
@@ -163,7 +163,7 @@ index 6a4c0ef..01bf5bf 100644
 +                }
 +                needs_draw = true;
 +            }
-+            covered = self.desk.covering();
++            covered = self.desk.modal();
 +            if let Some((target, action)) = self.desk.approved.take() {
 +                self.execute_git_action(target, action);
 +                needs_draw = true;
@@ -250,7 +250,7 @@ index 6a4c0ef..01bf5bf 100644
 +                    }
 +                    self.last_frame = Some(completed.buffer.clone());
 +                    self.flush_pending_avatar_deletes()?;
-+                    covered = self.desk.covering();
++                    covered = self.desk.modal();
 +                    if let Some(dialog_area) = self.view.dialog_area() {
 +                        if !dialog_area.is_empty() {
 +                            for y in dialog_area.top()..dialog_area.bottom() {
@@ -349,7 +349,7 @@ index 6a4c0ef..01bf5bf 100644
              const APPEND_YIELD_THRESHOLD: usize = 1500;
              'dispatch: loop {
 +                // Ignore passive motion before either Kael or the native
-+                // list can turn it into a preview or a selection change.
++                // list can turn it into a selection change.
 +                if !self.desk.focused
 +                    && matches!(&current_event, AppEvent::Mouse(m)
 +                    if m.kind == ratatui::crossterm::event::MouseEventKind::Moved)

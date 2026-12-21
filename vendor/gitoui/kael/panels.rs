@@ -80,7 +80,6 @@ impl Desk {
     pub fn draw(&mut self, f: &mut Frame, view: &View) {
         if !matches!(view, View::List(_)) || self.classic {
             self.hover = None;
-            self.hover_ready = false;
         }
         if let Some(s) = Self::list(view).filter(|_| !self.classic) {
             if let Some(c) = s.commits.get(s.selected_abs) {
@@ -92,7 +91,6 @@ impl Desk {
                     self.file_scroll = 0;
                 }
 
-                let hi = self.hover_index(s).filter(|_| self.hover_ready);
                 if self.right.width > 0 || self.panel == Some(Panel::Inspect) {
                     if !self.rapid
                         || self.changed.elapsed().as_millis() >= 55
@@ -101,18 +99,12 @@ impl Desk {
                         self.request(&target)
                     }
                 }
-                if let Some(i) = hi {
-                    self.request(&sha(&s.commits[i]));
-                }
-                self.decorate(f, s, hi);
+                self.decorate(f, s);
                 if self.left.width > 0 {
                     self.branches(f, self.left, false);
                 }
                 if self.right.width > 0 {
                     self.inspector(f, self.right, c, false);
-                }
-                if self.panel.is_none() && self.hover_ready {
-                    self.tooltip(f, s, hi);
                 }
             }
         }
@@ -237,7 +229,7 @@ impl Desk {
                 h == &self.selected
                     || self
                         .hover
-                        .is_some_and(|(x, y, _)| hit(r, x, y) && y == r.y + i as u16)
+                        .is_some_and(|(x, y)| hit(r, x, y) && y == r.y + i as u16)
             };
             put(
                 f,
@@ -390,7 +382,7 @@ impl Desk {
                 || !modal
                     && self
                         .hover
-                        .is_some_and(|(x, y, _)| hit(files, x, y) && y == files.y + i as u16);
+                        .is_some_and(|(x, y)| hit(files, x, y) && y == files.y + i as u16);
             put(
                 f,
                 files,
@@ -415,94 +407,9 @@ impl Desk {
             }
         }
     }
-    fn tooltip(&mut self, f: &mut Frame, s: &State, idx: Option<usize>) {
-        let Some((x, y, _)) = self.hover else { return };
-        let mut c = idx.and_then(|i| s.commits.get(i));
-        let mut file = None;
-        if hit(self.items, x, y) && hit(self.right, x, y) {
-            c = s.commits.get(s.selected_abs);
-            file = self
-                .cache
-                .get(&self.selected)
-                .and_then(|d| d.files.get(self.file_scroll + (y - self.items.y) as usize))
-        }
-        let Some(c) = c else { return };
-        let Some(mut r) = self.tip_rect(x, y, if file.is_some() { 5 } else { 8 }) else {
-            return;
-        };
-        self.overlay = r;
-        r = inside(box_in(f, r, short(c), GREEN, PANEL));
-        if let Some(file) = file {
-            put(
-                f,
-                r,
-                0,
-                &format!("+{}  −{}", file.plus, file.minus),
-                strong(MINT),
-            );
-            f.render_widget(
-                Paragraph::new(clean(&file.path))
-                    .style(style(TEXT))
-                    .wrap(Wrap { trim: true }),
-                section(r, 1),
-            );
-            return;
-        }
-        put(
-            f,
-            r,
-            0,
-            &format!(
-                "{}  ·  {}",
-                clean(&c.commit.author_name),
-                c.commit.author_date.format("%F %R")
-            ),
-            style(DIM),
-        );
-        if let Some(d) = self.cache.get(&sha(c)) {
-            put(
-                f,
-                r,
-                1,
-                &format!(
-                    "{}   +{}  −{}",
-                    count(d.files.len(), "file"),
-                    d.plus,
-                    d.minus
-                ),
-                strong(MINT),
-            );
-        }
-        f.render_widget(
-            Paragraph::new(clean(&c.commit.commit_message))
-                .style(style(TEXT))
-                .wrap(Wrap { trim: true }),
-            section(r, 2),
-        )
-    }
-    fn tip_rect(&self, x: u16, y: u16, h: u16) -> Option<Rect> {
-        let a = self.area;
-        if a.height < h + 1 || a.width < 26 {
-            return None;
-        }
-        let mut r = centered(a, 60, h);
-        r.x = x.saturating_sub(8).clamp(a.x, a.right() - r.width);
-        r.y = if y + h < a.bottom() {
-            y + 1
-        } else {
-            y.saturating_sub(h).max(a.y)
-        };
-        Some(r)
-    }
-    fn decorate(&self, f: &mut Frame, s: &State, hover: Option<usize>) {
+    fn decorate(&self, f: &mut Frame, s: &State) {
         let [_, _, graph, marker, message] = s.kael_columns;
         let start = self.started.elapsed().as_millis();
-        let current = hover.unwrap_or(s.selected_abs);
-        let focus_lane = self.hover_lane(s).or_else(|| {
-            let hash = &s.commits.get(current)?.commit.commit_hash;
-            s.graph().commit_pos_map.get(hash).map(|&(x, _)| x)
-        });
-        let stride = (s.graph_native_cell_width() as usize / (s.graph().max_pos_x + 1)).max(1);
         for (i, c) in s.commits.iter().skip(s.offset).take(s.height).enumerate() {
             let y = message.y + i as u16;
             if message.width == 0 || y >= message.bottom() || y >= self.center.bottom() {
@@ -513,7 +420,7 @@ impl Desk {
             let selected = index == s.selected_abs;
             let highlighted =
                 selected || s.marked_compare_commit() == Some(&c.commit.commit_hash);
-            let symbol = if index == current {
+            let symbol = if selected {
                 "◎"
             } else {
                 node(c, head)
@@ -569,18 +476,13 @@ impl Desk {
                         .set_symbol("")
                         .set_style(style(row_bg).bg(Color::Reset));
                 }
-                let edges = s
-                    .graph()
-                    .commit_pos_map
-                    .get(&c.commit.commit_hash)
-                    .and_then(|&(_, row)| s.graph().edges.get(row));
                 for x in graph.x..pad {
                     let cell = &mut f.buffer_mut()[(x, y)];
                     if cell.skip || cell.symbol().len() > 6 {
                         continue;
                     }
                     if matches!(cell.symbol(), "●" | "○" | "◉" | "◆" | "◯") {
-                        // Preserve hollow nodes through selection, hover and startup animation.
+                        // Preserve hollow nodes through selection and startup animation.
                         if self.refs.unpushed(c.commit.commit_hash.as_str()) {
                             continue;
                         }
@@ -594,21 +496,6 @@ impl Desk {
                             symbol
                         };
                         cell.set_symbol(glyph);
-                    } else if cell.symbol() != " " {
-                        let lane = ((x - graph.x) as usize + s.graph_scroll_x() as usize) / stride;
-                        let edge = edges.and_then(|row| row.iter().rev().find(|e| e.pos_x == lane));
-                        if edge.is_some_and(|e| Some(e.associated_line_pos_x) == focus_lane) {
-                            let heavy = match cell.symbol() {
-                                "│" => "┃",
-                                "─" => "━",
-                                "╭" | "┌" => "┏",
-                                "╮" | "┐" => "┓",
-                                "╰" | "└" => "┗",
-                                "╯" | "┘" => "┛",
-                                _ => continue,
-                            };
-                            cell.set_symbol(heavy);
-                        }
                     }
                 }
             }

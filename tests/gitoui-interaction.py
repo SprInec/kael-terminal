@@ -144,11 +144,20 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "  topic" in first and "󰅣  origin/topic" in first
         assert "  v1.0" in first and " v1.0" in first
         if ascii_graph:
+            colors = tm("capture-pane", "-p", "-e").splitlines()
+            topic = next(row for row in colors if "topic|origin" in row)
+            assert "38;2;176;183;169moptimize" in topic, topic
+            assert any("38;2;220;229;211m optimize" in row for row in colors)
+            assert "┃" not in topic, topic
             # Tag badges stay visible but never change the graph node.
             assert " v2.0" in first.splitlines()[2] and "◇" in first.splitlines()[2], first
             assert " v1.1" in first.splitlines()[3] and "○" in first.splitlines()[3], first
             assert "●" in next(row for row in first.splitlines() if " v1.0" in row), first
             assert "●" in next(row for row in first.splitlines() if "topic|origin" in row), first
+        file_row = next(i for i, row in enumerate(first.splitlines()) if "docs.md" in row)
+        hover(160, file_row)
+        files = snap("file-hover")
+        assert files.count("docs.md") == first.count("docs.md"), files
         # Moving the cursor must leave the entire comparison highlight intact.
         def comparison_marker():
             row = tm("capture-pane", "-p", "-e").splitlines()[2]
@@ -192,10 +201,10 @@ with tempfile.TemporaryDirectory() as tmp:
         focus(True)
         assert snap("refocus").count(" file") == baseline
         hover(50, 7)
-        preview = snap("hover")
-        assert preview.count(" file") >= 2, preview
+        hovered = snap("hover")
+        assert hovered.count(" file") == baseline, hovered
         focus(False)
-        assert snap("blur-preview").count(" file") == baseline
+        assert snap("blur-hover").count(" file") == baseline
         focus(True)
         hover(50, 1)
         time.sleep(0.2)

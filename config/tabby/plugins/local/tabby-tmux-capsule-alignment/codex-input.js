@@ -14,6 +14,7 @@ const glowInk = opacity => `rgba(174, 219, 204, ${opacity})`;
 const ruleInk = composerInk(0.17);
 const promptInk = composerInk(0.3);
 const glowPeak = glowInk(0.5);
+const historyStyle = 'rgba(0, 0, 0, 0.20)';
 const panelOpacity = 0.15;
 const panelStyle = 'rgba(0, 0, 0, ' + panelOpacity + ')';
 const selection = 0x63a8f8;
@@ -516,7 +517,7 @@ function withCodexInput(term, layer, dimensions, draw, ripples) {
         const { color, composer } = surface;
         if (color !== composer) {
             ctx.save();
-            ctx.fillStyle = panelStyle;
+            ctx.fillStyle = historyStyle;
             ctx.fillRect(x * width, y * height, count * width, height);
             ctx.restore();
             return;

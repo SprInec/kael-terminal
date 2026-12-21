@@ -277,8 +277,7 @@ pub struct Desk {
     history: Vec<(usize, usize)>,
     author: Option<String>,
     expanded: Option<usize>,
-    hover: Option<(u16, u16, Instant)>,
-    hover_ready: bool,
+    hover: Option<(u16, u16)>,
     pub(crate) focused: bool,
     selected: String,
     changed: Instant,
@@ -331,7 +330,6 @@ impl Desk {
             author: None,
             expanded: None,
             hover: None,
-            hover_ready: false,
             focused: true,
             selected: String::new(),
             changed: start,
@@ -350,7 +348,6 @@ impl Desk {
             || self.ref_rx.is_some()
             || self.stats_rx.is_some()
             || self.pending.is_some()
-            || self.hover.is_some() && !self.hover_ready
             || self.rapid && self.right.width > 0 && self.changed.elapsed().as_millis() < 110
             || self.motion
                 && (self.started.elapsed().as_millis() < 470
@@ -456,7 +453,6 @@ impl Desk {
         self.cursor = 0;
         self.query.clear();
         self.hover = None;
-        self.hover_ready = false;
         self.drag = 0;
         self.items = Rect::default();
     }
@@ -466,7 +462,6 @@ impl Desk {
         self.branch = None;
         self.cursor = 0;
         self.hover = None;
-        self.hover_ready = false;
     }
     pub(crate) fn reload_refs(&mut self) {
         let root = self.root.clone();
@@ -504,9 +499,6 @@ impl Desk {
     pub fn modal(&self) -> bool {
         self.panel.is_some()
     }
-    pub fn covering(&self) -> bool {
-        self.panel.is_some() || self.hover_ready
-    }
     pub fn take_overlay(&mut self) -> Rect {
         std::mem::take(&mut self.overlay)
     }
@@ -516,14 +508,6 @@ impl Desk {
         } else {
             50
         }
-    }
-    fn hover_index(&self, state: &State) -> Option<usize> {
-        let (x, y, _) = self.hover?;
-        if !hit(self.center, x, y) || y < self.center.y + 1 {
-            return None;
-        }
-        let index = state.offset + (y - self.center.y - 1) as usize;
-        (index < state.commits.len()).then_some(index)
     }
     fn history_rows(&mut self, s: &State) {
         self.history.clear();
@@ -840,7 +824,6 @@ impl Desk {
         self.focused = focused;
         if !focused {
             self.hover = None;
-            self.hover_ready = false;
             self.drag = 0;
             self.last_click = None;
         }
@@ -848,7 +831,6 @@ impl Desk {
     pub fn input(&mut self, view: &mut View, e: &E, ec: &EventController) -> bool {
         if matches!(e, E::Resize(..)) {
             self.hover = None;
-            self.hover_ready = false;
             self.drag = 0;
         }
         if matches!(
@@ -894,7 +876,6 @@ impl Desk {
         }
         if let E::Key(k) = e {
             self.hover = None;
-            self.hover_ready = false;
             self.drag = 0;
             self.last_click = None;
             if let Some(panel) = self.panel {
@@ -985,9 +966,6 @@ impl Desk {
             }
             return true;
         }
-        if m.kind == M::Down(B::Left) && self.hover_ready {
-            self.hover_ready = false;
-        }
         if m.modifiers.intersects(Mod::CONTROL | Mod::SHIFT)
             || self.classic
             || view.is_search_querying()
@@ -1010,22 +988,16 @@ impl Desk {
         }
         if !hit(self.area, x, y) {
             self.hover = None;
-            self.hover_ready = false;
             return m.kind == M::Moved;
         }
         let l = hit(self.left, x, y);
         let r = hit(self.right, x, y);
         let state = v.as_mut_list_state();
         if m.kind == M::Moved {
-            let same = self.hover.is_some_and(|(a, b, _)| a == x && b == y);
-            if !same {
-                self.hover = Some((x, y, Instant::now()));
-                self.hover_ready = false;
-            }
+            self.hover = Some((x, y));
             return true;
         }
         self.hover = None;
-        self.hover_ready = false;
         if matches!(m.kind, M::ScrollDown | M::ScrollUp) {
             if l || r {
                 let offset = if l {
@@ -1146,8 +1118,6 @@ impl Desk {
             self.execute(Author, view, ec)
         } else if double {
             self.execute(Diff, view, ec)
-        } else if self.focused && self.right.width == 0 && !state.is_uncommitted_selected() {
-            self.hover = Some((x, y, Instant::now()));
         }
         true
     }
@@ -1157,44 +1127,11 @@ impl Desk {
     pub fn prepare(&mut self, view: &mut View) {
         // Apply completed ref scans before preparing cached graph images.
         self.poll();
-        if self
-            .hover
-            .is_some_and(|(_, _, t)| t.elapsed().as_millis() >= 350)
-        {
-            self.hover_ready = true;
-        }
         if let View::List(v) = view {
             let s = v.as_mut_list_state();
-            let target = if self.classic {
-                None
-            } else {
-                Some(
-                    self.hover_index(s)
-                        .filter(|_| self.hover_ready)
-                        .unwrap_or(s.selected_abs),
-                )
-            };
-            let lane = self.hover_lane(s);
-            s.kael_accents(target, lane, |hash| self.refs.unpushed(hash));
+            let target = (!self.classic).then_some(s.selected_abs);
+            s.kael_accents(target, |hash| self.refs.unpushed(hash));
         }
-    }
-    fn hover_lane(&self, s: &State) -> Option<usize> {
-        let (x, y, _) = self.hover.filter(|_| self.hover_ready)?;
-        let r = s.kael_columns[2];
-        if !hit(r, x, y) {
-            return None;
-        }
-        let g = s.graph();
-        let columns = g.max_pos_x + 1;
-        let stride = (s.graph_native_cell_width() as usize / columns).max(1);
-        let lane = ((x - r.x) as usize + s.graph_scroll_x() as usize) / stride;
-        let row = s.commits.get(self.hover_index(s)?)?;
-        let &(_, pos) = g.commit_pos_map.get(&row.commit.commit_hash)?;
-        g.edges
-            .get(pos)?
-            .iter()
-            .find(|e| e.pos_x == lane)
-            .map(|e| e.associated_line_pos_x)
     }
 }
 

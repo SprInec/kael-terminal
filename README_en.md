@@ -176,7 +176,7 @@ Tiled and floating panes have independent borders. Press `Ctrl+B`, then uppercas
 | Copy mode | Pale gold `#ebd99c` | Press `Ctrl+B`, then `[` to enter copy mode in the active pane |
 | Synchronized input | Teal `#42d9c8` | The window has `synchronize-panes` enabled, so input goes to multiple panes |
 | Foreground Neovim | Follows the Lualine mode section | The pane border and title use the current mode color in and out of focus. The active pane also passes its mode color to the bottom tmux status line |
-| Regular local pane | Grass green `#b1e969`, gray `colour238` when unfocused | The active pane's entire border pulses by default |
+| Regular local pane | Grass green `#b1e969`, muted mint `#2e3432` when unfocused | The active pane's entire border pulses by default |
 
 When tmux detects transfer progress, the border fills clockwise. Run `kael-tmux task run -- cargo test` to show build or test status. Running tasks use sky blue `#7ccbff`, success briefly pulses mint green `#85e6bd`, and failure flashes coral `#ff746c` twice before pulsing even after the pane loses focus. Run `kael-tmux task clear` to clear the task status. `kael-tmux task warn` adds an amber `#f3b849` highlight along the top of an unfocused pane, which clears when the pane regains focus.
 
@@ -420,11 +420,11 @@ Press `Ctrl+P` to open the context-sensitive palette. Search in Chinese or Engli
 | `F6` | Browse by date, expand same-day linear runs and jump to a commit with `Enter` |
 | `F8` | Inspect 90 days of local history, daily activity and added/deleted lines. Use left/right for file churn, author counts and last commit dates. Language shares count tracked files by extension |
 | `/` or `f` | Search commits. Click an author for their history or a SHA to copy the full hash |
-| Hover for 350 ms | Preview a commit or an inspector file. Click to select, double-click to compare with the first parent and right-click for actions |
+| Commit list mouse controls | Click to select, double-click to compare with the first parent and right-click for actions |
 | Click the coloured Diff rail | Jump to changes. Green, red, amber and purple mark additions, deletions, mixed changes and conflicts. Ctrl-drag inside code to omit the gutter and adjacent pane |
 | `Tab` | Toggle Diff layouts. In the combined working-tree diff, focus hunks with left/right and press `Enter` to stage or unstage them. This changes the Git index |
 
-Graph markers distinguish HEAD, selection, merges, tags and working changes. Selection thickens the branch line and draws a ring around the commit (`◎` in text mode), preserving the original line and node colors. Publication hints use local tracking refs. `↑ local` indicates local-only reachability, `● remote` means reachable from a remote-tracking ref and `unknown` means undetermined. Each set is capped at 50,000 revisions. Refresh local stats from the palette. Analytics do not fetch. The editor opens the working-tree copy of a file.
+Graph markers distinguish HEAD, selection, merges, tags and working changes. Selection draws a ring around the commit (`◎` in text mode) and keeps the line width unchanged. Lines, nodes and commit messages on other branches appear dimmer. Publication hints use local tracking refs. `↑ local` indicates local-only reachability, `● remote` means reachable from a remote-tracking ref and `unknown` means undetermined. Each set is capped at 50,000 revisions. Refresh local stats from the palette. Analytics do not fetch. The editor opens the working-tree copy of a file.
 
 Run `KAEL_REDUCED_MOTION=1 gitoui` to reduce animation or `KAEL_GITOUI_CLASSIC=1 gitoui` for the original list layout. Rebuild with `./vendor/gitoui/build.sh` after changing [workspace modules](vendor/gitoui/kael/) or the [integration patch](vendor/gitoui/kael-workspace.patch). Run `python3 tests/gitoui-interaction.py "$(command -v gitoui)"` to check interactions in a temporary repository and tmux server.
 
@@ -445,7 +445,7 @@ Try “List this repository's installation entry points and explain how desktop 
 | --- | --- |
 | Codex configuration | Deploys to `${CODEX_HOME:-$HOME/.codex}/config.toml`. It selects the Ada theme, `gpt-6.2-sol`, and `xhigh` reasoning. Model availability depends on the signed-in account |
 | Ada status line provider | The background follows the terminal. A Python MCP provider displays model and reasoning details, available weekly quota and context, and Git changes. A gold gradient and bold digits highlight the model version. Tabby Canvas draws rounded meters with bright tips and rolls changed digits over 300 ms. Reduced motion updates the digits instantly |
-| Tabby Canvas interface | With the dark Ada theme, the composer, menus and options use the terminal background. Previous prompts and in-session approval panels use a black background at 15% opacity. A thin line runs below the composer. Selected rows use translucent blue and active tabs have an underline. Restart Tabby after updating the plugin |
+| Tabby Canvas interface | With the dark Ada theme, the composer, menus and options use the terminal background. Previous prompts use a black background at 20% opacity. In-session approval panels use 15%. A thin line runs below the composer. Selected rows use translucent blue and active tabs have an underline. Restart Tabby after updating the plugin |
 | Terminal image preview | The Zsh wrapper prefers the preview build for fullscreen images in Tabby/Sixel or kitty/Kitty graphics environments. Use `codex --no-alt-screen` to keep terminal scrollback |
 
 The responsive sidebar build requires Rust 1.99.1 and the `libcap-dev` and `libssl-dev` development packages. The commands below build and launch the preview manually. Sidebar images scale proportionally to the available width and height, up to 768 pixels on the longest edge.

@@ -47,7 +47,8 @@ function render(rows, selected = false, dirty = rows.map((_, y) => y), metrics) 
 }
 
 const input = 0x1e1e1e, history = 0x282828;
-const tint = 'rgba(0, 0, 0, 0.15)';
+const tint = 'rgba(0, 0, 0, 0.20)';
+const approvalTint = 'rgba(0, 0, 0, 0.15)';
 test('history gets a continuous tinted background and only the composer gets an underline', () => {
     const rows = [[history], [history, '›'], [history], [input], [input, '›'], [input], [input]];
     assert.deepEqual(render(rows), { fills: [], lines: [
@@ -59,7 +60,7 @@ test('history gets a continuous tinted background and only the composer gets an 
     assert.deepEqual(render(rows, true), { fills: [0,1,2,3,4,5,6], lines: [] });
 });
 
-test('subdued history chevrons use the same 15% black tint on every row', () => {
+test('subdued history chevrons use the same 20% black tint on every row', () => {
     for (const bg of [history, 0x3c3c3c]) {
         const rows = [[bg], [bg, '›', 3, 0x858585, false], [bg], [bg], [bg], [bg]];
         const lines = rows.map((_, y) => [tint, 30, y * 24, 600, 24]);
@@ -202,9 +203,9 @@ test('in-session approvals tint the entire panel underneath the selected option'
     const { paint, native, ink } = popup(rows);
     assert.deepEqual(native, [[43,0], [43,1], [43,2], [43,3]]);
     assert.deepEqual(paint, [
-        [tint, 0, 0, 378, 20], [tint, 0, 20, 378, 20],
-        [tint, 0, 40, 378, 20], ['rgba(99, 168, 248, 0.32)', 0, 40, 378, 20],
-        [tint, 0, 60, 378, 20],
+        [approvalTint, 0, 0, 378, 20], [approvalTint, 0, 20, 378, 20],
+        [approvalTint, 0, 40, 378, 20], ['rgba(99, 168, 248, 0.32)', 0, 40, 378, 20],
+        [approvalTint, 0, 60, 378, 20],
     ]);
     assert.deepEqual(ink[6], [0, 2, 0x0bffffff, 0x032d435d]);
 });
@@ -212,8 +213,8 @@ test('in-session approvals tint the entire panel underneath the selected option'
 test('custom justifications and partial redraws find approval options below the selection', () => {
     const rows = [[input, '  可以执行这条命令吗？'], [blue, '› 1. Yes'],
         [input, "  2. Yes, and don't ask again for files"]];
-    assert.deepEqual(popup(rows, [0]).paint, [[tint, 0, 0, 378, 20]]);
-    assert.equal(popup(rows, [1]).paint[0][0], tint);
+    assert.deepEqual(popup(rows, [0]).paint, [[approvalTint, 0, 0, 378, 20]]);
+    assert.equal(popup(rows, [1]).paint[0][0], approvalTint);
 });
 
 test('permission settings remain transparent outside an in-session request', () => {
@@ -252,7 +253,7 @@ test('quoted replies stay tinted while an approval replaces the composer', () =>
     }
 });
 
-test('clipped history above the return hint retains its 15% fill', () => {
+test('clipped history above the return hint retains its 20% fill', () => {
     const rows = [[history, '  quoted'], [history, ''], [input, 'New activity · ↓ Back to bottom · esc']];
     assert.deepEqual(popup(rows, [0]).paint, [[tint, 0, 0, 378, 20]]);
 });

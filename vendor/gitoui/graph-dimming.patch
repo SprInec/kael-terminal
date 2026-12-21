@@ -1,0 +1,282 @@
+--- a/src/graph/image.rs
++++ b/src/graph/image.rs
+@@ -429,7 +429,13 @@
+     }
+
+     fn edge_color(&self, index: usize) -> image::Rgba<u8> {
+-        self.edge_colors[index % self.edge_colors.len()]
++        let color = self.edge_colors[index % self.edge_colors.len()];
++        // Compare before wrapping the palette: different lanes can share a hue.
++        if self.accent.lane.is_some_and(|lane| lane != index) {
++            dim_branch(color)
++        } else {
++            color
++        }
+     }
+
+     fn corner_radius(&self) -> u16 {
+@@ -441,6 +447,14 @@
+     }
+ }
+
++pub(crate) fn dim_branch(mut color: image::Rgba<u8>) -> image::Rgba<u8> {
++    for channel in &mut color.0[..3] {
++        *channel = ((u16::from(*channel) * 85 + 50) / 100) as u8;
++    }
++    color[3] = ((u16::from(color[3]) * 80 + 50) / 100) as u8;
++    color
++}
++
+ // Render one row image with full per-commit context, flags (head /
+ // is_stash / is_uncommitted), color, uncommitted lane, and the global
+ // branch segments needed for the Smooth style. Public so integration
+@@ -577,7 +591,6 @@
+
+ #[derive(Debug)]
+ pub struct DrawingPixels {
+-    bold: std::sync::OnceLock<Box<DrawingPixels>>,
+     circle: Pixels,
+     circle_edge: Pixels,
+     circle_gap: Pixels,
+@@ -612,7 +625,6 @@
+         let left_bottom_edge = calc_left_bottom_edge_drawing_pixels(image_params);
+
+         Self {
+-            bold: Default::default(),
+             circle,
+             circle_edge,
+             circle_gap,
+@@ -1319,18 +1331,6 @@
+     drawing_pixels: &DrawingPixels,
+     color: image::Rgba<u8>,
+ ) {
+-    let drawing_pixels = if image_params.accent.lane == Some(edge.associated_line_pos_x) {
+-        drawing_pixels
+-            .bold
+-            .get_or_init(|| {
+-                let mut bold = image_params.clone();
+-                bold.line_width += bold.line_width.div_ceil(2);
+-                Box::new(DrawingPixels::new(&bold))
+-            })
+-            .as_ref()
+-    } else {
+-        drawing_pixels
+-    };
+     let pixels = match edge.edge_type {
+         EdgeType::Vertical => &drawing_pixels.vertical_edge,
+         EdgeType::Horizontal => &drawing_pixels.horizontal_edge,
+@@ -1379,10 +1379,7 @@
+             .find(|e| e.edge_type == expected_side_edge_type);
+         // No side edge found, nothing to draw (should not happen)
+         if let Some(side_edge) = side_edge_opt {
+-            let mut width = image_params.line_width;
+-            if image_params.accent.lane == Some(side_edge.associated_line_pos_x) {
+-                width += width.div_ceil(2);
+-            }
++            let width = image_params.line_width;
+             let line_width_f64 = f64::from(width);
+             let line_width_i32 = i32::from(width);
+
+@@ -1583,11 +1580,14 @@
+     // Row boundaries in absolute pixel coordinates
+     let row_abs_top = row_y as f32 * cell_height;
+
+-    if image_params.accent.lane == Some(segment.color_index) {
++    // Straight lanes must use identical pixel coverage before and after selection.
++    if segment.source_pos_x != segment.target_pos_x
++        && image_params.accent.lane == Some(segment.color_index)
++    {
+         // Keep the curve in subpixel coordinates. The same control points
+         // span consecutive rows, so the stroke meets exactly at each seam.
+         use resvg::tiny_skia::{LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
+-        let width = (2 * radius + 1) as f32 * 1.55;
++        let width = (2 * radius + 1) as f32;
+         let padding = (width * 0.5).ceil() + 1.;
+         let left = (p0x.min(p3x) - padding).max(0.) as u32;
+         let right = ((p0x.max(p3x) + padding).ceil() as u32).min(img_buf.width());
+@@ -1857,7 +1857,7 @@
+     }
+
+     #[test]
+-    fn selection_widens_only_the_focused_lane_and_preserves_node_colors() {
++    fn selection_preserves_focused_lane_width_and_dims_other_lanes() {
+         for style in [GraphStyle::Smooth, GraphStyle::Rounded, GraphStyle::Angular] {
+             let mut params = test_image_params();
+             let pixels = DrawingPixels::new(&params);
+@@ -1888,16 +1888,20 @@
+                 ))
+             };
+             let plain = render(&params);
++            let other = params.edge_color(1);
+             params.accent.lane = Some(0);
+             params.accent.selected = true;
+             let focused = render(&params);
+             let ink = params.edge_color(0);
+             let width =
+                 |img: &image::RgbaImage| img.rows().next().unwrap().filter(|p| **p == ink).count();
+-            assert!(width(&focused) > width(&plain));
++            assert_eq!(width(&focused), width(&plain));
+             assert_eq!(*focused.get_pixel(43, 28), ink);
+             for (x, y, p) in plain.enumerate_pixels() {
+-                if x >= 50 || (x as i32 - 25).pow(2) + (y as i32 - 28).pow(2) <= 14 * 14 {
++                if x >= 50 {
++                    let expected = if *p == other { image::Rgba([217, 0, 217, 204]) } else { *p };
++                    assert_eq!(*focused.get_pixel(x, y), expected, "{style:?} at ({x}, {y})");
++                } else if (x as i32 - 25).pow(2) + (y as i32 - 28).pow(2) <= 14 * 14 {
+                     assert_eq!(focused.get_pixel(x, y), p, "{style:?} at ({x}, {y})");
+                 }
+             }
+@@ -1927,13 +1931,13 @@
+             assert!(pixels.iter().all(|p| p.0[..3] == ink.0[..3]));
+         }
+
+-        // A 7.75 px stroke centered at x=25.5 only touches columns 21..=29.
+         let vertical = BranchSegment { source_pos_x: 0, ..segment };
+         let mut straight = image::RgbaImage::new(50, 56);
+         draw_smooth_bezier_segment(&mut straight, &vertical, 1, &params, 1, None);
+-        for (x, _, pixel) in straight.enumerate_pixels() {
+-            assert_eq!(pixel[3] != 0, (21..=29).contains(&x));
+-        }
++        params.accent.lane = None;
++        let mut plain = image::RgbaImage::new(50, 56);
++        draw_smooth_bezier_segment(&mut plain, &vertical, 1, &params, 1, None);
++        assert_eq!(straight, plain);
+     }
+
+     #[test]
+--- a/src/widget/commit_list.rs
++++ b/src/widget/commit_list.rs
+@@ -367,6 +367,8 @@
+     // render so we can skip re-rendering graph image cells when nothing
+     // visible has changed.
+     graph_render_state: Option<(usize, usize, Rect, u16)>,
++    text_graph_lane: Option<usize>,
++    image_graph_lane: Option<usize>,
+     // Absolute row indices needing fresh placements at an unchanged viewport.
+     dirty_graph_rows: FxHashSet<usize>,
+     // Horizontal scroll offset (in graph cells) for the lane viewport.
+@@ -448,6 +450,8 @@
+             hovered_tag: None,
+             hovered_row: None,
+             graph_render_state: None,
++            text_graph_lane: None,
++            image_graph_lane: None,
+             dirty_graph_rows: FxHashSet::default(),
+             graph_scroll_x: 0,
+             kael_columns: [Rect::default(); 5],
+@@ -605,19 +609,18 @@
+     pub(crate) fn kael_accents(
+         &mut self,
+         selected: Option<usize>,
+-        lane: Option<usize>,
+         unpushed: impl Fn(&str) -> bool,
+     ) {
+-        let graph = self.graph();
+-        let focus = selected.and_then(|i| self.commits.get(i));
+-        let lane = lane.or_else(|| {
+-            let hash = &focus?.commit.commit_hash;
+-            if self.graph_image_manager.graph_style() == crate::graph::GraphStyle::Smooth {
+-                graph.commit_color_map.get(hash).copied()
+-            } else {
+-                graph.commit_pos_map.get(hash).map(|&(x, _)| x)
+-            }
+-        });
++        let graph = self.graph_image_manager.graph();
++        let hash = selected.and_then(|i| self.commits.get(i)).map(|c| &c.commit.commit_hash);
++        // Text graphs always use column positions, even for Smooth.
++        self.text_graph_lane = hash.and_then(|h| graph.commit_pos_map.get(h).map(|&(x, _)| x));
++        let lane = if self.graph_image_manager.graph_style() == crate::graph::GraphStyle::Smooth {
++            hash.and_then(|h| graph.commit_color_map.get(h).copied())
++        } else {
++            self.text_graph_lane
++        };
++        self.image_graph_lane = lane;
+         for (idx, c) in self
+             .commits
+             .iter()
+@@ -2250,12 +2253,22 @@
+             let bg = self.ctx.color_theme.bg;
+             let bg_style = Style::default().bg(bg);
+             let graph_style = state.graph_image_manager.graph_style();
+-            let edge_colors: Vec<Color> = self
+-                .ctx
+-                .graph_color_set
+-                .colors
+-                .iter()
+-                .map(|c| c.to_ratatui_color())
++            let graph = state.graph_image_manager.graph();
++            let edge_colors: Vec<Color> = self.ctx.graph_color_set.colors.iter()
++                .cycle()
++                .take(graph.max_pos_x + 1)
++                .enumerate()
++                .map(|(x, color)| {
++                    if state.text_graph_lane.is_some_and(|lane| lane != x) {
++                        // Text has no alpha. Composite against the same matte as Sixel.
++                        let [r, g, b, a] = crate::graph::dim_branch(color.to_image_color()).0;
++                        let a = u16::from(a);
++                        let mix = |v: u8| ((u16::from(v) * a + 23 * (255 - a) + 127) / 255) as u8;
++                        Color::Rgb(mix(r), mix(g), mix(b))
++                    } else {
++                        color.to_ratatui_color()
++                    }
++                })
+                 .collect();
+             let uncommitted_color = Color::Rgb(128, 128, 128);
+             let ascii_lane_width = match state.graph_image_manager.cell_width_type() {
+@@ -2265,8 +2278,6 @@
+             let max_w = area.width.saturating_sub(1) as usize;
+             let scroll_x = state.graph_scroll_x() as usize;
+
+-            let graph = state.graph_image_manager.graph();
+-
+             let uncommitted_lane: Option<(usize, usize)> = graph
+                 .commits
+                 .iter()
+@@ -2494,6 +2505,11 @@
+         } else {
+             None
+         };
++        let graph = state.graph_image_manager.graph();
++        let text = self.ctx.core_config.graph_renderer().is_ascii();
++        let selected_lane = if text { state.text_graph_lane } else { state.image_graph_lane };
++        let smooth = !text
++            && state.graph_image_manager.graph_style() == crate::graph::GraphStyle::Smooth;
+         let mut items: Vec<ListItem> = Vec::new();
+         for (i, commit_info) in state
+             .commits
+@@ -2608,6 +2624,19 @@
+                     subject.to_string()
+                 };
+
++                let mut message_fg = self.ctx.color_theme.list_commit_message_fg;
++                if let (Some(focus), Color::Rgb(r, g, b)) = (selected_lane, message_fg) {
++                    let hash = &commit_info.commit.commit_hash;
++                    let row = if smooth {
++                        graph.commit_color_map.get(hash).copied()
++                    } else {
++                        graph.commit_pos_map.get(hash).map(|&(x, _)| x)
++                    };
++                    if row.is_some_and(|lane| lane != focus) {
++                        let dim = |v: u8| ((u16::from(v) * 4 + 2) / 5) as u8;
++                        message_fg = Color::Rgb(dim(r), dim(g), dim(b));
++                    }
++                }
+                 let sub_spans = if let Some(pos) = state.search_matches[state.offset + i]
+                     .commit_message
+                     .clone()
+@@ -2615,13 +2644,13 @@
+                     highlighted_spans(
+                         commit_message.into(),
+                         pos,
+-                        self.ctx.color_theme.list_commit_message_fg,
++                        message_fg,
+                         Modifier::empty(),
+                         &self.ctx.color_theme,
+                         truncate,
+                     )
+                 } else {
+-                    vec![commit_message.fg(self.ctx.color_theme.list_commit_message_fg)]
++                    vec![commit_message.fg(message_fg)]
+                 };
+
+                 spans.extend(sub_spans)
