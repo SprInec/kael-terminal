@@ -344,20 +344,29 @@ function withCodexInput(term, layer, dimensions, draw, ripples) {
     const clipped = new Map();
     function underTabs(x, y, count) {
         if (y < 0) return false;
-        const key = x + ':' + y + ':' + count;
-        if (clipped.has(key)) return clipped.get(key);
         const header = buffer.getLine(buffer.viewportY + y)?.translateToString?.(true, x, x + count);
-        let found = false;
-        if (header && /[×✕✖]|\+\s*[›»>]\s*$/u.test(header)) {
-            for (let col = x; col < x + count; col++) {
-                if (matches(col, y, selection) || matches(col, y, inactiveThreadTab) || matches(col, y, activeTab)) {
-                    found = true;
-                    break;
-                }
-            }
+        if (!header || !/[×✕✖]|\+\s*[›»>]\s*$/u.test(header)) return false;
+        for (let col = x; col < x + count; col++) {
+            if (matches(col, y, selection) || matches(col, y, inactiveThreadTab) || matches(col, y, activeTab)) return true;
         }
-        clipped.set(key, found);
-        return found;
+        return false;
+    }
+    function clippedHistory(x, top, count, color, composer) {
+        if (underTabs(x, top, count)) return true;
+        // In a zoomed pane the block can start directly below the pane title.
+        // Table rows may have dim margins. Look for normal ink in the same
+        // block's padding, even when only a table row is being repainted.
+        let row = top + 1, defaultInk = false;
+        for (; matches(x, row, color); row++) {
+            if (!cell.getChars().trim() && cell.isFgRGB() && cell.getFgColor() === foreground) defaultInk = true;
+        }
+        for (; row < term.rows; row++) {
+            if (prompt(x, row, composer) && defaultInk) return true;
+            if (/[─┌└╭╰]/u.test(cell.getChars())) break;
+            const text = buffer.getLine(buffer.viewportY + row)?.translateToString?.(true, x, x + count);
+            if (text && /↓\s*Back to bottom\s*·\s*esc/i.test(text)) return true;
+        }
+        return false;
     }
     function inputRow(x, y, count, { color, composer }) {
         // A quoted or queued message can use a subdued chevron instead of
@@ -368,19 +377,10 @@ function withCodexInput(term, layer, dimensions, draw, ripples) {
             if (cell.getChars() !== '›') continue;
             if (color !== composer || prompt(x, top, color)) return true;
         }
-        if (color !== composer && underTabs(x, top, count)) return true;
-        // A short pane may only show the navigation hint or composer below.
-        if (color === composer || !matches(x, y, color) || cell.getChars().trim()) return false;
-        const defaultInk = cell.isFgRGB() && cell.getFgColor() === foreground;
-        for (let row = y + 1; row < term.rows; row++) {
-            const isPrompt = prompt(x, row, composer);
-            if (defaultInk && isPrompt) return true;
-            if (/[─┌└╭╰]/u.test(cell.getChars())) break;
-            if (cell.getBgColor() === color) continue;
-            const text = buffer.getLine(buffer.viewportY + row)?.translateToString?.(true, x, x + count);
-            if (text && /↓\s*Back to bottom\s*·\s*esc/i.test(text)) return true;
-        }
-        return false;
+        if (color === composer) return false;
+        const key = [x, top, count, color].join(':');
+        if (!clipped.has(key)) clipped.set(key, clippedHistory(x, top, count, color, composer));
+        return clipped.get(key);
     }
 
     // A tmux context menu splits a background run. Look through only its

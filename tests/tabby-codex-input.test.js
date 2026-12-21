@@ -75,6 +75,18 @@ test('clipped history needs a matching composer in the same pane', () => {
     assert.deepEqual(render(rows, false, [0,1]), { fills: [1], lines: [[tint, 30, 0, 600, 24]] });
 });
 
+test('zoomed history keeps the padding tint when the chevron scrolls above a table', () => {
+    for (const [bg, composer] of [[history, input], [0x3c3c3c, 0x323232]]) {
+        const rows = [[0x171717], [bg, ' ', 3, 0x858585], [bg, ' ', 3, 0x858585],
+            [bg], [0x171717], [composer], [composer, '›'], [composer]];
+        const lines = [1, 2, 3].map(y => [tint, 30, y * 24, 600, 24]);
+        assert.deepEqual(render(rows, false, [1, 2, 3]), { fills: [], lines });
+        assert.deepEqual(render(rows, false, [2]), { fills: [], lines: [lines[1]] });
+        rows[4] = [0x171717, '─'];
+        assert.deepEqual(render(rows, false, [2]).fills, [2]);
+    }
+});
+
 test('ordinary dark fills and other prompt colors pass through', () => {
     assert.deepEqual(render([[input], [history], [input, '›', 3, 0xffffff], [0x333333]]),
         { fills: [0,1,2,3], lines: [] });
