@@ -3,7 +3,9 @@
 // Paired with Kael's Blink highlight groups. The RGB values double as
 // dark-theme fallbacks in terminals without Canvas alpha compositing.
 const treeSelection = '#235653'; // tmux tree-mode-selection-style
+const cursorLine = '#23291e'; // Kael Catppuccin Mocha CursorLine
 const surfaces = new Map([
+    [cursorLine, 'rgba(35, 41, 30, 0.50)'],
     [treeSelection, 'rgba(66, 217, 200, 0.30)'],
     ['#121313', null],
     ['#384627', 'rgba(177, 233, 105, 0.24)'],
@@ -29,7 +31,7 @@ function withBlinkMenu(term, layer, dimensions, draw) {
         // The background pass runs before text. Only tint this run, even
         // when scrolling repaints a single row of the scrollbar.
         ctx.save();
-        if (style !== treeSelection) {
+        if (style !== treeSelection && style !== cursorLine) {
             ctx.fillStyle = 'rgba(0, 0, 0, 0.20)';
             ctx.fillRect(x * width, y * height, count * width, height);
         }

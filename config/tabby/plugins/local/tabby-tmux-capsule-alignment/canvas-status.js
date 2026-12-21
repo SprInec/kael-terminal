@@ -10,6 +10,7 @@ const paneEdges = new Set(['│', '┃', '└', '┗', '╰', '╵', '╹']);
 const gitHosts = new Set(['', '']);
 const largerIcons = new Set([...gitHosts, ...'󰢮']);
 const logos = new Set(['󸂀', '󸂁']);
+const windowIcons = new Set([...logos, '', '']);
 const gitSymbols = new Set(['', '✓', '⇡', '⇣']);
 
 function readCells(line, cell, columns) {
@@ -190,6 +191,19 @@ function drawSessionIcon(ctx, column, width, height, centerY, inset, scale, fore
     return true;
 }
 
+// Reduce each two-space gap by half a cell, keeping the group centered.
+function windowIconOffset(cells, column, width) {
+    if (!windowIcons.has(cells[column].text)) return 0;
+    const adjacent = (at, step) => cells[at + step]?.text === ' ' &&
+        cells[at + 2 * step]?.text === ' ' && windowIcons.has(cells[at + 3 * step]?.text);
+    const direction = Number(adjacent(column, 1)) - Number(adjacent(column, -1));
+    if (!direction) return 0;
+    const half = Math.round(width / 2);
+    if (adjacent(column + 3 * direction, direction)) return direction * half;
+    // A pair shares one gap. Split odd pixel counts between the two ends.
+    return direction > 0 ? Math.ceil(half / 2) : -Math.floor(half / 2);
+}
+
 function drawStatusIcon(layer, cell, column, cells, { width, height, centerY, inset, scale }, isLogo) {
     const { text, foreground } = cells[column];
     if (foreground === undefined || cell.isInverse() || cell.isDim() || cell.isInvisible()) return false;
@@ -301,8 +315,19 @@ function withCanvasStatuses(renderer, layer, statuses, draw) {
         const render = () => drawChars.call(this, cell, column, line);
         const isLogo = logos.has(current.text);
         const isStatusIcon = isLogo || largerIcons.has(current.text);
-        if (isStatusIcon && drawStatusIcon(layer, cell, column, cells, geometry, isLogo)) return;
-        if (isStatusIcon || gitSymbols.has(current.text)) return centerAtlasIcon(context, centerY, render);
+        if (isStatusIcon || gitSymbols.has(current.text)) {
+            const offset = windowIconOffset(cells, column, geometry.width);
+            if (offset) {
+                context.save();
+                context.translate(offset, 0);
+            }
+            try {
+                if (isStatusIcon && drawStatusIcon(layer, cell, column, cells, geometry, isLogo)) return;
+                return centerAtlasIcon(context, centerY, render);
+            } finally {
+                if (offset) context.restore();
+            }
+        }
         if (!textShift || !current.text || current.text === ' ' || current.text === '│') return render();
 
         context.save();

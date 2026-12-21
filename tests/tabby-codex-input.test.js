@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { withCodexInput } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/codex-input');
 
-function render(rows, selected = false, dirty = rows.map((_, y) => y), metrics) {
+function render(rows, selected = false, dirty = rows.map((_, y) => y), metrics, frames) {
     const fills = [], lines = [];
     const ctx = {
         createLinearGradient() {
@@ -41,7 +41,7 @@ function render(rows, selected = false, dirty = rows.map((_, y) => y), metrics) 
             ctx.fillStyle = '#' + rows[y][0].toString(16);
             layer._fillCells(rows[y][2] ?? 3, y, 60, 1);
         }
-    });
+    }, undefined, frames);
     assert.equal(layer._fillCells, fill);
     return { fills, lines };
 }
@@ -463,5 +463,24 @@ test('only the composer chevron shrinks and shifts right without changing stroke
         }, { promptGlow: (x, y) => x === 3 && y === 1 ? 0.7 : 0 });
         assert.deepEqual(calls.slice(-2), [[stroke, 'rgba(194, 205, 201, 0.3)', 1],
             [stroke, 'rgba(174, 219, 204, 0.5)', 0.7]]);
+    }
+});
+
+test('a floating pane hiding Codex prompts leaves translucent right fragments on partial paints', () => {
+    for (const [composer, message] of [[input, history], [0x323232, 0x3c3c3c]]) {
+        const rows = [[message], [composer], [composer], [composer]];
+        const edge = { edges: [null, null, { mask: 13 }] };
+        const row = new Map([[2, { ...edge, floating: true }], [63, edge]]);
+        const frames = new Map(rows.map((_, y) => [y, row]));
+        const paint = y => render(rows, false, [y], undefined, frames);
+        assert.deepEqual(paint(0), { fills: [], lines: [[tint, 30, 0, 600, 24]] });
+        assert.deepEqual(paint(1), { fills: [], lines: [] });
+        assert.deepEqual(paint(2), { fills: [], lines: [] });
+        assert.deepEqual(paint(3), { fills: [], lines: [[35, 82, 590, 1]] });
+        row.delete(63);
+        assert.deepEqual(paint(0).fills, [0]);
+        row.set(63, edge);
+        row.set(2, edge);
+        assert.deepEqual(paint(1).fills, [1]);
     }
 });

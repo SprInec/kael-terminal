@@ -316,7 +316,7 @@ function attachCodexRipples(term, settings = {}) {
 
 // xterm clears the dirty rows before painting background runs. Leave the
 // original surface exposed and let its foreground pass draw all text.
-function withCodexInput(term, layer, dimensions, draw, ripples) {
+function withCodexInput(term, layer, dimensions, draw, ripples, frames) {
     const buffer = term.buffer?.active;
     const fill = layer._fillCells;
     if (!fill || !buffer?.getNullCell || term.hasSelection?.()) return draw();
@@ -401,6 +401,12 @@ function withCodexInput(term, layer, dimensions, draw, ripples) {
             while (left > 0 && matches(left - 1, y, surface.color)) left--;
             if (left < end && inputRow(left, y, end - left, surface)) return left;
         }
+        // A floating pane can replace the chevron and every column to its
+        // left. Recognize only the exposed suffix up to the tiled right edge.
+        // Use this row's frame metadata so partial paints work during a drag.
+        const row = frames?.get(y);
+        if (row?.get(x - 1)?.floating && !row.has(x) &&
+            (x + count === term.cols || row.get(x + count)?.edges[2])) return x;
         return count >= 2 && inputRow(x, y, count, surface) ? x : null;
     }
 

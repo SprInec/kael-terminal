@@ -293,3 +293,32 @@ test('GitHub and GitLab leave the same divider gap as CPU across display scales'
         for (const gap of gaps.slice(1)) assert(Math.abs(gap - gaps[0]) <= 1, gaps.join(','));
     }
 });
+
+test('tmux icon pairs and triples have equal gaps and stay centered', () => {
+    const { withCanvasStatuses } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/canvas-status');
+    const stack = [], positions = [];
+    let offset = 0;
+    const ctx = {
+        canvas: { height: 20 }, save() { stack.push(offset); }, restore() { offset = stack.pop(); },
+        translate(x) { offset += x; },
+        measureText: () => ({ actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 }),
+        drawImage(_, sx, sy, sw, sh, x) { positions.push(x + offset); },
+    };
+    const layer = { _ctx: ctx, _getFont: () => '15px mono',
+        _drawChars(_, col) { ctx.drawImage(null, 0, 0, 10, 20, col * 10, 0, 10, 20); } };
+    const cell = { width: 10, height: 20 };
+    const renderer = { dimensions: { device: { cell }, css: { cell } } };
+    const cells = Array.from('󸂀      ', text => ({ text }));
+    withCanvasStatuses(renderer, layer, new Map([[0, { cells }]]), () => {
+        for (const col of [0, 3, 6, 9]) layer._drawChars({}, col, 0);
+    });
+    assert.deepEqual(positions.splice(0), [5, 30, 55, 90]);
+    for (const pair of ['󸂀  ', '󸂁  ', '  ']) {
+        const cells = Array.from(pair, text => ({ text }));
+        withCanvasStatuses(renderer, layer, new Map([[0, { cells }]]), () => {
+            for (const col of [0, 3]) layer._drawChars({}, col, 0);
+        });
+        assert.deepEqual(positions.splice(0), [3, 28]);
+    }
+    assert.equal(offset, 0);
+});

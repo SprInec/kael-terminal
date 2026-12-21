@@ -26,6 +26,10 @@ test('Blink paints the menu and individual scrollbar runs without tinting adjace
             layer._fillCells(3, 2, width, 1);
             assert.deepEqual(calls.splice(0), (overlay ? [base, overlay] : [base]).map(c => [c, 24, 50, width * 8, 25]));
         }
+        bg = 0x23291e;
+        ctx.fillStyle = '#23291e';
+        layer._fillCells(4, 3, 60, 1);
+        assert.deepEqual(calls.splice(0), [['rgba(35, 41, 30, 0.50)', 32, 75, 480, 25]]);
         bg = 0x235653;
         ctx.fillStyle = '#235653';
         layer._fillCells(1, 2, 80, 1);
