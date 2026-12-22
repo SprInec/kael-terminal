@@ -364,3 +364,26 @@ esac
         self.send("\x07\x15git checkout -- READ\t")
         self.expect("README.md")
         self.buffer("git checkout -- README.md ")
+
+    def test_yazi_icons_keep_their_own_color_and_spacing(self):
+        shutil.copytree(ROOT / "config/yazi/flavors", self.home / ".config/yazi/flavors")
+        for name in ("demo.cpp", "demo.py", "demo.test.ts"):
+            (self.home / name).touch()
+        self.send("cat demo\t\t")
+        frame = self.expect("╯")
+        # The selected C++ icon is still blue. Only the filename gets the teal fill.
+        self.assertIn("\x1b[38;2;81;154;186m󲘝".encode(), frame)
+        self.assertIn("\x1b[38;2;255;188;3m".encode(), frame)
+        plain = re.sub(rb"\x1b\[[0-9;?]*[a-zA-Z]", b"", frame).decode()
+        for label in ("󲘝  demo.cpp", "  demo.py", "󳒙  demo.test.ts"):
+            self.assertIn(label, plain)
+        self.send("\r")
+        self.buffer("cat demo.cpp ")
+
+    def test_yazi_preview_shares_the_list_glyphs(self):
+        shutil.copytree(ROOT / "config/yazi/flavors", self.home / ".config/yazi/flavors")
+        (self.home / "profile 中文/main.py").touch()
+        self.send("cd pro\t\t")
+        self.assertIn("󲗿".encode(), self.expect("╯"))
+        preview = self.expect("")
+        self.assertIn(b"\x1b[38;2;255;188;3m", preview)

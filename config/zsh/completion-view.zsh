@@ -1,7 +1,7 @@
 # ZLE counts character offsets, the grid counts terminal cells.
-_kael_icon() {
+_kael_fallback_icon() {
   local name=$1
-  if [[ -n ${dirs[$name]-} ]]; then REPLY=; return; fi
+  if [[ $2 == dir ]]; then REPLY=; return; fi
   case ${name:l} in
     *.lua) REPLY= ;; *.py) REPLY= ;; *.(cpp|cc|cxx|hpp)) REPLY= ;;
     *.(c|h)) REPLY= ;; *.(yaml|yml)) REPLY= ;; *.md) REPLY= ;;
@@ -9,6 +9,60 @@ _kael_icon() {
     *.(json|toml|ini|conf)) REPLY= ;; *.(jpeg|jpg|png|webp|svg)) REPLY= ;;
     *.(gz|xz|zip|tar|7z)) REPLY= ;; *) REPLY= ;;
   esac
+}
+
+# Read the generated Kael flavor once, without spawning a parser on each Tab.
+# The private-use glyphs have already been fitted by build-yazi-icons.py.
+_kael_load_icons() {
+  emulate -L zsh
+  typeset -gA _kael_icons
+  local variant=dark
+  case ${COLORFGBG##*;} in 7|15) variant=light ;; esac
+  local theme="${XDG_CONFIG_HOME:-$HOME/.config}/yazi/flavors/kael-icons-$variant.yazi/flavor.toml"
+  [[ -r $theme ]] || return 0
+  local group line key
+  local -a match
+  local rule='^  \{ (name|if) = "([^"]+)", text = "(.)", fg = "(#[[:xdigit:]]{6})" \},$'
+  for line in "${(@f)$(<"$theme")}"; do
+    case $line in
+      'dirs = ['|'files = ['|'exts = ['|'conds = [') group=${line%% *} ;;
+      ']') group='' ;;
+      *)
+        if [[ -n $group && $line =~ $rule ]]; then
+          key=$group:${match[2]:l}
+          _kael_icons[$key]="$match[3]$match[4]"
+        fi ;;
+    esac
+  done
+}
+
+# Draw a separate span for the glyph, never the selection or match style.
+# Yazi reserves two trailing spaces for the enlarged one-cell glyph.
+_kael_draw_icon() {
+  (( ${+_kael_icons} )) || _kael_load_icons
+  local name=${1:t} type=$2 spec ext REPLY color=''
+  name=${name:l}
+  if [[ $type == dir ]]; then
+    local fallback=conds:dir
+    [[ $3 == selected ]] && fallback='conds:dir & hovered'
+    spec=${_kael_icons[dirs:$name]:-${_kael_icons[$fallback]}}
+  else
+    spec=${_kael_icons[files:$name]}
+    ext=$name
+    while [[ -z $spec && $ext == *.* ]]; do
+      ext=${ext#*.}
+      spec=${_kael_icons[exts:$ext]}
+    done
+    [[ -n $spec ]] || spec=${_kael_icons[conds:!dir]}
+  fi
+  if [[ -n $spec ]]; then
+    REPLY=$spec[1]
+    color="fg=${spec[2,-1]}"
+  else
+    _kael_fallback_icon "$name" "$type"
+  fi
+  _kael_span "$REPLY" "$color"
+  POSTDISPLAY+='  '
 }
 
 _kael_help() {
@@ -63,7 +117,7 @@ _kael_draw() {
   local count="$index/$#items"
   [[ $kind == 远程 ]] && title=设备路径
   if (( rich )); then
-    [[ $kind == (目录|文件|变更|路径|远程) ]] && icon=2
+    [[ $kind == (目录|文件|变更|路径|远程) ]] && icon=3
     [[ $kind == (变更|设备) ]] && tag=2
     [[ $kind == (主机|命令|参数|子命令|设备|提交|暂存|分支|变更|设备命令|远程) ]] && info=1
     (( $#marks )) && count="已选 $#marks  $count"
@@ -149,8 +203,15 @@ _kael_draw() {
         _kael_span "$badge " $attr
       fi
       if (( icon )); then
-        _kael_icon "$item"
-        _kael_span "$REPLY " $mint
+        if (( ${+dirs[$item]} )); then
+          if (( top+i == index )); then
+            _kael_draw_icon "$item" dir selected
+          else
+            _kael_draw_icon "$item" dir
+          fi
+        else
+          _kael_draw_icon "$item" file
+        fi
       fi
       text=${(V)item}
       if (( ${+dirs[$item]} )); then
@@ -184,16 +245,19 @@ _kael_draw() {
       _kael_span '│' $edge
       line=${preview[i+1]-}
       shade=$muted
-      if [[ $section == 预览 && -n $line && -n ${dirs[$items[index]]-} ]]; then
+      POSTDISPLAY+=' '
+      n=$(( right-2 ))
+      if [[ $section == 预览 && -n $line && -n ${dirs[$items[index]]-} && $line != (空|暂无预览) ]]; then
         if [[ $line == */ ]]; then
-          line="  $line"
+          _kael_draw_icon "${line%/}" dir
           shade=$mint
         else
-          line="  $line"
+          _kael_draw_icon "$line" file
         fi
+        (( n-=3 ))
       fi
-      _kael_fit "${(V)line}" $((right-2))
-      _kael_span " $REPLY " $shade
+      _kael_fit "${(V)line}" $n
+      _kael_span "$REPLY " $shade
     fi
     _kael_span '│' $edge
   done
