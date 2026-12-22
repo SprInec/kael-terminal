@@ -109,17 +109,18 @@ test('an older Zsh in tmux gets a background instead of an underline under the S
     const term = { buffer: { active: buffer } };
     withBlinkMenu(term, layer, dims, () => {
         assert.equal(layer._drawChars(cell, 37, 5), original);
-        assert.equal(layer._drawChars(cell, 37, 6), original & ~underline);
+        assert.equal(layer._drawChars(cell, 37, 6), 0x0bffffff);
         assert.equal(cell.fg, original);
         for (const bg of [0x354528, 0x214540]) {
             const marked = { ...cell, isBgRGB: () => true, isBgDefault: () => false, getBgColor: () => bg };
-            assert.equal(layer._drawChars(marked, 37, 6), original & ~underline);
+            assert.equal(layer._drawChars(marked, 37, 6), 0x0bffffff);
             assert.equal(marked.fg, original);
+            assert.equal(layer._drawChars({ ...marked, fg: original & ~underline }, 37, 6), 0x0bffffff);
         }
-        assert.equal(layer._drawChars({ ...cell, getWidth: () => 2 }, 38, 6), original & ~underline);
+        assert.equal(layer._drawChars({ ...cell, getWidth: () => 2 }, 38, 6), 0x0bffffff);
         assert.equal(layer._drawChars({ ...cell, isBold: () => false }, 40, 6), original);
         const ansi = { ...cell, isFgRGB: () => false, isFgPalette: () => true, getFgColor: () => 2 };
-        assert.equal(layer._drawChars(ansi, 40, 6), original & ~underline);
+        assert.equal(layer._drawChars(ansi, 40, 6), 0x0bffffff);
         const space = { ...cell, getChars: () => ' ' };
         layer._drawChars(space, 41, 6);
         layer._drawChars(cell, 42, 6);

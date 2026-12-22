@@ -180,6 +180,22 @@ def tmux_manual():
     raise ValueError(f"缺少 tmux 手册：{archive}")
 
 
+COMPLETION_FILES = ("completion.zsh", "completion-sources.zsh", "completion-view.zsh",
+                    "completion-actions.zsh", "completion-data.py", "terminal-tools.zsh")
+
+
+def completion_hotkeys():
+    """Change only the conflicting defaults in an existing Tabby profile."""
+    profile = read_file(TABBY / "config.yaml")
+    if profile is None or profile.link is not None:
+        return None
+    text = profile.content.decode()
+    for action, key in (("toggle-window", "Space"), ("search", "F"), ("agentdeck-repair", "R")):
+        pattern = rf"^(  {action}:\r?\n +-[ ]+)Ctrl-{key}(?=\r?$)"
+        text = re.sub(pattern, rf"\g<1>Ctrl-Alt-{key}", text, flags=re.M)
+    return File(profile.target, text.encode(), profile.mode)
+
+
 def config_files(headless, tabby_modules, tudo_official=False):
     zsh = os.path.abspath(shutil.which("zsh") or "/usr/bin/zsh")
     tokens = {
@@ -229,8 +245,7 @@ def config_files(headless, tabby_modules, tudo_official=False):
     if yazi_plugins["keymap.toml"] or (keymap.is_file() and keymap.read_bytes().startswith(YAZI_KEYMAP_HEADER)):
         files.append(File(keymap, YAZI_KEYMAP_HEADER + yazi_plugins["keymap.toml"]))
     mapping = {
-        "zsh/completion.zsh": XDG_CONFIG / "kael-terminal/completion.zsh",
-        "zsh/terminal-tools.zsh": XDG_CONFIG / "kael-terminal/terminal-tools.zsh",
+        **{f"zsh/{name}": XDG_CONFIG / "kael-terminal" / name for name in COMPLETION_FILES},
         "tmux/tmux.conf": HOME / ".tmux.conf",
         "tmux/status.conf": XDG_CONFIG / "tmux/status.conf",
         "tmux/independent-borders.conf": XDG_CONFIG / "tmux/independent-borders.conf",
@@ -344,11 +359,12 @@ def apply(args):
                  file.target in (XDG_CONFIG / "tmux/palette.py", XDG_CONFIG / "tmux/monitor.py") or
                  plugin_dir in file.target.parents]
     elif args.only == "completion":
-        targets = {XDG_CONFIG / "kael-terminal/terminal-tools.zsh",
-                   XDG_CONFIG / "kael-terminal/completion.zsh",
+        targets = {*(XDG_CONFIG / "kael-terminal" / name for name in COMPLETION_FILES),
                    TABBY / "plugins/local/tabby-tmux-capsule-alignment/blink-menu.js",
                    DATA / "bin/kael"}
         files = [file for file in files if file.target in targets]
+        if not args.headless and (hotkeys := completion_hotkeys()):
+            files.append(hotkeys)
     profile = previous_deployment()
     known = profile["files"]
     for new in files:
@@ -359,6 +375,10 @@ def apply(args):
                 print(f"保留本地修改 {new.target}")
                 continue
             changes.append((new, before))
+        # A shortcut-only patch must not claim ownership of unrelated local settings.
+        if (args.only == "completion" and new.target == TABBY / "config.yaml"
+                and file_fingerprint(before) != known.get(key)):
+            continue
         known[key] = new.fingerprint()
     if not args.only:
         # Retire only an unmodified copy of the former preview launcher.

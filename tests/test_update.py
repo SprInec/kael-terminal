@@ -71,3 +71,23 @@ class UpdateTest(unittest.TestCase):
             self.assertEqual(gitoui.read_bytes(), original + b"# release 2\n")
             (checkout / "untracked").touch()
             run("./update.sh", success=False)
+
+    def test_completion_update_preserves_tabby_customizations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            target = home / ".config/tabby/config.yaml"
+            target.parent.mkdir(parents=True)
+            original = ("hotkeys:\n  toggle-window:\n    - Ctrl-Space\n  search:\n  - Ctrl-F\n"
+                        "  agentdeck-repair:\n    - Ctrl-R\n  other:\n    - Ctrl-F\ncustom: keep\n")
+            target.write_text(original)
+            env = {"HOME": tmp, "PATH": "/usr/bin:/bin"}
+            def deploy(*args):
+                return subprocess.check_output([ROOT / "install.sh", *args], env=env, text=True)
+            deploy("--only", "completion")
+            self.assertEqual(target.read_text(), original.replace("Ctrl-", "Ctrl-Alt-", 3))
+            for module in ("completion.zsh", "completion-sources.zsh", "completion-actions.zsh",
+                           "completion-view.zsh", "completion-data.py"):
+                self.assertTrue((home / ".config/kael-terminal" / module).exists())
+            self.assertNotIn("config.yaml", deploy("--only", "completion", "--dry-run"))
+            deploy("rollback")
+            self.assertEqual(target.read_text(), original)

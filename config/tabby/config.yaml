@@ -1,7 +1,7 @@
 version: 8
 hotkeys:
   toggle-window:
-  - Ctrl-Space
+  - Ctrl-Alt-Space
   copy-current-path: []
   debug-save-state:
   - Ctrl-Shift-Alt-1
@@ -51,7 +51,7 @@ hotkeys:
   delete-next-word:
   - Ctrl-Delete
   search:
-  - Ctrl-F
+  - Ctrl-Alt-F
   pane-focus-all:
   - Ctrl-Shift-I
   focus-all-tabs:
@@ -204,7 +204,7 @@ hotkeys:
   - Ctrl-T
   - ⌘-T
   agentdeck-repair:
-  - Ctrl-R
+  - Ctrl-Alt-R
   agentdeck-newline:
   - Ctrl-Enter
   - Shift-Enter

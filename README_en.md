@@ -104,11 +104,27 @@ Zsh loads Kael's tool directory, completions, and history settings in interactiv
 | fzf | Press `Ctrl+T` to insert a path, or run `rg --files config \| fzf` to pick a file from a list | Atuin handles `Ctrl+R`. The fzf `Alt+C` binding is disabled |
 | zoxide | Visit a project with `cd`, then use `z kael-terminal` to jump back. Run `zi kael` to choose a match or `zoxide query -l` to list recorded directories | Initializes with Zsh and tracks directory visits |
 
-Use `↑` / `↓` or `Shift+Tab` / `Tab` to move, `Enter` to insert, and `Esc` or `Ctrl+G` to restore the input. Use `→` to enter a directory and `←` to go up. Type a prefix to filter or backspace to broaden the matches. Common commands have Chinese descriptions.
+### Completion menu
 
-Path completion for commands such as `cd`, `ls` and `cat` previews directory contents or the start of a text file after about 100 ms. Simple branch arguments for `git switch` and `git checkout` show local branches and recent commits. Remote paths for `adb pull` and `adb push` use a 1.2 second query timeout and a two-second cache. Local transfer paths skip device queries. Complex input such as quotes, pipes and mid-line edits uses system completion, where this timeout does not apply.
+Press `Tab` twice after `ssh `, `git log --` or `adb -s `. Exact, prefix, substring and subsequence matches are ordered by relevance, recency and frequency. Try `ssag` for `ssh-agent` and `gco` for `git checkout`. Existing commands with these exact names take precedence. Inserting a match does not run the command. Tabby Canvas paints white text over a 24% teal tint fitted to the label.
 
-Run `./install.sh --only completion` to update the menu alone. Add `--headless` for a server. Start a new Zsh and restart Tabby to load the translucent borders. Run `KAEL_COMPLETION=native zsh -l` to use the original multicolumn menu.
+| Inside the menu | Action |
+| --- | --- |
+| `Tab` / `Shift+Tab` or `↓` / `↑` | Navigate. Use `Home` / `End` for the first and last items or `PgUp` / `PgDn` for pages |
+| `Enter`, `Esc` / `Ctrl+G` | Insert or restore the original input |
+| `Ctrl+Space` | Toggle marks. Insert in marking order for commands including `git add`, `git restore`, `cp`, `mv` and local `adb push` sources |
+| `Ctrl+F`, `Ctrl+U` | Toggle fuzzy matching or clear the filter |
+| `←` / `→`, `Ctrl+/` | Visit parent or child directories, or toggle the preview |
+| `Ctrl+Y`, `Ctrl+R`, `?` | Copy, refresh cached results, or show shortcuts. Copy uses the system clipboard when available and also sets the ZLE cut buffer |
+
+Below 40 columns the menu shows names only. Icons and descriptions appear at 40 columns, automatic previews at 70, and extra host, device and commit details at 100. Previews wait about 100 ms. Quoting, pipelines and mid-line edits retain native completion. Use `KAEL_COMPLETION=native zsh -l` for the multicolumn menu.
+
+- **SSH** reads literal aliases and includes from `~/.ssh/config`, known hosts and system host names, without running `Match exec`. It supports `ssh user@` and `ssh -F`.
+- **Git** shows file status for `add` and `restore`, upstream differences for `switch`, tags and paths for `checkout`, the latest 100 commits for `show` and stash entries for `stash apply`. All queries are local.
+- **ADB** lists devices, shell commands, remote paths and file metadata. Queries time out after 1.2 seconds and cache results for two seconds. Slow queries watch for disconnects. Local `push` sources skip device queries. Recent absolute target directories are remembered by device within the shell. Native fallback is outside these limits.
+- **Ranking and options** start with up to 300 recent Zsh history entries and update within the session. Directory ordering also uses zoxide. Common Git, ADB, SSH, Docker, tmux and kael options have offline Chinese descriptions.
+
+Run `./install.sh --only completion` for a targeted update. Add `--headless` on servers. Restart Tabby and run `exec zsh -l` in existing tmux panes. Tabby now uses `Ctrl+Alt+Space` to toggle visibility, `Ctrl+Alt+F` for search and `Ctrl+Alt+R` for AgentDeck repair.
 
 [Atuin usage guide](https://docs.atuin.sh/latest/guide/basic-usage/) · [Atuin configuration](config/atuin/config.toml)
 
@@ -257,7 +273,7 @@ Run `tabby` to open the default `/usr/bin/zsh -l` profile. It uses xterm Canvas,
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Switch to the next or previous tab |
 | `Alt+1` through `Alt+0` | Select tabs 1 through 10 |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy or paste |
-| `Ctrl+F` / `Ctrl+Shift+P` | Search terminal output or open the command selector |
+| `Ctrl+Alt+F` / `Ctrl+Shift+P` | Search terminal output or open the command selector |
 | `Ctrl+D`, `Ctrl+S`, `Ctrl+A`, `Ctrl+W` | Split the Tabby pane right, down, left, or up |
 | `Alt+W`, `Alt+A`, `Alt+S`, `Alt+D` | Move focus among Tabby panes |
 | `Ctrl+Alt+Enter` | Maximize or restore the current Tabby pane |
@@ -569,7 +585,7 @@ Run `./uninstall.sh --dry-run` in the checkout to preview, then `./uninstall.sh`
 | Gitoui image rendering is unavailable | Check `#{image_support}` and `#{client_termfeatures}` in tmux. Tabby should report `sixel`. Gitoui supports `--graph-renderer ascii` for a text graph |
 | LazyVim or a language feature is missing | Check `nvim --version`, `tree-sitter --version`, `:Lazy`, `:checkhealth`, and `:Mason`. Review the deployment preview if you already have a custom Neovim configuration |
 | A third-party Tabby plugin is missing | Quit Tabby and run desktop `./bootstrap.sh`. Then use `./install.sh doctor` to check links and plugin files |
-| A TUI misses a key combination | Open Tabby's **Settings → Hotkeys** to check for conflicts. For example, `Ctrl+S` splits the pane below and `Ctrl+Space` toggles window visibility. Change the conflicting binding and try again |
+| A TUI misses a key combination | Open Tabby's **Settings → Hotkeys** to check for conflicts. For example, `Ctrl+S` splits the pane below and `Ctrl+Alt+Space` toggles window visibility. Change the conflicting binding and try again |
 | A download fails verification | Confirm the network, URL, architecture, and expected SHA-256 in the manifest and retry. The installer reuses verified cache entries |
 
 ## License

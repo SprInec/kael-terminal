@@ -43,10 +43,10 @@ function withBlinkMenu(term, layer, dimensions, draw) {
     }
     // ZLE uses the normal buffer directly and the alternate one inside tmux.
     if (chars) layer._drawChars = function (cell, x, y) {
-        if ((cell.fg & underlineFlag) && !cell.isInverse() && !cell.isInvisible()) {
+        if ((cell.fg & underlineFlag || cell.isBgRGB?.()) && !cell.isInverse() && !cell.isInvisible()) {
             const marked = cell.isBgRGB() && (cell.getBgColor() === 0x214540 || cell.getBgColor() === 0x354528);
-            const green = cell.isFgRGB() ? cell.getFgColor() === 0xb1e969 :
-                cell.isFgPalette() && cell.getFgColor() === 2;
+            const green = (cell.fg & underlineFlag) && (cell.isFgRGB() ? cell.getFgColor() === 0xb1e969 :
+                cell.isFgPalette() && cell.getFgColor() === 2);
             // Old shells only mark the foreground. Normal selections already
             // received their tint during the background pass.
             if (marked || (green && cell.isBold() && cell.isBgDefault() && belowPrompt(y))) {
@@ -66,7 +66,8 @@ function withBlinkMenu(term, layer, dimensions, draw) {
                     }
                 }
                 const fg = cell.fg;
-                cell.fg = fg & ~underlineFlag;
+                // Keep text attributes while forcing RGB white in older tmux shells.
+                cell.fg = (fg & 0xfc000000 & ~underlineFlag) | 0x03ffffff;
                 try { return chars.apply(this, arguments); }
                 finally { cell.fg = fg; }
             }

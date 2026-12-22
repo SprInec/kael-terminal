@@ -30,10 +30,10 @@ unsetopt LIST_BEEP
 if [[ -z ${NO_COLOR-} && $TERM != dumb ]]; then
   # Reset inherited attributes and explicitly disable underline before painting the selection.
   if [[ ${COLORTERM-} == (truecolor|24bit) || $TERM == (tmux-sixel|*-direct) ]]; then
-    zstyle ':completion:*' list-colors 'ma=0;24;1;38;2;177;233;105;48;2;33;69;64' \
+    zstyle ':completion:*' list-colors 'ma=0;24;1;38;2;255;255;255;48;2;33;69;64' \
       'di=38;2;133;230;189' 'ln=38;2;145;199;255' 'ex=38;2;239;199;121' 'or=31'
   else
-    zstyle ':completion:*' list-colors 'ma=0;24;1;30;46' 'di=36' 'ln=34' 'ex=33' 'or=31'
+    zstyle ':completion:*' list-colors 'ma=0;24;1;97;46' 'di=36' 'ln=34' 'ex=33' 'or=31'
   fi
 fi
 

@@ -80,13 +80,13 @@ $ ./bootstrap.sh --headless --skip-apt
 - --with-sshub 兼容旧命令，现已默认构建
 - -h / --help 查看参数，运行前先退出相关桌面终端
 
-./install.sh|部署配置并备份旧文件|./install.sh [apply] [--headless] [--terminal tabby] [--only tmux-sessionx] [--dry-run]
+./install.sh|部署配置并备份旧文件|./install.sh [apply] [--headless] [--terminal tabby] [--only tmux-sessionx|completion] [--dry-run]
 $ ./install.sh --dry-run
 $ ./install.sh apply
 $ ./install.sh --headless --dry-run
 $ ./install.sh --only tmux-sessionx
 $ ./install.sh --terminal tabby
-- --only tmux-sessionx 更新会话组件
+- --only tmux-sessionx 更新会话组件，--only completion 更新补全菜单和按键
 - --terminal tabby 使用桌面模式
 - --headless 跳过桌面
 - --dry-run 预览。正式部署会替换配置
@@ -351,7 +351,9 @@ $ zsh -n ~/.zshrc
 $ zsh -ic 'type -a kael'
 $ zsh -c 'print -r -- "$PWD"'
 - -l 登录模式，exec 替换当前 Shell
-- Tab 补全，连按两次打开菜单。输入前缀筛选，Tab / Shift+Tab 移动，Enter 填入，Esc 取消
+- Tab 补全，连按两次打开菜单。Tab / Shift+Tab 移动，Enter 填入，Esc 取消，? 查看快捷键
+- 菜单中 Ctrl+Space 多选，Ctrl+F 切换模糊匹配，Ctrl+U 清空筛选，Ctrl+/ 切换预览
+- Ctrl+Y 复制，Ctrl+R 刷新，Home / End 跳转。试试 ssh、git log -- 或 adb -s 后的补全
 - ← / → 切换目录，宽窗格预览文件或 Git 提交。KAEL_COMPLETION=native zsh -l 恢复多列菜单
 - → 接受命令行建议
 - -i 交互，-c 执行字符串，-f 跳过常规启动文件，-n 仅检查语法
@@ -592,6 +594,15 @@ $ sshub host resolve dev
 - --profile 指定工作区，--manage-profiles 打开选择器，--dry-run 启动检查
 - host list 支持 --tag、--group、--sort、--format；host connect 连接主机
 - 主机信息可能包含内部地址，分享输出前请检查
+
+adb|查看 Android 设备与远程路径|adb [-s 序列号] 命令
+$ adb devices -l
+$ adb version
+$ adb shell pwd
+$ adb help
+- 在 adb -s 后补全设备，在 adb shell 后补全命令或路径
+- push 先选本地文件，再选设备路径。pull 的顺序相反
+- 设备查询结果缓存两秒。菜单中按 Ctrl+R 刷新，Esc 取消
 
 ssh|连接远程主机|ssh [-p 端口] [用户@]主机
 $ ssh -p 22 user@host

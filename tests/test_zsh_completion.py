@@ -193,6 +193,159 @@ esac
         self.expect("hosts> \x1b[K")
         self.send("ssh local\t\t")
         frame = self.expect("localhost")
-        if b"\x1b[0;24;1;38;2;177;233;105;48;2;33;69;64m" not in frame:
+        if b"\x1b[0;24;1;38;2;255;255;255;48;2;33;69;64m" not in frame:
             frame += self.expect("localhost")
-        self.assertRegex(frame, rb"\x1b\[0;24;1;38;2;177;233;105;48;2;33;69;64mlocal(host|test)")
+        self.assertRegex(frame, rb"\x1b\[0;24;1;38;2;255;255;255;48;2;33;69;64mlocal(host|test)")
+
+    def test_multiple_quoted_sources_and_marks(self):
+        self.send("cp pro\t\t")
+        self.expect("profile 中文")
+        self.send("\0\0\r")
+        self.buffer(r"cp profile\ 中文 projects ")
+
+    def test_fuzzy_and_command_phrases(self):
+        for raw, value in [("gco", "git checkout"), ("ssag", "ssh-agent")]:
+            self.send("\x15" + raw + "\t")
+            self.buffer(value + " ")
+        (self.home / "navigation.cpp").touch()
+        self.send("\x15cat navcpp\t")
+        self.buffer("cat navigation.cpp ")
+
+    def test_ssh_config_no_execution_or_system_accounts(self):
+        ssh = self.home / ".ssh"
+        ssh.mkdir()
+        (ssh / "config").write_text("Include extra\nHost demo\n HostName 192.0.2.1\nMatch exec \"touch HAZARD\"\nHost *\n")
+        (ssh / "extra").write_text("Host dev-board\n HostName 192.0.2.2\n")
+        self.send("ssh user@de\t\t")
+        data = self.expect("╯")
+        self.assertIn(b"192.0.2.2", data)
+        self.assertNotIn(b"daemon", data)
+        self.send("\r")
+        self.buffer("ssh user@dev-board ")
+        self.assertFalse((self.home / "HAZARD").exists())
+
+    def test_options_and_help(self):
+        self.send("git log --\t\t")
+        self.expect("单行显示提交")
+        self.send("?")
+        self.expect("帮助")
+        self.send("?gra\r")
+        self.buffer("git log --graph ")
+
+    def test_menu_keys(self):
+        self.send("cat READ\t\t")
+        self.expect("预览")
+        self.send("\x1f\x06")
+        self.expect("前缀")
+        self.send("\x1b[F\x1b[H\x19")
+        self.expect("已复制")
+        self.send("\x15README.t\r")
+        self.buffer("cat README.txt ")
+
+    def test_git_status_multi_and_stash(self):
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.org", *args],
+                           cwd=self.home, check=True, capture_output=True)
+        git("init", "-b", "main")
+        git("add", "README.md", "README.txt")
+        git("commit", "-m", "test")
+        (self.home / "README.md").write_text("edited")
+        (self.home / "README.txt").unlink()
+        self.send("git restore \t\t")
+        data = self.expect("╯")
+        self.assertIn("已删除".encode(), data)
+        self.send("\0\0\r")
+        self.buffer("git restore README.md README.txt ")
+        git("stash", "push", "-m", "changes")
+        self.send("\x15git stash apply sta\t")
+        self.buffer(r"git stash apply stash@\{0\} ")
+
+    def test_devices_and_remote_preview(self):
+        (self.home / "adb").write_text("""#!/bin/sh
+case "$*" in
+    "devices -l") printf 'List of devices attached\\nremote:5555 offline\\ndemo device model:Test usb:1\\n' ;;
+    *"ls -ld "*) echo '-rw-r--r-- 1 root root 321 Feb 1 notes.txt' ;;
+    *"/system/bin"*) printf 'logcat\\ngetprop\\n' ;;
+    *) printf 'backup/\\nnotes.txt\\n' ;;
+esac
+""")
+        self.send("adb -s \t\t")
+        data = self.expect("╯")
+        self.assertIn("离线".encode(), data)
+        self.assertIn(b"USB", data)
+        self.send("\x07\x15adb shell getp\t")
+        self.buffer("adb shell getprop ")
+        self.send("\x15adb pull /data/\t\t")
+        self.expect("设备信息")
+        self.send("\x1b[B")
+        self.expect("321")
+        self.send("\x12")
+        self.expect("已刷新")
+        self.send("\r")
+        self.buffer("adb pull /data/backup/")
+
+    def test_simple_native_candidates_use_shared_frame(self):
+        self.send("function _sample() { compadd -- north south west }; compdef _sample sample\r")
+        self.expect("ready> \x1b[K")
+        self.send("sample \t\t")
+        self.expect("补全")
+        self.send("we\r")
+        self.buffer("sample west ")
+        self.send("\x15print +$+functions[compadd]\r")
+        self.expect("+0")
+
+    def test_adb_recent_directory(self):
+        self.send("adb push file /data/al\t")
+        time.sleep(.25)
+        self.buffer("adb push file /data/alpha/")
+        self.send("\x15adb push file \t\t")
+        self.expect("最近目标")
+        self.send("\r")
+        self.buffer("adb push file /data/alpha/")
+
+    def test_history_bumps_frequent_host_but_exact_match_wins(self):
+        ssh = self.home / ".ssh"
+        ssh.mkdir()
+        (ssh / "config").write_text("Host studio\nHost studio-west\nHost studio-east\n")
+        self.send("ssh studio-\t\t")
+        self.expect("主机")
+        self.send("east\r")
+        self.buffer("ssh studio-east ")
+        self.send("\x15ssh studio-\t\t")
+        self.expect("主机")
+        self.send("\r")
+        self.buffer("ssh studio-east ")
+        self.send("\x15ssh studio\t\t")
+        self.expect("主机")
+        self.send("\r")
+        self.buffer("ssh studio ")
+
+    def test_disconnect_stops_remote_wait(self):
+        (self.home / "adb").write_text("""#!/bin/sh
+case "$*" in
+  wait-for-disconnect) exit 0 ;;
+  *) exec sleep 5 ;;
+esac
+""")
+        self.send("adb pull /slow/\t\t")
+        self.expect("查询失败或超时", timeout=1)
+
+    def test_git_tags_paths_and_upstream(self):
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.org", *args],
+                           cwd=self.home, check=True, capture_output=True)
+        git("init", "-b", "main")
+        git("add", "README.md")
+        git("commit", "-m", "track")
+        git("tag", "release-1")
+        git("branch", "base")
+        git("branch", "--set-upstream-to=base")
+        git("commit", "--allow-empty", "-m", "ahead")
+        self.send("git checkout \t\t")
+        frame = self.expect("╯")
+        self.assertIn("↑1".encode(), frame)
+        self.assertIn(b"release-1", frame)
+        self.assertIn(b"README.md", frame)
+        self.send("\x07\x15git checkout -- READ\t")
+        self.expect("README.md")
+        self.buffer("git checkout -- README.md ")

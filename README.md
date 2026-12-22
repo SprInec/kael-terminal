@@ -104,11 +104,27 @@ Zsh 在交互会话中加载 Kael 工具目录、补全和历史设置。Starshi
 | fzf | 按 `Ctrl+T` 选取路径，或运行 `rg --files config \| fzf` 从文件列表选择 | `Ctrl+R` 交给 Atuin，fzf 的 `Alt+C` 被关闭 |
 | zoxide | 先用 `cd` 访问项目，再用 `z kael-terminal` 跳回。`zi kael` 交互选择，`zoxide query -l` 列出已记录的目录 | 随 Zsh 启动并跟踪目录访问 |
 
-在菜单中用 `↑` / `↓` 或 `Shift+Tab` / `Tab` 移动，`Enter` 填入，`Esc` 或 `Ctrl+G` 恢复输入。目录用 `→` 进入、`←` 返回上级。输入前缀可筛选，退格可放宽匹配。常用命令附中文说明。
+### 补全菜单
 
-`cd`、`ls`、`cat` 等路径补全会在停留约 100 毫秒后预览目录或文本开头。`git switch` 和 `git checkout` 的简单分支参数显示本地分支及最近提交。`adb pull` 的源路径和 `adb push` 的目标路径查询设备，超时 1.2 秒，结果缓存 2 秒。传输命令的本地路径不查询设备。引号、管道、光标位于行中等复杂输入由系统补全处理，不受上述超时控制。
+输入 `ssh `、`git log --` 或 `adb -s ` 后连按两次 `Tab`。菜单按精确匹配、前缀、子串和非连续字符排序，结合最近使用时间和频率。`ssag` 可补为 `ssh-agent`，`gco` 可补为 `git checkout`，同名命令优先。选择只填入命令行。菜单使用白字和贴合文字宽度的青绿底色，Tabby Canvas 将底色绘制为 24% 不透明度。
 
-仅更新菜单可运行 `./install.sh --only completion`，无桌面安装加 `--headless`。新开 Zsh 生效，重启 Tabby 加载边框透明度。使用 `KAEL_COMPLETION=native zsh -l` 可切回原生多列菜单。
+| 菜单内按键 | 操作 |
+| --- | --- |
+| `Tab` / `Shift+Tab`、`↓` / `↑` | 切换候选，`Home` / `End` 跳转首尾，`PgUp` / `PgDn` 翻页 |
+| `Enter`、`Esc` / `Ctrl+G` | 填入选中内容，或恢复打开菜单前的输入 |
+| `Ctrl+Space` | 标记或取消多选，按标记顺序填入。支持 `git add`、`git restore`、`cp`、`mv` 和 `adb push` 的本地源文件等 |
+| `Ctrl+F`、`Ctrl+U` | 切换模糊匹配，或清空筛选内容 |
+| `←` / `→`、`Ctrl+/` | 返回上级、进入目录，或切换预览 |
+| `Ctrl+Y`、`Ctrl+R`、`?` | 复制候选、刷新缓存、查看按键。复制优先使用系统剪贴板，不可用时可通过 ZLE 粘贴 |
+
+少于 40 列时仅显示名称，40 列起显示文件图标和说明，70 列起自动预览，100 列起显示更多主机、设备和提交信息。预览在停留约 100 毫秒后读取。输入引号、管道或在行中编辑时，由原生补全处理。`KAEL_COMPLETION=native zsh -l` 可切回多列菜单。
+
+- **SSH** 读取 `~/.ssh/config` 中的明确别名和 `Include`，补充已知主机及系统主机名，不执行 `Match exec`。支持 `ssh user@` 和 `ssh -F`。
+- **Git** 为 `add`、`restore` 提供文件状态，`switch` 显示分支与上游差异，`checkout` 包含标签和路径，`show` 显示最近 100 个提交，`stash apply` 显示暂存记录。仅查询本地仓库。
+- **ADB** 支持设备、Shell 命令、远程目录和文件属性。远程查询限时 1.2 秒，缓存 2 秒，慢查询检测断开。`push` 在本地源文件阶段不访问设备，最近选过的绝对目标目录按设备保留在当前 Shell。系统补全回退不受此超时控制。
+- **排序与参数** 初次读取最近 300 条 Zsh 历史记录，随后在当前 Shell 内更新，目录参考 zoxide。Git、ADB、SSH、Docker、tmux、kael 的常用参数有离线中文说明。
+
+仅更新菜单运行 `./install.sh --only completion`，无桌面环境加 `--headless`。重新启动 Tabby，已有 tmux 窗格执行 `exec zsh -l`。Tabby 的窗口显示、搜索和 AgentDeck 修复分别使用 `Ctrl+Alt+Space`、`Ctrl+Alt+F`、`Ctrl+Alt+R`。
 
 [Atuin 使用指南](https://docs.atuin.sh/latest/guide/basic-usage/) · [Atuin 配置](config/atuin/config.toml)
 
@@ -257,7 +273,7 @@ kael-tmux -V
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个／上一个标签页 |
 | `Alt+1` 至 `Alt+0` | 选择第 1 至第 10 个标签页 |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | 复制／粘贴 |
-| `Ctrl+F` / `Ctrl+Shift+P` | 搜索终端输出／打开命令选择器 |
+| `Ctrl+Alt+F` / `Ctrl+Shift+P` | 搜索终端输出／打开命令选择器 |
 | `Ctrl+D`、`Ctrl+S`、`Ctrl+A`、`Ctrl+W` | 在右、下、左、上方分割 Tabby 窗格 |
 | `Alt+W`、`Alt+A`、`Alt+S`、`Alt+D` | 在 Tabby 窗格间切换焦点 |
 | `Ctrl+Alt+Enter` | 最大化或恢复当前 Tabby 窗格 |
@@ -569,7 +585,7 @@ tudo
 | Gitoui 图片只显示文本或不可用 | 在 tmux 中查询 `#{image_support}`、`#{client_termfeatures}`；Tabby 应有 `sixel`。Gitoui 可用 `--graph-renderer ascii` 查看文本图 |
 | Neovim 未加载 LazyVim 或语言功能 | 检查 `nvim --version`、`tree-sitter --version`、`:Lazy`、`:checkhealth` 和 `:Mason`。有自定义 Neovim 配置时先检查部署预览 |
 | Tabby 第三方插件缺失 | 退出 Tabby 后运行桌面 `./bootstrap.sh`，再用 `./install.sh doctor` 检查链接与插件文件 |
-| TUI 收不到某个组合键 | 在 Tabby **设置 → 快捷键**检查按键是否已绑定。例如 `Ctrl+S` 用于向下分屏，`Ctrl+Space` 用于切换窗口显示。调整冲突项后再试 |
+| TUI 收不到某个组合键 | 在 Tabby **设置 → 快捷键**检查按键是否已绑定。例如 `Ctrl+S` 用于向下分屏，`Ctrl+Alt+Space` 用于切换窗口显示。调整冲突项后再试 |
 | 下载校验失败 | 检查网络和下载地址，确认架构及清单中的 SHA-256 后重试。已校验的缓存包会复用 |
 
 ## 许可证
