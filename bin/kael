@@ -1464,6 +1464,14 @@ def print_entry(entry):
     print()
 
 
+def navigation(current=None, total=0):
+    """Report the selected row, including empty filters, to the hosting tmux."""
+    if os.getenv("TMUX") and os.getenv("TMUX_PANE"):
+        value = "clear" if current is None else f"menu;{current if total else 0}/{total}"
+        sys.stdout.write(f"\033]777;kael-nav;{value}\007")
+        sys.stdout.flush()
+
+
 class Display:
     """Use curses for input and draw true-color terminals one dirty row at a time."""
     def __init__(self, screen):
@@ -1553,6 +1561,7 @@ def choose_topic(display, topics, current):
         rows = max(1, h - 4)
         options = [i for i, name in enumerate(topics) if query.casefold() in name]
         index = min(max(0, index), max(0, len(options) - 1))
+        navigation(index + 1, len(options))
         display.put(0, 1, "◆ 本机帮助   /   " + query + "▏", ACCENT)
         display.put(1, 1, "─" * max(0, w - 2), RULE)
         start = max(0, min(index - rows // 2, len(options) - rows))
@@ -1600,6 +1609,14 @@ def read_entry(display, entry, native=False):
                 scroll = max(0, next((i for i, (s, _) in enumerate(lines) if s.startswith("▸ ")), 0) - 2)
             jump = False
         scroll = max(0, min(scroll, len(lines) - rows))
+        if needle or editing:
+            navigation(match + 1, len(hits))
+        elif native:
+            navigation(topic + 1, len(topics))
+        elif len(lines) > rows:
+            navigation(scroll + 1, len(lines) - rows + 1)
+        else:
+            navigation(example + 1, len(entry.examples))
         put(0, 1, "◆ " + title, ACCENT, w - 16)
         put(0, w - 14, f"{scroll+1}/{len(lines)}", SOFT)
         if needle or editing:
@@ -1680,6 +1697,7 @@ def browse(screen, query):
         matches = search(query, group)
         index = min(max(0, index), max(0, len(matches) - 1))
         entry = matches[index] if matches else None
+        navigation(index + 1, len(matches))
 
         elapsed = time.monotonic() - started if motion else None
         header_rows = draw_header(put, h, w, group, len(matches), elapsed)
@@ -1812,6 +1830,8 @@ def main():
             if example:
                 print(example)
             return
+        finally:
+            navigation()
     entries = search(query)
     if args.json:
         records = []

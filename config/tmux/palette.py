@@ -133,6 +133,11 @@ def pick(output):
             f'border:{ACCENT},label:{ACCENT},prompt:{ACCENT},pointer:{ACCENT},header:#bdcdb0,'
             f'info:{ACCENT},separator:#48533e,footer:#b0c1a0,ghost:#819475,'
             'preview-bg:-1,preview-fg:#dcefc9,scrollbar:#789556']
+    # fzf's visible counter is matches/all. Only the cursor position and
+    # filtered size describe selection. No query or item enters this command.
+    report = r"""printf '\033]777;kael-nav;palette;%d/%d\007' "$FZF_POS" "$FZF_MATCH_COUNT" > /dev/tty"""
+    args += ['--bind=' + ','.join(f'{event}:execute-silent({report})'
+                                  for event in ('focus', 'result', 'zero'))]
     if height >= 9:
         footer = '↑↓ / Tab 选择    Enter 执行    Ctrl+U 清空    Esc 关闭' if wide else 'Enter 执行  Esc 关闭'
         args += ['--footer=' + footer, '--footer-border=top']

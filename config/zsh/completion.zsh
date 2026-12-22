@@ -122,7 +122,7 @@ _kael_menu() {
   local key part last='' pending='' original=$LBUFFER
   local -a preview oldStyles=("${region_highlight[@]}")
   local -i openMenu=1 showPreview=0 accepted=0 previewMode=-1 pageSize=8 help=0
-  local notice=''
+  local notice='' navigation='' position
   local edge=fg=cyan mint=fg=cyan muted=fg=white active=fg=green,bold selected=fg=white,bold gold=fg=yellow
   if [[ ${COLORTERM-} == (truecolor|24bit) || $TERM == (tmux-sixel|*-direct) ]]; then
     edge=fg=#7bcdb0 mint=fg=#85e6bd muted=fg=#96aba7 active=fg=#b1e969,bold selected=fg=#ffffff,bg=#214540,bold gold=fg=#efc779
@@ -132,6 +132,15 @@ _kael_menu() {
       if [[ $last != "$base$items[index]" ]]; then
         preview=()
         last=$base$items[index]
+      fi
+      # Report the filtered selection independently of partial ZLE redraws.
+      if [[ -n ${TMUX_PANE-} && -n ${TMUX-} ]]; then
+        position="$index/$#items"
+        (( help || ! $#items )) && position=0/0
+        if [[ $navigation != "$position" ]]; then
+          print -rn -- $'\e]777;kael-nav;zsh;'"$position"$'\a' > /dev/tty
+          navigation=$position
+        fi
       fi
       _kael_insert "$base$query" ''
       if (( help )); then
@@ -239,6 +248,9 @@ _kael_menu() {
       esac
     done
   } always {
+    if [[ -n $navigation ]]; then
+      print -rn -- $'\e]777;kael-nav;clear\a' > /dev/tty
+    fi
     (( accepted )) || LBUFFER=$original
     region_highlight=("${oldStyles[@]}")
     POSTDISPLAY=''

@@ -14,6 +14,22 @@
 
 Starship 的提示符因命令失败变红时，分屏边框以珊瑚红整圈渐亮渐暗，切走焦点后仍持续。提示符恢复正常后，边框也恢复原样。
 
+菜单导航与传输共用 `@pane-border-progress` 开关。导航单独保存，不改变 `pane_pb_state` 和 `pane_pb_progress`。选项变化在 80 毫秒内过渡，从末项循环到首项直接复位。命令面板取 fzf 的 `FZF_POS` 和 `FZF_MATCH_COUNT`，在打开面板的窗格上显示。
+
+在普通屏幕原地重绘整行时，`Menu 3/10`、`Item 3/10`、`Page 3/10`、`菜单 3/10` 和 `第 3/10 页` 等完整计数可以驱动导航。换行、整行清除或前台进程组变化时清除。备用屏幕和只重绘局部数字的程序可主动上报。以下示例在 Kael tmux 内显示第三项，退出时清理。只发送位置和总数，无需传入选项文本。
+
+```sh
+(
+    trap 'printf "\033]777;kael-nav;clear\007"' EXIT
+    printf '\033]777;kael-nav;menu;3/10\007'
+    sleep 2
+)
+```
+
+筛选无结果时上报 `menu;0/0`。Zsh 补全使用 `zsh;` 前缀，命令面板使用 `palette;` 前缀。关闭时均发送 `clear`。
+
+自动识别传输进度时，tmux 会跳过带有 CPU、GPU、内存、显存、磁盘等常见资源标签的读数，包括同一行里的已用量和总量。单独原地刷新的百分比也不会点亮边框。下载速度、剩余时间标记、进度条图案等可以帮助识别传输。若脚本只输出百分比，可用 `progress: 42%` 或 OSC 9;4 明确上报。用 `python3 tests/tmux-interaction.py /path/to/built/tmux` 验证识别规则和边框交互。
+
 用 `kael-tmux task run -- cargo test` 运行编译或测试。运行时边框为天蓝色流光，成功时薄荷绿渐亮一次，失败时珊瑚红短闪两次后持续呼吸，切走焦点后仍保留。脚本可用 `kael-tmux task start`、`kael-tmux task progress 40`、`kael-tmux task done` 或 `kael-tmux task fail` 明确上报状态。`kael-tmux task clear` 清除状态，可在子命令前用 `--pane %11` 指定窗格。
 
 `tail -F build.log | kael-tmux task watch` 转发日志，并在带 `WARN`、`WARNING`、`ERROR` 或 `CRITICAL` 级别的日志行出现时提示失焦窗格。也可以用 `kael-tmux task warn` 显式上报。琥珀色顶部细线先短亮再转为低亮度，聚焦后清除。Mark 优先显示，任务状态优先于日志告警。

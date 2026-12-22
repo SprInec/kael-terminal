@@ -1,6 +1,7 @@
 """Run with python3 tests/tmux-interaction.py /path/to/built/tmux."""
 from pathlib import Path
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,10 @@ import time
 
 binary = str(Path(sys.argv[1]).resolve())
 config = Path(__file__).resolve().parents[1] / 'config/tmux'
+
+
+palette_module = runpy.run_path(str(config / 'palette.py'))
+action_count = len(palette_module['BINDINGS']) + len(palette_module['TOOLS'])
 
 
 def run(socket, *args):
@@ -33,6 +38,65 @@ def wait_for(predicate):
     raise AssertionError([r.strip(' │') for r in rows if r.strip(' │')][-8:])
 
 
+def check_progress():
+    # Keep a single foreground process alive. A title acknowledges each write
+    # without adding a newline that would clear inferred inline progress.
+    writer = r"""
+import os, tty
+tty.setraw(0)
+i = 0
+while True:
+    os.write(1, b'\033]2;ready%d\007' % i)
+    os.write(1, bytes.fromhex(input()))
+    i += 1
+"""
+    run('meters', 'new', '-d', sys.executable, '-c', writer)
+    run('meters', 'set', '-w', 'pane-border-type', 'separate')
+    run('meters', 'set', '-w', '@pane-border-progress', 'on')
+
+    def expect(i, expected, sample):
+        until = time.monotonic() + 3
+        while time.monotonic() < until:
+            state = run('meters', 'display', '-p',
+                        '#{pane_title} #{pane_pb_state} #{pane_pb_progress}')
+            if state.startswith(f'ready{i} '):
+                assert state == f'ready{i} {expected}', (sample, state, expected)
+                return
+            time.sleep(.02)
+        raise AssertionError((sample, state))
+
+    expect(0, 'hidden 0', 'startup')
+    for i, (sample, percent) in enumerate([
+        ('\rCPU 65%', None),
+        ('\033[2Kgpu0: 82% (41/50)', None),
+        ('\r\033[32mGPU-Util\033[0m [#####] 52%', None),
+        ('\rMem: 3/8 37.5%', None),
+        ('\r显存 6/12 (50%)', None),
+        ('\r[75%] 磁盘使用率', None),
+        ('\r65 %', None),
+        ('\rmenu 3/10', None),
+        ('\r3/10', None),
+        ('\r2026/12/22', None),
+        ('\rPage 3/10', None),
+        ('\r\033]777;kael-nav;zsh;1/4\007\r[80%] preview', None),
+        ('\033]777;kael-nav;clear\007', None),
+        ('\n\rfile 42% 1.5MB/s 00:05 ETA', 42),
+        ('\rgpu.bin 56% 1.5MB/s', 56),
+        ('\rEpoch 63%|██  | 63/100 [00:02, 30it/s]', 63),
+        ('\n[35%] Building program', 35),
+        ('\nReceiving objects: 45% (9/20)', 45),
+        ('\n.......... 55%', 55),
+        ('\nprogress: 2/8', 25),
+        ('\n% Total % Received % Xferd\n 67 1000 40 400 20 200', 67),
+        ('\033]9;4;1;38\007\rCPU 72%', 38),
+        ('\033]777;kael-nav;menu;2/5\007', 38),
+        ('\033]777;kael-nav;clear\007', 38),
+        ('\033]9;4;0;0\007', None),
+    ], 1):
+        run('meters', 'send-keys', sample.encode().hex(), 'C-j')
+        expect(i, 'hidden 0' if percent is None else f'normal {percent}', sample)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, KAEL_TMUX_BIN=binary, LC_ALL='C.UTF-8', SHELL='/bin/bash')
@@ -47,6 +111,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / 'inner.conf').write_text((config / 'independent-borders.conf').read_text()
                                      .replace('@@TMUX_BASE@@', str(root / 'base')))
     try:
+        check_progress()
         run('inner', 'new', '-d', '-c', str(config), 'bash --norc')
         run('inner', 'source', str(root / 'inner.conf'))
         run('outer', 'new', '-d', '-x', '110', '-y', '24', 'env', '-u', 'TMUX',
@@ -63,19 +128,76 @@ with tempfile.TemporaryDirectory() as tmp:
 
         wait_for(transfer_visible)
         run('inner', 'send-keys', r"printf '\033]9;4;0;0\007'", 'Enter')
+        # Inspect the actual outer frame, not the menu's own accent text.
+        def border(colour):
+            line = run('outer', 'capture-pane', '-p', '-e').splitlines()[0]
+            return '38;2;' + colour in (line.split("┌")[0] if colour == tip else line)
+
+        mint, teal, tip = '133;230;189', '66;217;200', '200;255;237'
+        def no_transfer():
+            assert run('inner', 'display', '-p', '#{pane_pb_state}') == 'hidden'
+
+        run('inner', 'send-keys', 'zsh -fi', 'Enter')
+        run('inner', 'send-keys', "autoload -Uz compinit; compinit -D; "
+            f"source {config.parent}/zsh/completion.zsh; PROMPT='nav-ready> '", 'Enter')
+        wait_for(lambda rows: any('nav-ready> ' in r and 'PROMPT' not in r for r in rows))
+        for i in range(4):
+            (root / f'example{i}').mkdir()
+        keys('cd ~/example', 'Tab', 'Tab')
+        wait_for(lambda rows: '1/4' in ''.join(rows) and border(mint))
+        run('inner', 'set', '-p', '@pane-task', 'build:test:50')
+        wait_for(lambda rows: border('124;203;255') and not border(mint))
+        keys('Down')
+        wait_for(lambda rows: '2/4' in ''.join(rows) and border('124;203;255'))
+        run('inner', 'set', '-pu', '@pane-task')
+        wait_for(lambda rows: '2/4' in ''.join(rows) and border(mint))
+        no_transfer()
+        keys('End')
+        wait_for(lambda rows: '4/4' in ''.join(rows) and border(tip))
+        keys('Tab')
+        wait_for(lambda rows: '1/4' in ''.join(rows))
+        wait_for(lambda rows: not border(tip))
+        keys('xyz')
+        wait_for(lambda rows: '没有匹配项' in ''.join(rows) and not border(mint))
+        keys('C-u')
+        wait_for(lambda rows: border(mint))
+        keys('Escape')
+        wait_for(lambda rows: not border(mint))
+        for cancel in ('Enter', 'C-c'):
+            keys('C-u', 'cd ~/example', 'Tab', 'Tab')
+            wait_for(lambda rows: border(mint))
+            keys(cancel)
+            wait_for(lambda rows: not border(mint))
+        keys('C-u', 'exit', 'Enter')
+        wait_for(lambda rows: run('inner', 'display', '-p', '#{pane_current_command}') == 'bash')
+        run('inner', 'send-keys', str(config.parents[1] / 'bin/kael'), 'Enter')
+        wait_for(lambda rows: '搜索命令' in ''.join(rows))
+        keys('End')
+        wait_for(lambda rows: border(teal) and border(tip))
+        no_transfer()
+        keys('q')
+        wait_for(lambda rows: not border(teal))
+        keys(r"""python3 -uc 'import time; print("\rPage 3/10", end=""); time.sleep(1)'""", 'Enter')
+        wait_for(lambda rows: border(teal))
+        no_transfer()
+        wait_for(lambda rows: not border(teal))
+        keys('clear; echo preview-marker', 'Enter')
+        wait_for(lambda rows: 'preview-marker' in rows[1])
         keys('C-b', 'Space')
         wait_for(lambda rows: 'Kael Command Palette' in ''.join(rows))
         palette = run('outer', 'capture-pane', '-p', '-e')
         assert '48;2;23;27;22' not in palette
         assert '48;2;52;70;42' in palette
         keys('M-2')
-        wait_for(lambda rows: '2/25' in ''.join(rows) and 'GPU 训练监控' in ''.join(rows))
+        wait_for(lambda rows: f'2/{action_count}' in ''.join(rows) and 'GPU 训练监控' in ''.join(rows))
+        wait_for(lambda rows: border(teal))
         keys('Tab')
         wait_for(lambda rows: '可切换显卡' in ''.join(rows))
+        wait_for(lambda rows: border(tip))
         keys('C-u')
-        wait_for(lambda rows: '25/25' in ''.join(rows))
+        wait_for(lambda rows: f'{action_count}/{action_count}' in ''.join(rows))
         keys('zzzzzzzzz')
-        wait_for(lambda rows: '0/25' in ''.join(rows))
+        wait_for(lambda rows: f'0/{action_count}' in ''.join(rows) and not border(teal))
         keys('C-u')
         keys('gitoui')
         wait_for(lambda rows: 'Gitoui' in ''.join(rows) and '新建窗口' not in ''.join(rows))
@@ -85,7 +207,7 @@ with tempfile.TemporaryDirectory() as tmp:
         keys('C-b', 'Space')
         wait_for(lambda rows: 'Kael Command Palette' in ''.join(rows))
         keys('CPU')
-        wait_for(lambda rows: 'CPU 核心状态' in ''.join(rows) and '1/25' in ''.join(rows))
+        wait_for(lambda rows: 'CPU 核心状态' in ''.join(rows) and f'1/{action_count}' in ''.join(rows))
         keys('Enter')
         wait_for(lambda rows: '逻辑核' in ''.join(rows))
         keys('q')
@@ -95,7 +217,7 @@ with tempfile.TemporaryDirectory() as tmp:
         keys('Space')
         wait_for(lambda rows: 'Kael Command Palette' in ''.join(rows))
         keys('new terminal')
-        wait_for(lambda rows: '1/25' in ''.join(rows))
+        wait_for(lambda rows: f'1/{action_count}' in ''.join(rows))
         keys('Enter')
         wait_for(lambda rows: 'Kael Command Palette' not in ''.join(rows))
         time.sleep(.65)
@@ -211,6 +333,6 @@ with tempfile.TemporaryDirectory() as tmp:
         keys('Left')
         wait_for(lambda rows: 'Prefix' not in ''.join(rows))
     finally:
-        for socket in ('inner', 'outer', 'observer'):
+        for socket in ('inner', 'outer', 'observer', 'meters'):
             subprocess.run([binary, '-S', str(root / socket), 'kill-server'], env=env,
                            stderr=subprocess.DEVNULL)
