@@ -171,7 +171,7 @@ Run `sshub` and press `F6` to find a host or `2` to open SFTP. Select a host and
 | file | `file fonts/StarshipPromptIcons/StarshipPromptIcons-Regular.ttf` | Identify a file type |
 | Chafa | `chafa --format=symbols /path/to/image.png` | Preview an image using terminal characters. Substitute a real path. The desktop installer supplies Chafa through APT |
 
-When eza is installed, `ls` runs `eza`. Use `command ls` for the system version and `lg` to launch Gitoui.
+With eza installed, `ls`, `eza`, `l`, `ll`, `la`, `lt` and `lgit` show file icons in the terminal and omit them from pipes and redirected output by default. Use `ls --icons=never` to hide icons or `command ls` for the system version. Native Zsh path completion also shows icons and inserts only the path. Use `lg` to launch Gitoui.
 
 Glow uses automatic styling and wraps at 80 columns. Its TUI has mouse support and direct output has paging disabled by default. Run `glow config` to edit the user configuration. [Glow configuration](config/glow/glow.yml)
 

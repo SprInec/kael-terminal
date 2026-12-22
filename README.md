@@ -171,7 +171,7 @@ SSHub 读取 `~/.ssh/config` 中的主机，可用本地／远程双栏浏览及
 | file | `file fonts/StarshipPromptIcons/StarshipPromptIcons-Regular.ttf` | 识别文件类型 |
 | Chafa | `chafa --format=symbols 路径/图片.png` | 用终端字符预览图片。替换为实际图片路径，桌面模式通过 APT 安装 |
 
-安装了 eza 时，`ls` 默认调用 `eza`。用 `command ls` 调用系统版本，`lg` 启动 Gitoui。
+安装 eza 后，`ls`、`eza`、`l`、`ll`、`la`、`lt` 和 `lgit` 在终端中自动显示文件类型图标。管道和重定向默认不带图标。`ls --icons=never` 可临时隐藏图标，`command ls` 调用系统版本。原生 Zsh 多列路径补全也显示图标，选中时只填入路径。`lg` 启动 Gitoui。
 
 Glow 默认使用自动配色、80 列折行，交互模式开启鼠标，直接输出时默认关闭分页。`glow config` 打开用户配置。[Glow 配置](config/glow/glow.yml)
 

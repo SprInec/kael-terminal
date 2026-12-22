@@ -59,14 +59,18 @@ if [[ -d "$_kael_data/kael-terminal/share/man/man1" ]]; then
 fi
 
 alias lg='gitoui'
-alias ll='ls -alF'
 alias la='ls -A'
 if (( $+commands[eza] )); then
+  # Let eza detect the output terminal, including for aliases and pipelines.
+  export EZA_ICONS_AUTO="${EZA_ICONS_AUTO:-1}"
+  export EZA_ICON_SPACING="${EZA_ICON_SPACING:-2}"
   alias ls='eza'
-  alias l='eza -GF'
+  alias ll='ls -al --classify=always'
+  alias l='eza -G --classify=always'
   alias lt='eza --tree --level=2 --icons=auto'
   alias lgit='eza -al --git --icons=auto'
 else
+  alias ll='ls -alF'
   alias l='ls -CF'
 fi
 
@@ -150,7 +154,9 @@ if (( $+commands[fzf] )); then
 fi
 
 # Load after fzf binds Tab, before local overrides and syntax highlighting.
-if [[ ${KAEL_COMPLETION:-menu} != native && -r "$_kael_config/kael-terminal/completion.zsh" ]]; then
+if [[ ${KAEL_COMPLETION:-menu} == native && -r "$_kael_config/kael-terminal/completion-view.zsh" ]]; then
+  source "$_kael_config/kael-terminal/completion-view.zsh"
+elif [[ ${KAEL_COMPLETION:-menu} != native && -r "$_kael_config/kael-terminal/completion.zsh" ]]; then
   source "$_kael_config/kael-terminal/completion.zsh"
 fi
 

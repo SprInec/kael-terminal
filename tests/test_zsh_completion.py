@@ -387,3 +387,31 @@ esac
         self.assertIn("󲗿".encode(), self.expect("╯"))
         preview = self.expect("")
         self.assertIn(b"\x1b[38;2;255;188;3m", preview)
+
+    def test_native_file_grid_has_display_only_icons(self):
+        shutil.copytree(ROOT / "config/yazi/flavors", self.home / ".config/yazi/flavors")
+        (self.home / "test folder").mkdir()
+        (self.home / "test.txt").touch()
+        self.send("zstyle ':completion:*' menu select\r")
+        self.expect("ready> \x1b[K")
+        self.send("echo test\t\t")
+        frame = self.expect("test.txt")
+        plain = re.sub(rb"\x1b\[[0-9;?]*[a-zA-Z]", b"", frame).decode()
+        self.assertIn("󲗿  test folder", plain)
+        self.assertIn("  test.txt", plain)
+        self.send("\r")
+        self.buffer(r"echo test\ folder/")
+
+    @unittest.skipUnless(shutil.which("eza"), "needs eza")
+    def test_eza_icons_only_on_terminal(self):
+        (self.home / "eza").symlink_to(shutil.which("eza"))
+        self.send(f"rehash; source {ROOT}/config/zsh/terminal-tools.zsh; PROMPT='listed> '\r")
+        self.expect("listed> \x1b[K")
+        for cmd in ("ls", "eza", "ll", "la", "l", "lt", "lgit"):
+            self.send(cmd + " .\r")
+            frame = self.expect("listed> \x1b[K")
+            plain = re.sub(rb"\x1b\[[0-9;]*m", b"", frame).decode()
+            self.assertRegex(plain, r"[\ue000-\uf8ff\U000f0000-\U000ffffd]  projects", cmd)
+        self.send("ls -1 . > listing\r")
+        self.expect("listed> \x1b[K")
+        self.assertIn("projects", (self.home / "listing").read_text().splitlines())

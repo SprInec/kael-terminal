@@ -425,20 +425,20 @@ $ ls -lh /tmp
 $ ls -d */
 - 优先使用 eza，-a 含隐藏项，-l 详细列表
 - -d 仅列目录本身，-F 添加类型后缀，-R 递归
-- Kael 优先用 eza，command ls 调用系统版本
+- 终端中自动显示文件类型图标，--icons=never 隐藏图标，command ls 调用系统版本
 
 l|以多列显示文件|l [路径]
 $ l .
 $ l ~/Downloads
 $ l -a config
-- 优先使用 eza -GF，回退到 ls -CF
+- 优先使用 eza -G --classify=always，回退到 ls -CF
 - 附加参数传给 eza 或 ls，-G 网格，-F 显示文件类型标记
 
 ll|显示完整文件详情|ll [路径]
 $ ll .
 $ ll ~/.config
 $ ll -d config
-- ls -alF 包含隐藏项及类型标记
+- 使用 eza 时展开为 eza -al --classify=always，包含隐藏项及类型标记
 - 组合 -a 包含隐藏项、-l 长列表、-F 附加类型标记
 
 la|列出隐藏项|la [路径]

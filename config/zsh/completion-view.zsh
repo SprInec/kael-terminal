@@ -36,11 +36,10 @@ _kael_load_icons() {
   done
 }
 
-# Draw a separate span for the glyph, never the selection or match style.
-# Yazi reserves two trailing spaces for the enlarged one-cell glyph.
-_kael_draw_icon() {
+# Both native compsys and the ZLE panel use the same glyph and spacing.
+_kael_file_icon() {
   (( ${+_kael_icons} )) || _kael_load_icons
-  local name=${1:t} type=$2 spec ext REPLY color=''
+  local name=${1:t} type=$2 spec ext
   name=${name:l}
   if [[ $type == dir ]]; then
     local fallback=conds:dir
@@ -57,13 +56,39 @@ _kael_draw_icon() {
   fi
   if [[ -n $spec ]]; then
     REPLY=$spec[1]
-    color="fg=${spec[2,-1]}"
+    iconStyle="fg=${spec[2,-1]}"
   else
+    iconStyle=''
     _kael_fallback_icon "$name" "$type"
   fi
-  _kael_span "$REPLY" "$color"
+}
+
+_kael_draw_icon() {
+  local REPLY iconStyle
+  _kael_file_icon "$@"
+  _kael_span "$REPLY" "$iconStyle"
   POSTDISPLAY+='  '
 }
+
+# _path_files asks _list_files for display strings just before compadd.
+# Use -d only for display. Zsh still quotes, matches and inserts the raw path.
+if (( ! $+functions[_kael_original_list_files] )) && autoload +X -Uz _list_files &&
+    functions -c _list_files _kael_original_list_files; then
+  _list_files() {
+    _kael_original_list_files "$@" && return 0
+    local REPLY iconStyle entry prefix=${(Q)2}
+    for entry in "${(@PQ)1}"; do
+      if [[ -d ${prefix:+$prefix/}$entry ]]; then
+        _kael_file_icon "$entry" dir
+      else
+        _kael_file_icon "$entry" file
+      fi
+      listfiles+=("$REPLY  $entry")
+    done
+    (( $#listfiles )) || return 1
+    listopts=(-d listfiles -o match)
+  }
+fi
 
 _kael_help() {
   local REPLY hint
