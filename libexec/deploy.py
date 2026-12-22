@@ -120,7 +120,7 @@ def nvim_config_files():
     init_lua = nvim / "init.lua"
     init_vim = nvim / "init.vim"
     lazy_config = nvim / "lua/config/lazy.lua"
-    extensions = ("lua/plugins/kael-statusline.lua", "lua/kael/statusline-icons.json",
+    extensions = ("lua/plugins/kael-statusline.lua", "lua/kael/statusline-icons.json", "lua/kael/blink-icons.json",
                   "lua/kael/tmux-statusline.lua", "lua/kael/delete-motion.lua", "lua/kael/dashboard.lua",
                   "lua/plugins/gitoui.lua", "lua/plugins/codex.lua")
     mapping = {}
@@ -358,6 +358,11 @@ def apply(args):
         files = [file for file in files if file.target == HOME / ".tmux.conf" or
                  file.target in (XDG_CONFIG / "tmux/palette.py", XDG_CONFIG / "tmux/monitor.py") or
                  plugin_dir in file.target.parents]
+    elif args.only == "blink-icons":
+        targets = {XDG_CONFIG / "nvim/lua/plugins/kael-statusline.lua",
+                   XDG_CONFIG / "nvim/lua/kael/blink-icons.json",
+                   *(FONT_DIR / f"StarshipPromptIcons-{style}.ttf" for style in ("Regular", "Bold"))}
+        files = [file for file in files if file.target in targets]
     elif args.only == "completion":
         targets = {*(XDG_CONFIG / "kael-terminal" / name for name in COMPLETION_FILES),
                    TABBY / "plugins/local/tabby-tmux-capsule-alignment/blink-menu.js",
@@ -611,7 +616,7 @@ def main():
     parser.add_argument("--force", action="store_true", help="回滚时允许覆盖后来修改过的配置")
     parser.add_argument("--tabby-modules", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tudo-official", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--only", choices=("tmux-sessionx", "completion"),
+    parser.add_argument("--only", choices=("tmux-sessionx", "completion", "blink-icons"),
                         help="仅部署指定组件及其配置")
     parser.add_argument("--incremental", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--bootstrap", action="store_true", help=argparse.SUPPRESS)

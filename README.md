@@ -70,7 +70,7 @@ exec zsh -l
 
 ### 命令手册
 
-在新开的 Zsh 中输入 `kael`，也可以在仓库内运行 `./bin/kael`。手册沿用 tmux 的草绿色 `#b1e969`。Tabby Canvas 用 24% 不透明度绘制选中项的草绿色底纹，文字保持不透明。`NO_COLOR=1 kael` 关闭着色。
+在新开的 Zsh 中输入 `kael`，也可以在仓库内运行 `./bin/kael`。手册沿用 tmux 的草绿色 `#b1e969`。Tabby Canvas 用 24% 不透明度绘制选中项的草绿色底纹，文字保持不透明。在至少 62 列、20 行的彩色终端中，KAEL 字标启动时播放约 2.8 秒的 [TerminalTextEffects Burn](https://github.com/ChrisBuilds/terminaltexteffects/blob/main/terminaltexteffects/effects/effect_burn.py) 点阵动画。46×8 个点独立点燃，同一字符格的点共享前景色。按任意键可跳过并直接操作。余烬经过暖金色过渡到草绿、青绿和深绿的斜向渐变。真彩色终端使用 25 个色阶，每 3.6 秒交替扫过金白色窄光和薄荷绿柔光。用 `KAEL_NO_MOTION=1 kael` 保留渐变并关闭动画，或用 `NO_COLOR=1 kael` 同时关闭着色和动画。
 
 | 操作 | 按键 |
 | --- | --- |

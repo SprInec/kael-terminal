@@ -15,6 +15,72 @@ KAEL = ROOT / "bin/kael"
 
 
 class BrowserTest(unittest.TestCase):
+    def test_header_layout_burn_and_recurring_sweep(self):
+        import runpy
+        module = runpy.run_path(str(KAEL))
+
+        def render(h, w, elapsed=None):
+            cells = {}
+            def put(y, x, text, color, limit=None):
+                self.assertLess(y, h)
+                for char in text:
+                    self.assertNotIn((y, x), cells)
+                    cells[y, x] = (char, color)
+                    x += module["width"](char)
+                self.assertLess(x, w)
+
+            rows = module["draw_header"](put, h, w, 0, 92, elapsed)
+            return rows, cells
+
+        self.assertEqual([module["width"](line) for line in module["LOGO"]], [23, 23])
+        for h, w in ((19, 100), (20, 61), (20, 62), (24, 63), (24, 64), (32, 120)):
+            rows, final = render(h, w)
+            self.assertEqual(rows, 4 if h >= 20 and w >= 62 else 1)
+            burn = module["BURN_SECONDS"]
+            _, middle = render(h, w, burn * 0.5)
+            peak = burn + module["SWEEP_DURATIONS"][0] * 0.5
+            _, shine = render(h, w, peak)
+            if rows == 1:
+                self.assertEqual(middle, final)
+                self.assertEqual(shine, final)
+                continue
+            self.assertTrue(any(module["FIRE_START"] <= color < module["COOL_START"]
+                                for _, color in middle.values()))
+            self.assertTrue(any(y == 0 for y, x in render(h, w, burn * 0.86)[1]))
+            self.assertFalse(any(y == 0 for y, x in final))
+            for frame in (shine, final):
+                for y, line in enumerate(module["LOGO"], 1):
+                    actual = "".join(frame.get((y, x), (" ",))[0] for x in range(2, 2 + len(line)))
+                    self.assertEqual(actual, line)
+            self.assertTrue(any(color >= module["GLOW_START"] for _, color in shine.values()))
+            shades = {color for _, color in final.values() if color in module["GRADIENT"]}
+            self.assertGreaterEqual(len(shades), 20)
+            self.assertNotEqual(render(h, w, peak + module["SWEEP_PERIOD"])[1], shine)
+            self.assertEqual(render(h, w, peak + 2 * module["SWEEP_PERIOD"])[1], shine)
+            self.assertEqual(render(h, w, burn + 2)[1], final)
+
+    def test_individual_dot_ignition(self):
+        import runpy
+        m = runpy.run_path(str(KAEL))
+        ticks = m["BURN_TICKS"]
+        self.assertEqual(len(m["IGNITION"]), 8)
+        self.assertEqual({len(row) for row in m["IGNITION"]}, {46})
+        partial = False
+        for y, line in enumerate(m["LOGO"]):
+            for x, glyph in enumerate(line):
+                band = x + 2 * y
+                original = ord(glyph) & 255 if glyph != " " else 0
+                for t in range(0, ticks, 4):
+                    char, color = m["burn_cell"](x, y, t, band)
+                    mask = ord(char) & 255 if char != " " else 0
+                    self.assertFalse(mask & ~original)
+                    self.assertLess(color, len(m["COLORS"]))
+                    partial |= 0 < mask < original
+                self.assertEqual(m["burn_cell"](x, y, 0, band)[0], glyph)
+                if original:
+                    self.assertEqual(m["burn_cell"](x, y, ticks-1, band), (glyph, m["GRADIENT"][band]))
+        self.assertTrue(partial)
+
     def test_catalog(self):
         entries = json.loads(subprocess.check_output([KAEL, "--json"]))
         names = {item["name"] for item in entries}

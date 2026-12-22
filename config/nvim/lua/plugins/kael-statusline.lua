@@ -121,6 +121,8 @@ return {
     "saghen/blink.cmp",
     optional = true,
     opts = function(_, opts)
+      local path = vim.api.nvim_get_runtime_file("lua/kael/blink-icons.json", false)[1]
+      local fitted = path and vim.json.decode(table.concat(vim.fn.readfile(path), "\n")) or {}
       local draw = opts.completion.menu.draw
       draw.components = draw.components or {}
       local kind_icon = draw.components.kind_icon or {}
@@ -128,7 +130,10 @@ return {
       local text = kind_icon.text or defaults.kind_icon.text
       kind_icon.text = function(ctx)
         local icon = text(ctx)
-        return vim.fn.getcmdtype() == ":" and compact_menu_icon(icon) or icon
+        -- Blink adds the second space as its column gap. Leave provider
+        -- highlights and multi-character swatches (e.g. Tailwind) intact.
+        local replacement = icon and fitted[vim.trim(icon)]
+        return replacement and replacement .. " " or icon
       end
       draw.components.kind_icon = kind_icon
     end,

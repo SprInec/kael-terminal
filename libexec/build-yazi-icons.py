@@ -4,6 +4,7 @@
 import argparse
 import json
 import re
+import subprocess
 from pathlib import Path
 import tomllib
 
@@ -18,6 +19,7 @@ from fontTools.ttLib.tables.otTables import BaseGlyphPaintRecord, PaintFormat
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config/yazi"
 EZA_MAP = ROOT / "config/tabby/plugins/local/tabby-tmux-capsule-alignment/eza-icons.json"
+BLINK_MAP = ROOT / "config/nvim/lua/kael/blink-icons.json"
 PYTHON = 0xE606
 POPUP_ICONS = {
     "which": ("separator",),
@@ -160,34 +162,66 @@ def eza_aliases(source=None):
     return {ord(k): ord(v) for k, v in json.loads(EZA_MAP.read_text()).items()}
 
 
+# Load the installed plugin defaults without the user's init.lua, LSP or network.
+BLINK_INVENTORY = """
+local base = vim.fn.stdpath("data") .. "/lazy/"
+for _, plugin in ipairs({ "LazyVim", "blink.cmp", "mini.icons", "lazy.nvim" }) do
+  vim.opt.rtp:prepend(base .. plugin)
+end
+local names = { ["󰒡"] = true } -- Blink loading row
+local function add(text)
+  local icon = vim.trim(text)
+  if vim.fn.strchars(icon) == 1 then names[icon] = true end
+end
+for _, icon in pairs(require("lazyvim.config").icons.kinds) do add(icon) end
+for _, icon in pairs(require("blink.cmp.config.appearance").default.kind_icons) do add(icon) end
+local mini = require("mini.icons")
+mini.setup()
+for _, kind in ipairs(mini.list("lsp")) do add(mini.get("lsp", kind)) end
+io.write(vim.json.encode(names))
+"""
+
+
+def blink_aliases(refresh):
+    if not refresh:
+        return {ord(k): ord(v) for k, v in json.loads(BLINK_MAP.read_text()).items()}
+    result = subprocess.run(
+        ["nvim", "--headless", "-u", "NONE", "-i", "NONE", "-n", "-c", "lua " + BLINK_INVENTORY, "-c", "qa!"],
+        stdout=subprocess.PIPE, text=True, check=True,
+    )
+    return font_aliases(set(map(ord, json.loads(result.stdout))))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("preset", type=Path, nargs="?")
     parser.add_argument("--eza-icons", type=Path, help="eza src/output/icons.rs")
+    parser.add_argument("--blink-icons", action="store_true", help="refresh Blink, LazyVim and mini.icons menu glyphs")
     args = parser.parse_args()
-    if not args.preset and not args.eza_icons:
-        parser.error("supply a Yazi preset directory or --eza-icons")
+    if not args.preset and not args.eza_icons and not args.blink_icons:
+        parser.error("supply a Yazi preset directory, --eza-icons or --blink-icons")
     preset = args.preset
     themes = {
         variant: tomllib.loads((preset / f"theme-{variant}.toml").read_text(encoding="utf-8"))
         for variant in ("dark", "light")
     } if preset else {}
     aliases = icon_aliases(themes) if preset else {}
-    listing = eza_aliases(args.eza_icons)
+    blink = blink_aliases(args.blink_icons)
+    shared = eza_aliases(args.eza_icons) | blink
     for style in ("Regular", "Bold"):
         path = ROOT / "fonts" / "StarshipPromptIcons" / f"StarshipPromptIcons-{style}.ttf"
         source = ROOT / "fonts" / "SauceCodeProNF" / f"SauceCodeProNerdFontMono-{style}.ttf"
         with TTFont(path, recalcTimestamp=False) as font, TTFont(source) as nerd:
-            # The standalone eza update only adds missing aliases. A full
-            # rebuild fits both sets to the same color Python reference.
-            if not preset:
-                cmap = font.getBestCmap()
-                extra = {k: v for k, v in listing.items() if v not in cmap}
-            else:
-                extra = listing
+            # Standalone updates only add missing aliases. All three interfaces
+            # use the same reference box and share identical glyphs.
+            cmap = font.getBestCmap()
+            extra = {k: v for k, v in shared.items() if preset or v not in cmap}
             add_glyphs(font, nerd, aliases | extra)
             font.save(path)
 
+    if args.blink_icons:
+        mapping = {chr(k): chr(v) for k, v in blink.items()}
+        BLINK_MAP.write_text(json.dumps(mapping, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if not preset:
         return
     for variant, theme in themes.items():

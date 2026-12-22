@@ -10,6 +10,7 @@ except ImportError:
     TTFont = None
 
 ROOT = Path(__file__).resolve().parents[1]
+BLINK = ROOT / "config/nvim/lua/kael/blink-icons.json"
 ICONS = ROOT / "config/tabby/plugins/local/tabby-tmux-capsule-alignment/eza-icons.json"
 
 
@@ -24,9 +25,18 @@ class ListingIcons(unittest.TestCase):
         for glyph in aliases.keys() & icons.keys():
             self.assertEqual(icons[glyph], aliases[glyph])
 
+    def test_blink_completion_aliases(self):
+        icons = json.loads(BLINK.read_text())
+        for glyph in "󰊕󰀫󱄽":
+            self.assertEqual(len(icons[glyph]), 1)
+        eza = json.loads(ICONS.read_text())
+        for glyph in icons.keys() & eza.keys():
+            self.assertEqual(icons[glyph], eza[glyph])
+
     @unittest.skipUnless(TTFont, "fontTools required for font geometry")
     def test_listing_glyphs_match_reference(self):
         icons = json.loads(ICONS.read_text())
+        icons.update(json.loads(BLINK.read_text()))
         for weight in ("Regular", "Bold"):
             with TTFont(ROOT / f"fonts/StarshipPromptIcons/StarshipPromptIcons-{weight}.ttf") as font:
                 cmap = font.getBestCmap()

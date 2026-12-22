@@ -70,7 +70,7 @@ The installer checks the SHA-256 of download archives. See the [download manifes
 
 ### Command browser
 
-Run `kael` in a fresh Zsh or `./bin/kael` in the checkout. The Chinese-language browser matches the tmux accent `#b1e969`. Tabby Canvas paints a 24% grass-green tint behind active items and keeps text opaque. Use `NO_COLOR=1 kael` for monochrome output.
+Run `kael` in a fresh Zsh or `./bin/kael` in the checkout. The Chinese-language browser matches the tmux accent `#b1e969`. Tabby Canvas paints a 24% grass-green tint behind active items and keeps text opaque. In color terminals at least 62 columns wide and 20 rows tall, the KAEL wordmark plays a 2.8-second dot-matrix adaptation of [TerminalTextEffects Burn](https://github.com/ChrisBuilds/terminaltexteffects/blob/main/terminaltexteffects/effects/effect_burn.py). Dots ignite independently on a 46×8 grid and share a foreground color within each terminal cell. Any key skips the intro and takes effect immediately. The embers fade through warm gold into a diagonal gradient from grass green through jade to deep green. True-color terminals use 25 shades. A narrow gold-white glint and a wider mint glow alternate directions every 3.6 seconds. Use `KAEL_NO_MOTION=1 kael` for a static gradient or `NO_COLOR=1 kael` for a static monochrome display.
 
 | Action | Keys |
 | --- | --- |
