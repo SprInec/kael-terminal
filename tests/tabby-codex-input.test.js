@@ -524,3 +524,36 @@ test('status previews keep the exposed composer transparent even on single-row r
         assert.deepEqual(native, [[right + 1, 4]]);
     }
 });
+
+test('selected history text keeps its highlight and the trailing padding stays tinted', () => {
+    for (const color of [history, 0x3c3c3c]) {
+        for (const inverse of [true, false]) {
+            const native = [], tinted = [];
+            const ctx = { save() {}, restore() {}, fillRect(...rect) { tinted.push([this.fillStyle, ...rect]); } };
+            const layer = { _ctx: ctx, _fillCells(x, y, count) { native.push([x, count]); } };
+            const buffer = { viewportY: 0, getNullCell: () => ({}), getLine: () => ({
+                translateToString: () => '',
+                getCell(x, cell) {
+                    const selected = x >= 3 && x < 15;
+                    const swapped = selected && !inverse;
+                    return Object.assign(cell, {
+                        isInverse: () => selected && inverse, isBgRGB: () => x > 0 && x !== 20,
+                        getBgColor: () => swapped ? 0xcacaca : color,
+                        isFgRGB: () => true, getFgColor: () => swapped ? color : 0xcacaca,
+                        getChars: () => x === 1 ? '›' : selected ? '文' : ' ',
+                    });
+                },
+            }) };
+            const term = { cols: 24, rows: 1, buffer: { active: buffer } };
+            withCodexInput(term, layer, { device: { cell: { width: 8, height: 24 } } }, () => {
+                ctx.fillStyle = '#cacaca';
+                layer._fillCells(3, 0, 12, 1);
+                ctx.fillStyle = '#' + color.toString(16);
+                layer._fillCells(15, 0, 5, 1);
+                layer._fillCells(21, 0, 3, 1);
+            });
+            assert.deepEqual(native, [[3, 12], [21, 3]]);
+            assert.deepEqual(tinted, [[tint, 120, 0, 40, 24]]);
+        }
+    }
+});

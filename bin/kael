@@ -351,7 +351,9 @@ $ zsh -n ~/.zshrc
 $ zsh -ic 'type -a kael'
 $ zsh -c 'print -r -- "$PWD"'
 - -l 登录模式，exec 替换当前 Shell
-- Tab 补全，→ 接受建议
+- Tab 补全，连按两次打开菜单。输入前缀筛选，Tab / Shift+Tab 移动，Enter 填入，Esc 取消
+- ← / → 切换目录，宽窗格预览文件或 Git 提交。KAEL_COMPLETION=native zsh -l 恢复多列菜单
+- → 接受命令行建议
 - -i 交互，-c 执行字符串，-f 跳过常规启动文件，-n 仅检查语法
 - -x 跟踪命令，-s 从标准输入读脚本，--version 查看版本
 - Ctrl+R 历史搜索，Ctrl+T 选择路径，Ctrl+A / Ctrl+E 行首和行尾
@@ -631,6 +633,12 @@ $ chafa --colors=256 --format=symbols image.png
 - Sixel 输出需要客户端和 tmux 同时支持
 
 [开发]
+lg|Kael Zsh 中的 Gitoui 快捷命令|lg [选项]
+$ lg
+$ lg --no-update-check
+$ lg -n 100 --graph-renderer ascii
+- 等同于 gitoui，所有参数原样传递
+
 gitoui|浏览提交图、差异与仓库统计|gitoui [选项]
 $ gitoui --graph-renderer sixel
 $ gitoui -n 100 --graph-renderer ascii
@@ -1117,7 +1125,7 @@ for name in ("ssh", "zsh", "tic", "infocmp", "tmux"):
     HELP[name] = ("man", "1", name)
 HELP["kael-tmux"] = ("man", "1", "kael-tmux")
 ALIASES = {"l": "eza", "ll": "ls", "la": "ls", "lt": "eza", "lgit": "eza",
-           "z": "zoxide", "zi": "zoxide", "./git-local": "git"}
+           "lg": "gitoui", "z": "zoxide", "zi": "zoxide", "./git-local": "git"}
 
 
 def topics_for(name):

@@ -96,13 +96,19 @@ Zsh 在交互会话中加载 Kael 工具目录、补全和历史设置。Starshi
 
 | 工具或插件 | 如何使用 | 本项目的设置 |
 | --- | --- | --- |
-| Zsh 补全 | 输入 `cd conf` 后按 `Tab`，用菜单完成路径 | `compinit` 和补全菜单已启用 |
+| Zsh 补全 | 输入 `ssh` 后连按两次 `Tab`，继续输入缩小范围。单个候选按一次 `Tab` 直接填入 | [Kael 补全菜单](config/zsh/completion.zsh) 使用 ZLE，最多显示 8 项，窄窗格隐藏预览。其他上下文保留系统补全 |
 | zsh-autosuggestions | 输入以前执行过的命令开头，按 `→` 接受建议 | 使用 APT 安装的插件文件 |
 | zsh-syntax-highlighting | 输入命令时查看着色，便于识别引号、选项和命令名 | 在其他行编辑插件之后加载 |
 | Starship | `starship explain` 查看当前提示符的模块。`git branch -vv` 查看跟踪关系 | 使用自定义图标、Git 状态和分支标识 |
 | Atuin | 按 `Ctrl+R`，输入关键词，按 `Tab` 放回命令行编辑，或按 `Enter` 执行选中命令 | 历史默认保存在本机，关闭自动同步。命令行可用 `atuin search 'git'` 搜索 |
 | fzf | 按 `Ctrl+T` 选取路径，或运行 `rg --files config \| fzf` 从文件列表选择 | `Ctrl+R` 交给 Atuin，fzf 的 `Alt+C` 被关闭 |
 | zoxide | 先用 `cd` 访问项目，再用 `z kael-terminal` 跳回。`zi kael` 交互选择，`zoxide query -l` 列出已记录的目录 | 随 Zsh 启动并跟踪目录访问 |
+
+在菜单中用 `↑` / `↓` 或 `Shift+Tab` / `Tab` 移动，`Enter` 填入，`Esc` 或 `Ctrl+G` 恢复输入。目录用 `→` 进入、`←` 返回上级。输入前缀可筛选，退格可放宽匹配。常用命令附中文说明。
+
+`cd`、`ls`、`cat` 等路径补全会在停留约 100 毫秒后预览目录或文本开头。`git switch` 和 `git checkout` 的简单分支参数显示本地分支及最近提交。`adb pull` 的源路径和 `adb push` 的目标路径查询设备，超时 1.2 秒，结果缓存 2 秒。传输命令的本地路径不查询设备。引号、管道、光标位于行中等复杂输入由系统补全处理，不受上述超时控制。
+
+仅更新菜单可运行 `./install.sh --only completion`，无桌面安装加 `--headless`。新开 Zsh 生效，重启 Tabby 加载边框透明度。使用 `KAEL_COMPLETION=native zsh -l` 可切回原生多列菜单。
 
 [Atuin 使用指南](https://docs.atuin.sh/latest/guide/basic-usage/) · [Atuin 配置](config/atuin/config.toml)
 
@@ -148,6 +154,8 @@ SSHub 读取 `~/.ssh/config` 中的主机，可用本地／远程双栏浏览及
 | jq | `jq '.dependencies \| keys' config/tabby/plugins/package.json` | 提取 JSON 字段，此例列出 Tabby 插件 |
 | file | `file fonts/StarshipPromptIcons/StarshipPromptIcons-Regular.ttf` | 识别文件类型 |
 | Chafa | `chafa --format=symbols 路径/图片.png` | 用终端字符预览图片。替换为实际图片路径，桌面模式通过 APT 安装 |
+
+安装了 eza 时，`ls` 默认调用 `eza`。用 `command ls` 调用系统版本，`lg` 启动 Gitoui。
 
 Glow 默认使用自动配色、80 列折行，交互模式开启鼠标，直接输出时默认关闭分页。`glow config` 打开用户配置。[Glow 配置](config/glow/glow.yml)
 

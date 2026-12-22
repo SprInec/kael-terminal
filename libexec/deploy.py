@@ -229,6 +229,7 @@ def config_files(headless, tabby_modules, tudo_official=False):
     if yazi_plugins["keymap.toml"] or (keymap.is_file() and keymap.read_bytes().startswith(YAZI_KEYMAP_HEADER)):
         files.append(File(keymap, YAZI_KEYMAP_HEADER + yazi_plugins["keymap.toml"]))
     mapping = {
+        "zsh/completion.zsh": XDG_CONFIG / "kael-terminal/completion.zsh",
         "zsh/terminal-tools.zsh": XDG_CONFIG / "kael-terminal/terminal-tools.zsh",
         "tmux/tmux.conf": HOME / ".tmux.conf",
         "tmux/status.conf": XDG_CONFIG / "tmux/status.conf",
@@ -342,6 +343,12 @@ def apply(args):
         files = [file for file in files if file.target == HOME / ".tmux.conf" or
                  file.target in (XDG_CONFIG / "tmux/palette.py", XDG_CONFIG / "tmux/monitor.py") or
                  plugin_dir in file.target.parents]
+    elif args.only == "completion":
+        targets = {XDG_CONFIG / "kael-terminal/terminal-tools.zsh",
+                   XDG_CONFIG / "kael-terminal/completion.zsh",
+                   TABBY / "plugins/local/tabby-tmux-capsule-alignment/blink-menu.js",
+                   DATA / "bin/kael"}
+        files = [file for file in files if file.target in targets]
     profile = previous_deployment()
     known = profile["files"]
     for new in files:
@@ -582,7 +589,7 @@ def main():
     parser.add_argument("--force", action="store_true", help="回滚时允许覆盖后来修改过的配置")
     parser.add_argument("--tabby-modules", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tudo-official", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--only", choices=("tmux-sessionx",),
+    parser.add_argument("--only", choices=("tmux-sessionx", "completion"),
                         help="仅部署指定组件及其配置")
     parser.add_argument("--incremental", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--bootstrap", action="store_true", help=argparse.SUPPRESS)

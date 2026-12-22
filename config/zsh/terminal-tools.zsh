@@ -16,9 +16,33 @@ SAVEHIST=50000
 setopt APPEND_HISTORY SHARE_HISTORY HIST_IGNORE_DUPS HIST_IGNORE_SPACE
 bindkey -e
 
+zmodload zsh/complist
 autoload -Uz compinit
 compinit
 zstyle ':completion:*' menu select
+zstyle ':completion:*' list-packed yes
+zstyle ':completion:*' list-rows-first yes
+zstyle ':completion:*' group-name ''
+# Try exact case first. Only retry with case folding when there are no matches.
+zstyle ':completion:*' matcher-list '' 'm:{a-zA-Z}={A-Za-z}'
+zstyle ':completion:*' select-prompt '%m'
+unsetopt LIST_BEEP
+if [[ -z ${NO_COLOR-} && $TERM != dumb ]]; then
+  # Tabby paints the native menu selection (#354528) as a translucent green tint.
+  if [[ ${COLORTERM-} == (truecolor|24bit) || $TERM == (tmux-sixel|*-direct) ]]; then
+    zstyle ':completion:*' list-colors 'ma=1;38;2;177;233;105;48;2;53;69;40' \
+      'di=38;2;133;230;189' 'ln=38;2;145;199;255' 'ex=38;2;239;199;121' 'or=31'
+  else
+    zstyle ':completion:*' list-colors 'ma=1;30;42' 'di=36' 'ln=34' 'ex=33' 'or=31'
+  fi
+fi
+
+# Keep search and paging local to the native selection menu.
+bindkey -M menuselect '^[[Z' reverse-menu-complete
+bindkey -M menuselect '^[[5~' backward-word
+bindkey -M menuselect '^[[6~' forward-word
+bindkey -M menuselect '^F' history-incremental-search-forward
+bindkey -M menuselect '^G' send-break
 
 # Prefer the pinned ouch completion; also support a user-installed copy.
 if [[ -r "$_kael_data/kael-terminal/share/zsh/site-functions/_ouch" ]]; then
@@ -32,6 +56,7 @@ if [[ -d "$_kael_data/kael-terminal/share/man/man1" ]]; then
   export MANPATH="$_kael_data/kael-terminal/share/man:${MANPATH-}"
 fi
 
+alias lg='gitoui'
 alias ll='ls -alF'
 alias la='ls -A'
 if (( $+commands[eza] )); then
@@ -120,6 +145,11 @@ fi
 if (( $+commands[fzf] )); then
   FZF_CTRL_R_COMMAND= FZF_ALT_C_COMMAND= source <(fzf --zsh)
   bindkey '^I' expand-or-complete
+fi
+
+# Load after fzf binds Tab, before local overrides and syntax highlighting.
+if [[ ${KAEL_COMPLETION:-menu} != native && -r "$_kael_config/kael-terminal/completion.zsh" ]]; then
+  source "$_kael_config/kael-terminal/completion.zsh"
 fi
 
 # Use a dedicated socket outside tmux and keep commands on the same socket inside it.

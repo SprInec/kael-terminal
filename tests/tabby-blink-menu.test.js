@@ -40,3 +40,50 @@ test('Blink paints the menu and individual scrollbar runs without tinting adjace
     });
     assert.equal(layer._fillCells, original);
 });
+
+test('ZLE frame fades without dimming candidates, pane borders or native selections', () => {
+    const ctx = { globalAlpha: 0.75 };
+    const chars = () => ctx.globalAlpha;
+    const layer = { _ctx: ctx, _drawChars: chars };
+    const dims = { device: { cell: { width: 8, height: 25 } } };
+    const cell = (glyph, color = 0x7bcdb0, inverse = false) => ({
+        isFgRGB: () => true, getFgColor: () => color, getChars: () => glyph, isInverse: () => inverse,
+    });
+    for (const type of ['normal', 'alternate']) {
+        const term = { buffer: { active: { type } } };
+        withBlinkMenu(term, layer, dims, () => {
+            for (const glyph of '─│╭╮╰╯┬┴') assert.equal(layer._drawChars(cell(glyph)), 0.75 * 0.4);
+            assert.equal(layer._drawChars(cell('›')), 0.75);
+            assert.equal(layer._drawChars(cell('│', 0x85e6bd)), 0.75);
+            assert.equal(layer._drawChars(cell('─', 0x7bcdb0, true)), 0.75);
+        });
+        assert.equal(layer._drawChars, chars);
+        term.hasSelection = () => true;
+        withBlinkMenu(term, layer, dims, () => assert.equal(layer._drawChars(cell('╭')), 0.75));
+    }
+});
+
+test('native Zsh selection gets a single green tint in normal and tmux buffers', () => {
+    for (const type of ['normal', 'alternate']) {
+        const calls = [];
+        const ctx = { save() {}, restore() {}, fillRect(...rect) { calls.push([this.fillStyle, ...rect]); } };
+        const layer = { _ctx: ctx, _fillCells: () => calls.push('native') };
+        const buffer = { type, viewportY: 4, getLine: y => y === 7 && ({
+            getCell: x => ({ isBgRGB: () => true, isInverse: () => false,
+                getBgColor: () => x === 18 ? 0x354528 : 0x121313 }),
+        }) };
+        const dims = { device: { cell: { width: 8, height: 25 } } };
+        withBlinkMenu({ buffer: { active: buffer } }, layer, dims, () => {
+            ctx.fillStyle = '#354528';
+            layer._fillCells(18, 3, 16, 1);
+            ctx.fillStyle = '#354528';
+            layer._fillCells(36, 3, 16, 1);
+            if (type === 'normal') {
+                ctx.fillStyle = '#121313';
+                layer._fillCells(36, 3, 16, 1);
+            }
+        });
+        assert.deepEqual(calls.shift(), ['rgba(177, 233, 105, 0.22)', 144, 75, 128, 25]);
+        assert.deepEqual(calls, type === 'normal' ? ['native', 'native'] : ['native']);
+    }
+});

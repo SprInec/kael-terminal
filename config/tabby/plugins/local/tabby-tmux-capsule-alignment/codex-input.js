@@ -405,13 +405,25 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames) {
         return border(x - 1, bottom, ['╯']) && border(x - 2, bottom, ['─']);
     }
 
-    // A tmux context menu splits a background run. Look through only its
+    // tmux can encode selected history as reverse video or swapped RGB.
+    // Leave the highlight native and recover the prompt for the suffix.
+    function selectedHistory(x, y, { color, composer }) {
+        if (color === composer || !buffer.getLine(buffer.viewportY + y)?.getCell(x, cell) ||
+            !cell.isBgRGB() || !cell.isFgRGB()) return false;
+        return cell.isInverse()
+            ? cell.getBgColor() === color && cell.getFgColor() === foreground
+            : cell.getBgColor() === foreground && cell.getFgColor() === color;
+    }
+
+    // A menu or selection splits a background run. Look through only its
     // contiguous cells to recover the original prompt column. The fill and
     // rule still use the visible fragment's coordinates.
     function composerColumn(x, y, count, surface) {
-        if (x > 0 && matches(x - 1, y, menuBase)) {
+        const menu = x > 0 && matches(x - 1, y, menuBase);
+        if (menu || (x > 0 && selectedHistory(x - 1, y, surface))) {
             let left = x - 1;
-            while (left > 0 && matches(left - 1, y, menuBase)) left--;
+            while (left > 0 && (menu ? matches(left - 1, y, menuBase) :
+                selectedHistory(left - 1, y, surface))) left--;
             const end = left;
             while (left > 0 && matches(left - 1, y, surface.color)) left--;
             if (left < end && inputRow(left, y, end - left, surface)) return left;

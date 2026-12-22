@@ -96,13 +96,19 @@ Zsh loads Kael's tool directory, completions, and history settings in interactiv
 
 | Tool or plugin | How to use it | Kael settings |
 | --- | --- | --- |
-| Zsh completion | Type `cd conf`, press `Tab`, and select a path from the menu | Enables `compinit` and menu selection |
+| Zsh completion | Type `ssh`, press `Tab` twice, then type to narrow the matches. A single match needs one `Tab` | The [Kael ZLE menu](config/zsh/completion.zsh) shows up to eight matches and hides previews in narrow panes. Other contexts retain standard Zsh completion |
 | zsh-autosuggestions | Type the start of a command from your history and press `→` to accept the suggestion | Loads the APT-installed plugin |
 | zsh-syntax-highlighting | Watch the colors as you type to identify quotes, flags, and command names | Loads after the other line editor plugins |
 | Starship | Run `starship explain` to see the modules in the current prompt. Use `git branch -vv` to see tracking branches | Uses custom glyphs, Git status, and provider icons |
 | Atuin | Press `Ctrl+R` and enter a search term. Press `Tab` to edit the selected command or `Enter` to run it | Saves history locally with automatic sync disabled. Use `atuin search 'git'` to search from the command line |
 | fzf | Press `Ctrl+T` to insert a path, or run `rg --files config \| fzf` to pick a file from a list | Atuin handles `Ctrl+R`. The fzf `Alt+C` binding is disabled |
 | zoxide | Visit a project with `cd`, then use `z kael-terminal` to jump back. Run `zi kael` to choose a match or `zoxide query -l` to list recorded directories | Initializes with Zsh and tracks directory visits |
+
+Use `↑` / `↓` or `Shift+Tab` / `Tab` to move, `Enter` to insert, and `Esc` or `Ctrl+G` to restore the input. Use `→` to enter a directory and `←` to go up. Type a prefix to filter or backspace to broaden the matches. Common commands have Chinese descriptions.
+
+Path completion for commands such as `cd`, `ls` and `cat` previews directory contents or the start of a text file after about 100 ms. Simple branch arguments for `git switch` and `git checkout` show local branches and recent commits. Remote paths for `adb pull` and `adb push` use a 1.2 second query timeout and a two-second cache. Local transfer paths skip device queries. Complex input such as quotes, pipes and mid-line edits uses system completion, where this timeout does not apply.
+
+Run `./install.sh --only completion` to update the menu alone. Add `--headless` for a server. Start a new Zsh and restart Tabby to load the translucent borders. Run `KAEL_COMPLETION=native zsh -l` to use the original multicolumn menu.
 
 [Atuin usage guide](https://docs.atuin.sh/latest/guide/basic-usage/) · [Atuin configuration](config/atuin/config.toml)
 
@@ -148,6 +154,8 @@ Run `sshub` and press `F6` to find a host or `2` to open SFTP. Select a host and
 | jq | `jq '.dependencies \| keys' config/tabby/plugins/package.json` | Query JSON fields. This example lists the Tabby plugins |
 | file | `file fonts/StarshipPromptIcons/StarshipPromptIcons-Regular.ttf` | Identify a file type |
 | Chafa | `chafa --format=symbols /path/to/image.png` | Preview an image using terminal characters. Substitute a real path. The desktop installer supplies Chafa through APT |
+
+When eza is installed, `ls` runs `eza`. Use `command ls` for the system version and `lg` to launch Gitoui.
 
 Glow uses automatic styling and wraps at 80 columns. Its TUI has mouse support and direct output has paging disabled by default. Run `glow config` to edit the user configuration. [Glow configuration](config/glow/glow.yml)
 
