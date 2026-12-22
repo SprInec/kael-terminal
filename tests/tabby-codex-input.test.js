@@ -540,8 +540,9 @@ test('status previews keep the exposed composer transparent even on single-row r
     }
 });
 
-test('selected history text keeps its highlight and the trailing padding stays tinted', () => {
-    for (const color of [history, 0x3c3c3c]) {
+test('selected text keeps its highlight while trailing padding follows the Codex surface', () => {
+    for (const color of [history, 0x3c3c3c, input, 0x323232]) {
+        const composer = color === input || color === 0x323232;
         for (const inverse of [true, false]) {
             const native = [], tinted = [];
             const ctx = { save() {}, restore() {}, fillRect(...rect) { tinted.push([this.fillStyle, ...rect]); } };
@@ -555,6 +556,7 @@ test('selected history text keeps its highlight and the trailing padding stays t
                         isInverse: () => selected && inverse, isBgRGB: () => x > 0 && x !== 20,
                         getBgColor: () => swapped ? 0xcacaca : color,
                         isFgRGB: () => true, getFgColor: () => swapped ? color : 0xcacaca,
+                        isBold: () => x === 1,
                         getChars: () => x === 1 ? '›' : selected ? '文' : ' ',
                     });
                 },
@@ -568,7 +570,7 @@ test('selected history text keeps its highlight and the trailing padding stays t
                 layer._fillCells(21, 0, 3, 1);
             });
             assert.deepEqual(native, [[3, 12], [21, 3]]);
-            assert.deepEqual(tinted, [[tint, 120, 0, 40, 24]]);
+            assert.deepEqual(tinted, composer ? [] : [[tint, 120, 0, 40, 24]]);
         }
     }
 });

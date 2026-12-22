@@ -1,6 +1,7 @@
 'use strict';
 
 const { Injectable, NgModule } = require('@angular/core');
+const { ConfigProvider } = require('tabby-core');
 const { TerminalDecorator } = require('tabby-terminal');
 const { attachCapsuleAlignment } = require('./renderer');
 const { attachEffects } = require('./effects');
@@ -32,9 +33,24 @@ class CapsuleAlignmentDecorator extends TerminalDecorator {
 
 Injectable()(CapsuleAlignmentDecorator);
 
+// Tabby's config proxy only exposes keys registered by a provider.
+class EffectsConfig extends ConfigProvider {
+    defaults = {
+        kaelEffects: {
+            enabled: true, idleSeconds: 120, liquidCursor: true, typingGlow: true,
+            enterFeedback: true, deleteFall: true, paneMotion: true,
+            statusMotion: true, attachReveal: true, codexRipples: true,
+        },
+    };
+}
+Injectable()(EffectsConfig);
+
 class CapsuleAlignmentModule {}
 NgModule({
-    providers: [{ provide: TerminalDecorator, useClass: CapsuleAlignmentDecorator, multi: true }],
+    providers: [
+        { provide: ConfigProvider, useClass: EffectsConfig, multi: true },
+        { provide: TerminalDecorator, useClass: CapsuleAlignmentDecorator, multi: true },
+    ],
 })(CapsuleAlignmentModule);
 
 module.exports = { default: CapsuleAlignmentModule };
