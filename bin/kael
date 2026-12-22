@@ -351,7 +351,7 @@ $ zsh -n ~/.zshrc
 $ zsh -ic 'type -a kael'
 $ zsh -c 'print -r -- "$PWD"'
 - -l 登录模式，exec 替换当前 Shell
-- Tab 补全，连按两次打开菜单。Tab / Shift+Tab 移动，Enter 填入，Esc 取消，? 查看快捷键
+- Tab 补全，连按两次打开菜单。Tab / Shift+Tab 移动，Enter 填入，Esc 或 Backspace 取消，? 查看快捷键
 - 菜单中 Ctrl+Space 多选，Ctrl+F 切换模糊匹配，Ctrl+U 清空筛选，Ctrl+/ 切换预览
 - Ctrl+Y 复制，Ctrl+R 刷新，Home / End 跳转。试试 ssh、git log -- 或 adb -s 后的补全
 - ← / → 切换目录，宽窗格预览文件或 Git 提交。KAEL_COMPLETION=native zsh -l 恢复多列菜单

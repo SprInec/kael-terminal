@@ -15,7 +15,7 @@ _kael_help() {
   local REPLY hint
   local -i w=$(( COLUMNS > 53 ? 48 : COLUMNS-5 )) lines=0
   local -a hints=(
-    '↑ ↓  Tab    切换候选' 'Enter       填入命令行' 'Esc         恢复输入'
+    '↑ ↓  Tab    切换候选' 'Enter       填入命令行' 'Esc / Backspace  恢复输入'
     'Ctrl+F      切换模糊匹配' 'Ctrl+U      清空筛选' 'Ctrl+/      切换预览'
     'Ctrl+Y      复制候选' 'Ctrl+R      刷新候选' 'Home End    首项 / 末项'
     '← →         上级 / 进入目录' '?           关闭帮助'

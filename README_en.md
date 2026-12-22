@@ -111,7 +111,7 @@ Press `Tab` twice after `ssh `, `git log --` or `adb -s `. Exact, prefix, substr
 | Inside the menu | Action |
 | --- | --- |
 | `Tab` / `Shift+Tab` or `↓` / `↑` | Navigate. Use `Home` / `End` for the first and last items or `PgUp` / `PgDn` for pages |
-| `Enter`, `Esc` / `Ctrl+G` | Insert or restore the original input |
+| `Enter`, `Esc` / `Backspace` / `Ctrl+G` | Insert or restore the original input |
 | `Ctrl+Space` | Toggle marks. Insert in marking order for commands including `git add`, `git restore`, `cp`, `mv` and local `adb push` sources |
 | `Ctrl+F`, `Ctrl+U` | Toggle fuzzy matching or clear the filter |
 | `←` / `→`, `Ctrl+/` | Visit parent or child directories, or toggle the preview |

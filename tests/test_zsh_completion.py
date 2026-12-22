@@ -177,8 +177,23 @@ esac
         self.expect("命令")
         self.send("z")
         self.expect("没有匹配项")
-        self.send("\x7f-ag\r")
-        self.buffer("ssh-agent ")
+        self.send("\x7f")
+        self.buffer("ssh")
+        self.send("\x7f")
+        self.buffer("ss")
+
+    def test_backspace_cancels_filter_and_help(self):
+        for keys in ("-a\x7f", "-a\x08", "?\x7f"):
+            self.send("\x15ssh\t\t")
+            self.expect("命令")
+            self.send(keys)
+            self.buffer("ssh")
+
+    def test_backspace_cancels_multiselect(self):
+        self.send("cp pro\t\t")
+        self.expect("预览")
+        self.send("\0\x7f")
+        self.buffer("cp pro")
 
     def test_preview_text(self):
         self.send("cat READ\t\t")

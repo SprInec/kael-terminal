@@ -56,6 +56,8 @@ _kael_request() {
         elif [[ $key == $'\t' ]]; then
           openMenu=1
           continue
+        elif (( openMenu )) && [[ $key == ($'\177'|$'\b') ]]; then
+          return 2
         elif [[ $key != ($'\e'|$'\a'|$'\r'|$'\n') ]]; then
           zle -U "$key"
         fi
@@ -119,7 +121,7 @@ source "$_kael_completion_dir/completion-actions.zsh" || return 0
 _kael_menu() {
   local key part last='' pending='' original=$LBUFFER
   local -a preview oldStyles=("${region_highlight[@]}")
-  local -i showPreview=0 accepted=0 previewMode=-1 pageSize=8 help=0
+  local -i openMenu=1 showPreview=0 accepted=0 previewMode=-1 pageSize=8 help=0
   local notice=''
   local edge=fg=cyan mint=fg=cyan muted=fg=white active=fg=green,bold selected=fg=white,bold gold=fg=yellow
   if [[ ${COLORTERM-} == (truecolor|24bit) || $TERM == (tmux-sixel|*-direct) ]]; then
@@ -171,7 +173,7 @@ _kael_menu() {
       fi
       case $key in
         '?') (( help=1-help )); continue ;;
-        $'\a'|$'\003') return 0 ;;
+        $'\a'|$'\003'|$'\177'|$'\b') return 0 ;;
       esac
       if (( help )); then help=0; continue; fi
       case $key in
@@ -194,7 +196,7 @@ _kael_menu() {
       esac
       if (( ! $#items )); then
         case $key in
-          $'\a'|$'\003'|$'\177'|$'\b'|$'\e[D'|$'\eOD'|[[:print:]]) ;;
+          $'\e[D'|$'\eOD'|[[:print:]]) ;;
           *) continue ;;
         esac
       fi
@@ -232,7 +234,6 @@ _kael_menu() {
           esac
           _kael_filter
           ;;
-        $'\177'|$'\b') query=${query%?}; _kael_filter ;;
         [[:print:]]) query+=$key; _kael_filter ;;
         *) zle -U "$key"; return 0 ;;
       esac

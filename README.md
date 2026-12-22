@@ -111,7 +111,7 @@ Zsh 在交互会话中加载 Kael 工具目录、补全和历史设置。Starshi
 | 菜单内按键 | 操作 |
 | --- | --- |
 | `Tab` / `Shift+Tab`、`↓` / `↑` | 切换候选，`Home` / `End` 跳转首尾，`PgUp` / `PgDn` 翻页 |
-| `Enter`、`Esc` / `Ctrl+G` | 填入选中内容，或恢复打开菜单前的输入 |
+| `Enter`、`Esc` / `Backspace` / `Ctrl+G` | 填入选中内容，或恢复打开菜单前的输入 |
 | `Ctrl+Space` | 标记或取消多选，按标记顺序填入。支持 `git add`、`git restore`、`cp`、`mv` 和 `adb push` 的本地源文件等 |
 | `Ctrl+F`、`Ctrl+U` | 切换模糊匹配，或清空筛选内容 |
 | `←` / `→`、`Ctrl+/` | 返回上级、进入目录，或切换预览 |

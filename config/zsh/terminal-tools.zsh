@@ -43,6 +43,8 @@ bindkey -M menuselect '^[[5~' backward-word
 bindkey -M menuselect '^[[6~' forward-word
 bindkey -M menuselect '^F' history-incremental-search-forward
 bindkey -M menuselect '^G' send-break
+bindkey -M menuselect '^?' send-break
+bindkey -M menuselect '^H' send-break
 
 # Prefer the pinned ouch completion; also support a user-installed copy.
 if [[ -r "$_kael_data/kael-terminal/share/zsh/site-functions/_ouch" ]]; then
