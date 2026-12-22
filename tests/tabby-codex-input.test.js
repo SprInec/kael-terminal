@@ -484,3 +484,43 @@ test('a floating pane hiding Codex prompts leaves translucent right fragments on
         assert.deepEqual(paint(1).fills, [1]);
     }
 });
+
+test('status previews keep the exposed composer transparent even on single-row repaints', () => {
+    for (const [color, start, accent] of [[input, 0, 0xb1e969], [0x323232, 12, 0xb1e969],
+        [input, 12, 0x85e6bd]]) {
+        const right = start + 63;
+        let corner = '╯';
+        const buffer = { viewportY: 10, getNullCell: () => ({}), getLine(index) {
+            const y = index - 10;
+            return { translateToString: () => '', getCell(x, cell) {
+                const covered = x >= start && x <= right;
+                const bg = !covered && y >= 3 && y <= 5;
+                const glyph = x === right ? (y === 7 ? corner : '│') :
+                    covered && y === 7 ? '─' : x === 0 && y === 4 ? '›' : ' ';
+                return Object.assign(cell, { isInverse: () => false, isBgRGB: () => bg,
+                    getBgColor: () => color, getChars: () => glyph, isBold: () => glyph === '›',
+                    isFgRGB: () => true, getFgColor: () => covered ? accent : 0xcacaca });
+            } };
+        } };
+        const term = { cols: 100, rows: 9, buffer: { active: buffer } };
+        const native = [], rules = [];
+        const ctx = { save() {}, restore() {}, createLinearGradient: () => ({ addColorStop() {} }),
+            fillRect(...rect) { rules.push(rect); } };
+        const layer = { _ctx: ctx, _fillCells(x, y) { native.push([x, y]); } };
+        const dims = { device: { cell: { width: 8, height: 24 } } };
+        function paint(x, y, count) {
+            withCodexInput(term, layer, dims, () => {
+                ctx.fillStyle = '#' + color.toString(16);
+                layer._fillCells(x, y, count, 1);
+            });
+        }
+        for (const y of [5, 3, 4]) paint(right + 1, y, 98 - right);
+        if (start) paint(0, 5, start);
+        assert.deepEqual(native, []);
+        assert.deepEqual(rules, [[(right + 1) * 8 + 4, 130, (97 - right) * 8, 1],
+            ...(start ? [[4, 130, start * 8 - 8, 1]] : [])]);
+        corner = '│';
+        paint(right + 1, 4, 98 - right);
+        assert.deepEqual(native, [[right + 1, 4]]);
+    }
+});

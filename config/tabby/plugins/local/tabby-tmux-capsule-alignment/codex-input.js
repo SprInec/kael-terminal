@@ -390,6 +390,21 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames) {
         return clipped.get(key);
     }
 
+    // Status previews use the default background and carry no pane frame
+    // metadata. Follow their right edge to the corner above the status bar,
+    // even when only one row is dirty and the prompt is completely hidden.
+    function besidePreview(x, y) {
+        const bottom = term.rows - 2;
+        if (x < 2 || y > bottom) return false;
+        function border(col, row, glyphs) {
+            return buffer.getLine(buffer.viewportY + row)?.getCell(col, cell) &&
+                glyphs.includes(cell.getChars()) && !cell.isInverse() && cell.isFgRGB() &&
+                (cell.getFgColor() === 0xb1e969 || cell.getFgColor() === 0x85e6bd);
+        }
+        if (!border(x - 1, y, ['│', '╮', '╯'])) return false;
+        return border(x - 1, bottom, ['╯']) && border(x - 2, bottom, ['─']);
+    }
+
     // A tmux context menu splits a background run. Look through only its
     // contiguous cells to recover the original prompt column. The fill and
     // rule still use the visible fragment's coordinates.
@@ -404,6 +419,7 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames) {
         // A floating pane can replace the chevron and every column to its
         // left. Recognize only the exposed suffix up to the tiled right edge.
         // Use this row's frame metadata so partial paints work during a drag.
+        if (besidePreview(x, y)) return x;
         const row = frames?.get(y);
         if (row?.get(x - 1)?.floating && !row.has(x) &&
             (x + count === term.cols || row.get(x + count)?.edges[2])) return x;
