@@ -28,12 +28,12 @@ zstyle ':completion:*' matcher-list '' 'm:{a-zA-Z}={A-Za-z}'
 zstyle ':completion:*' select-prompt '%m'
 unsetopt LIST_BEEP
 if [[ -z ${NO_COLOR-} && $TERM != dumb ]]; then
-  # Tabby paints the native menu selection (#354528) as a translucent green tint.
+  # Reset inherited attributes and explicitly disable underline before painting the selection.
   if [[ ${COLORTERM-} == (truecolor|24bit) || $TERM == (tmux-sixel|*-direct) ]]; then
-    zstyle ':completion:*' list-colors 'ma=1;38;2;177;233;105;48;2;53;69;40' \
+    zstyle ':completion:*' list-colors 'ma=0;24;1;38;2;177;233;105;48;2;33;69;64' \
       'di=38;2;133;230;189' 'ln=38;2;145;199;255' 'ex=38;2;239;199;121' 'or=31'
   else
-    zstyle ':completion:*' list-colors 'ma=1;30;42' 'di=36' 'ln=34' 'ex=33' 'or=31'
+    zstyle ':completion:*' list-colors 'ma=0;24;1;30;46' 'di=36' 'ln=34' 'ex=33' 'or=31'
   fi
 fi
 

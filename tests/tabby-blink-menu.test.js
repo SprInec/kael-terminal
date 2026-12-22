@@ -63,19 +63,23 @@ test('ZLE frame fades without dimming candidates, pane borders or native selecti
     }
 });
 
-test('native Zsh selection gets a single green tint in normal and tmux buffers', () => {
+test('native Zsh selection gets a single teal tint in normal and tmux buffers', () => {
     for (const type of ['normal', 'alternate']) {
         const calls = [];
         const ctx = { save() {}, restore() {}, fillRect(...rect) { calls.push([this.fillStyle, ...rect]); } };
         const layer = { _ctx: ctx, _fillCells: () => calls.push('native') };
+        let color;
         const buffer = { type, viewportY: 4, getLine: y => y === 7 && ({
             getCell: x => ({ isBgRGB: () => true, isInverse: () => false,
-                getBgColor: () => x === 18 ? 0x354528 : 0x121313 }),
+                getChars: () => 'localhost'[x - 18] ?? ' ', getWidth: () => 1,
+                getBgColor: () => x >= 18 && x < 34 ? color : 0x121313 }),
         }) };
         const dims = { device: { cell: { width: 8, height: 25 } } };
         withBlinkMenu({ buffer: { active: buffer } }, layer, dims, () => {
-            ctx.fillStyle = '#354528';
-            layer._fillCells(18, 3, 16, 1);
+            for (color of [0x354528, 0x214540]) {
+                ctx.fillStyle = '#' + color.toString(16);
+                layer._fillCells(18, 3, 16, 1);
+            }
             ctx.fillStyle = '#354528';
             layer._fillCells(36, 3, 16, 1);
             if (type === 'normal') {
@@ -83,7 +87,71 @@ test('native Zsh selection gets a single green tint in normal and tmux buffers',
                 layer._fillCells(36, 3, 16, 1);
             }
         });
-        assert.deepEqual(calls.shift(), ['rgba(177, 233, 105, 0.22)', 144, 75, 128, 25]);
+        assert.deepEqual(calls.splice(0, 2), Array(2).fill(['rgba(66, 217, 200, 0.24)', 144, 75, 72, 25]));
         assert.deepEqual(calls, type === 'normal' ? ['native', 'native'] : ['native']);
     }
+});
+
+test('an older Zsh in tmux gets a background instead of an underline under the SSH prompt', () => {
+    const calls = [];
+    const ctx = { save() {}, restore() {}, fillRect(...rect) { calls.push([this.fillStyle, ...rect]); } };
+    const underline = 1 << 28;
+    const original = 0x0bb1e969 | underline;
+    const cell = { fg: original, isFgRGB: () => true, getFgColor: () => 0xb1e969,
+        isBold: () => true, isBgRGB: () => false, isBgDefault: () => true, isInverse: () => false, isInvisible: () => false,
+        getWidth: () => 1, getChars: () => 'l' };
+    const chars = glyph => glyph.fg;
+    const layer = { _ctx: ctx, _drawChars: chars };
+    const dims = { device: { cell: { width: 8, height: 25 } } };
+    let prompt = '│❯ ssh localhost';
+    const buffer = { type: 'alternate', baseY: 10, viewportY: 10, cursorY: 9,
+        getLine: row => row === 15 ? { translateToString: () => prompt } : undefined };
+    const term = { buffer: { active: buffer } };
+    withBlinkMenu(term, layer, dims, () => {
+        assert.equal(layer._drawChars(cell, 37, 5), original);
+        assert.equal(layer._drawChars(cell, 37, 6), original & ~underline);
+        assert.equal(cell.fg, original);
+        for (const bg of [0x354528, 0x214540]) {
+            const marked = { ...cell, isBgRGB: () => true, isBgDefault: () => false, getBgColor: () => bg };
+            assert.equal(layer._drawChars(marked, 37, 6), original & ~underline);
+            assert.equal(marked.fg, original);
+        }
+        assert.equal(layer._drawChars({ ...cell, getWidth: () => 2 }, 38, 6), original & ~underline);
+        assert.equal(layer._drawChars({ ...cell, isBold: () => false }, 40, 6), original);
+        const ansi = { ...cell, isFgRGB: () => false, isFgPalette: () => true, getFgColor: () => 2 };
+        assert.equal(layer._drawChars(ansi, 40, 6), original & ~underline);
+        const space = { ...cell, getChars: () => ' ' };
+        layer._drawChars(space, 41, 6);
+        layer._drawChars(cell, 42, 6);
+        layer._drawChars(space, 43, 6);
+        layer._drawChars(space, 44, 6);
+    });
+    assert.equal(layer._drawChars, chars);
+    prompt = 'unrelated output';
+    withBlinkMenu(term, layer, dims, () => assert.equal(layer._drawChars(cell, 37, 6), original));
+    assert.deepEqual(calls, [
+        ['rgba(66, 217, 200, 0.24)', 296, 150, 8, 25],
+        ['rgba(66, 217, 200, 0.24)', 304, 150, 16, 25],
+        ['rgba(66, 217, 200, 0.24)', 320, 150, 8, 25],
+        ['rgba(66, 217, 200, 0.24)', 328, 150, 16, 25],
+    ]);
+});
+
+test('selection follows the label across redraws, including spaces and a wide last character', () => {
+    const rects = [];
+    const ctx = { save() {}, restore() {}, fillRect(...rect) { rects.push(rect); } };
+    const layer = { _ctx: ctx, _fillCells: () => assert.fail('opaque fill') };
+    let cells;
+    const buffer = { type: 'alternate', viewportY: 0, getLine: () => ({
+        getCell: x => ({ isBgRGB: () => true, isInverse: () => false, getBgColor: () => 0x214540,
+            getChars: () => cells[x] ?? ' ', getWidth: () => cells[x] === '中' ? 2 : 1 }),
+    }) };
+    const dims = { device: { cell: { width: 8, height: 25 } } };
+    withBlinkMenu({ buffer: { active: buffer } }, layer, dims, () => {
+        for (cells of [[' ', 'a', ' ', '中', '', ' '], ['s', 's', 'h'], [], [...'abcdef']]) {
+            ctx.fillStyle = '#214540';
+            layer._fillCells(0, 2, 6, 1);
+        }
+    });
+    assert.deepEqual(rects, [[8, 50, 32, 25], [0, 50, 24, 25], [0, 50, 48, 25]]);
 });

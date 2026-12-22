@@ -184,3 +184,15 @@ esac
         self.send("cat READ\t\t")
         self.expect("预览")
         self.expect("Hello")
+
+    def test_native_ssh_selection_clears_underline_and_sets_teal(self):
+        # Use a deterministic native host list without opening a connection.
+        self.send(f"source {ROOT}/config/zsh/terminal-tools.zsh; "
+                  "compdef '_hosts' ssh; zstyle ':completion:*' hosts localhost localtest; "
+                  "PROMPT='hosts> '\r")
+        self.expect("hosts> \x1b[K")
+        self.send("ssh local\t\t")
+        frame = self.expect("localhost")
+        if b"\x1b[0;24;1;38;2;177;233;105;48;2;33;69;64m" not in frame:
+            frame += self.expect("localhost")
+        self.assertRegex(frame, rb"\x1b\[0;24;1;38;2;177;233;105;48;2;33;69;64mlocal(host|test)")
