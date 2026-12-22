@@ -74,14 +74,24 @@ _kael_draw_icon() {
 # Use -d only for display. Zsh still quotes, matches and inserts the raw path.
 if (( ! $+functions[_kael_original_list_files] )) && autoload +X -Uz _list_files &&
     functions -c _list_files _kael_original_list_files; then
+  # complist omits LIST_TYPES suffixes from column offsets when redrawing
+  # -d labels. Include the slash in the measured label instead.
+  unsetopt LIST_TYPES
   _list_files() {
     _kael_original_list_files "$@" && return 0
-    local REPLY iconStyle entry prefix=${(Q)2}
+    local REPLY iconStyle entry file prefix=${(Q)2}
     for entry in "${(@PQ)1}"; do
-      if [[ -d ${prefix:+$prefix/}$entry ]]; then
+      file=${prefix:+$prefix/}$entry
+      if [[ -d $file ]]; then
         _kael_file_icon "$entry" dir
       else
         _kael_file_icon "$entry" file
+      fi
+      if [[ -L $file ]]; then entry+='@'
+      elif [[ -d $file ]]; then entry=${entry%/}/
+      elif [[ -p $file ]]; then entry+='|'
+      elif [[ -S $file ]]; then entry+='='
+      elif [[ -f $file && -x $file ]]; then entry+='*'
       fi
       listfiles+=("$REPLY  $entry")
     done

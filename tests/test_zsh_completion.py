@@ -388,6 +388,23 @@ esac
         preview = self.expect("")
         self.assertIn(b"\x1b[38;2;255;188;3m", preview)
 
+    def test_native_directory_selection_redraw_offsets(self):
+        for name in "123":
+            (self.home / "logs/1222" / name).mkdir(parents=True)
+        self.send(f"source {ROOT}/config/zsh/terminal-tools.zsh; "
+                  "bindkey '^I' kael-tab; PROMPT='grid> '\r")
+        self.expect("grid> \x1b[K")
+        self.send("xdg-open ~/logs/1222/\t\t")
+        self.expect("~/logs/1222/1/")
+        # Each column has an icon, two spaces, a digit, a slash and a two-cell gap.
+        for digit, offset in (("2", 7), ("3", 14)):
+            self.send("\t")
+            frame = self.expect(f"~/logs/1222/{digit}/")
+            plain = re.sub(rb"\x1b\[[0-9;]*m", b"", frame).decode()
+            self.assertIn(f"\x1b[{offset}C  {digit}/", plain)
+        self.send("\r")
+        self.buffer("xdg-open ~/logs/1222/3/")
+
     def test_native_file_grid_has_display_only_icons(self):
         shutil.copytree(ROOT / "config/yazi/flavors", self.home / ".config/yazi/flavors")
         (self.home / "test folder").mkdir()
