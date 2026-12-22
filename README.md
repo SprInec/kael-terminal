@@ -173,6 +173,8 @@ SSHub 读取 `~/.ssh/config` 中的主机，可用本地／远程双栏浏览及
 
 安装 eza 后，`ls`、`eza`、`l`、`ll`、`la`、`lt` 和 `lgit` 在终端中自动显示文件类型图标。管道和重定向默认不带图标。`ls --icons=never` 可临时隐藏图标，`command ls` 调用系统版本。原生 Zsh 多列路径补全也显示图标，选中时只填入路径。`lg` 启动 Gitoui。
 
+Tabby Canvas 将 eza 列表中的图标绘制成与 Yazi 一致的尺寸。保留默认的两格间距（`EZA_ICON_SPACING=2`）以容纳完整字形。更新后完全重启 Tabby 以加载新字体。
+
 Glow 默认使用自动配色、80 列折行，交互模式开启鼠标，直接输出时默认关闭分页。`glow config` 打开用户配置。[Glow 配置](config/glow/glow.yml)
 
 ## tmux 会话

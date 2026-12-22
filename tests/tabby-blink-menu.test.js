@@ -156,3 +156,36 @@ test('selection follows the label across redraws, including spaces and a wide la
     });
     assert.deepEqual(rects, [[8, 50, 32, 25], [0, 50, 24, 25], [0, 50, 48, 25]]);
 });
+
+test('eza uses Yazi-sized glyphs without changing source cells, colors or columns', () => {
+    const mapping = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/eza-icons.json');
+    const rows = ['  AGENTS.md', '  assets', '  CHANGELOG.md', '  environment.yml',
+        '  pyproject.toml', '󰂺  README.md', '  release', '󲗿  assets', ' assets', '  ', '⍱  Vagrantfile', '⍱  expression'];
+    const dims = { device: { cell: { width: 8, height: 25 } } };
+    for (const type of ['normal', 'alternate']) {
+        const buffer = { type, viewportY: 9, getLine(index) {
+            const row = [...rows[index - 9]];
+            return {
+                translateToString: (_, start, end) => row.slice(start, end).join(''),
+                getCell: x => x < row.length ? { getChars: () => row[x] } : undefined,
+            };
+        } };
+        const native = (cell, col, row) => [cell.getChars(), cell.getCode(), cell.fg, col, row];
+        const layer = { _ctx: {}, _drawChars: native };
+        withBlinkMenu({ buffer: { active: buffer } }, layer, dims, () => {
+            rows.forEach((row, i) => {
+                const raw = [...row][0];
+                const cell = { fg: 0x01000004, getChars: () => raw, getCode: () => raw.codePointAt(0),
+                    isInverse: () => false, isInvisible: () => false, isBold: () => false,
+                    isFgRGB: () => false, isBgDefault: () => true, getWidth: () => 1 };
+                const expected = row === '⍱  Vagrantfile' ? '󳊸' :
+                    i < 7 && raw !== '' ? mapping[raw] : raw;
+                assert.deepEqual(layer._drawChars(cell, 0, i), [expected, expected.codePointAt(0), cell.fg, 0, i]);
+                assert.equal(cell.getChars(), raw);
+                assert.equal(cell.getCode(), raw.codePointAt(0));
+                assert.equal(layer._drawChars({ ...cell, isBold: () => true }, 0, i)[0], raw);
+            });
+        });
+        assert.equal(layer._drawChars, native);
+    }
+});

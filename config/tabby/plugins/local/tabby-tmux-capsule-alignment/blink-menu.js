@@ -1,5 +1,29 @@
 'use strict';
 
+// Only replace eza's raw glyphs in the Canvas foreground pass. The original
+// buffer, ANSI colors, file names and terminal column counts stay intact.
+const listingIcons = new Map(Object.entries(require('./eza-icons.json'))
+    .map(([raw, fitted]) => [raw.codePointAt(0), fitted]));
+
+function listingCell(buffer, cell, x, y) {
+    const code = cell.getCode?.();
+    if (code < 0xe000 && code !== 0x2371) return cell;
+    // Vagrantfile is the sole non-PUA symbol. Use Yazi's Vagrant glyph
+    // only when the file name matches, never for ordinary mathematical text.
+    const glyph = code === 0x2371 ? '󳊸' : listingIcons.get(code);
+    if (!glyph || !cell.isBgDefault() || cell.isBold() || cell.isInverse() || cell.isInvisible() ||
+        cell.getWidth() !== 1 || cell.getChars() !== String.fromCodePoint(code)) return cell;
+    // EZA_ICON_SPACING=2 leaves the same room as Yazi's Entity:icon.
+    const line = buffer.getLine(buffer.viewportY + y);
+    if (!line || line.translateToString(false, x + 1, x + 3) !== '  ' ||
+        !line.getCell(x + 3)?.getChars().trim()) return cell;
+    if (code === 0x2371 && line.translateToString(false, x + 3, x + 14) !== 'Vagrantfile') return cell;
+    const fitted = Object.create(cell);
+    fitted.getCode = () => glyph.codePointAt(0);
+    fitted.getChars = () => glyph;
+    return fitted;
+}
+
 // Paired with Kael's Blink highlight groups. The RGB values double as
 // dark-theme fallbacks in terminals without Canvas alpha compositing.
 const treeSelection = '#235653'; // tmux tree-mode-selection-style
@@ -43,6 +67,8 @@ function withBlinkMenu(term, layer, dimensions, draw) {
     }
     // ZLE uses the normal buffer directly and the alternate one inside tmux.
     if (chars) layer._drawChars = function (cell, x, y) {
+        const fitted = listingCell(buffer, cell, x, y);
+        if (fitted !== cell) return chars.call(this, fitted, x, y);
         if ((cell.fg & underlineFlag || cell.isBgRGB?.()) && !cell.isInverse() && !cell.isInvisible()) {
             const marked = cell.isBgRGB() && (cell.getBgColor() === 0x214540 || cell.getBgColor() === 0x354528);
             const green = (cell.fg & underlineFlag) && (cell.isFgRGB() ? cell.getFgColor() === 0xb1e969 :

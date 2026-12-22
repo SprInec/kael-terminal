@@ -217,6 +217,21 @@ test('custom justifications and partial redraws find approval options below the 
     assert.equal(popup(rows, [1]).paint[0][0], approvalTint);
 });
 
+test('a floating pane can hide the approval heading and selection on a one-row redraw', () => {
+    for (const bg of [input, panel]) {
+        const rows = [[bg, '     completion` (p)'],
+            [bg, '  3. No, and tell Codex what to do differently (esc)'], [bg, '']];
+        for (const y of [2, 0, 1]) {
+            const { native, paint } = popup(rows, [y]);
+            assert.deepEqual(native, [[43, y]]);
+            assert.deepEqual(paint, [[approvalTint, 0, y * 20, 378, 20]]);
+        }
+        // A generic answer without a Codex identifier is not enough.
+        rows[1][1] = '  2. Yes, proceed';
+        assert.deepEqual(popup(rows, [2]).native, [[0, 2], [43, 2]]);
+    }
+});
+
 test('permission settings remain transparent outside an in-session request', () => {
     const rows = [[panel, ' Update Model Permissions'], [blue, '› 1. Ask for approval'],
         [panel, '  2. Read Only']];

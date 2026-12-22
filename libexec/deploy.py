@@ -361,6 +361,8 @@ def apply(args):
     elif args.only == "completion":
         targets = {*(XDG_CONFIG / "kael-terminal" / name for name in COMPLETION_FILES),
                    TABBY / "plugins/local/tabby-tmux-capsule-alignment/blink-menu.js",
+                   TABBY / "plugins/local/tabby-tmux-capsule-alignment/eza-icons.json",
+                   *(FONT_DIR / f"StarshipPromptIcons-{style}.ttf" for style in ("Regular", "Bold")),
                    DATA / "bin/kael"}
         files = [file for file in files if file.target in targets]
         if not args.headless and (hotkeys := completion_hotkeys()):

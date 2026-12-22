@@ -57,7 +57,8 @@ function selectionBackground(layer, approval) {
 // A custom justification can replace the question, and the selected row
 // can precede the identifying option. Check the entire popup on each redraw.
 const approvalQuestion = /^Would you like to (?:run the following command|grant these permissions|make the following edits|send input to the existing terminal)\?/iu;
-const approvalOption = /^(?:Yes, (?:just this once|proceed|grant these permissions|and (?:don['’]t ask again|allow (?:these permissions|this host)))|No, (?:and tell Codex|continue without running it|and block this host)|Allow (?:and don['’]t ask me again|for this session))\b/iu;
+const codexRefusal = /^No, and tell Codex\b/iu;
+const approvalOption = /^(?:Yes, (?:just this once|proceed|grant these permissions|and (?:don['’]t ask again|allow (?:these permissions|this host)))|No, (?:continue without running it|and block this host)|Allow (?:and don['’]t ask me again|for this session))\b/iu;
 
 const activeTab = 0x4c4c4c;
 const inactiveThreadTab = 0x4a4a4a;
@@ -462,6 +463,13 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames) {
             const line = buffer.getLine(buffer.viewportY + row);
             const text = line?.translateToString(true, left, right) ?? '';
             const label = text.replace(/^\s*(?:›\s*)?(?:\d+[.)]\s*)?/u, '');
+            // A floating pane may cover both the question and the blue row.
+            // This option identifies Codex and the approval on its own.
+            if (codexRefusal.test(label)) {
+                codex = true;
+                approval = true;
+                break;
+            }
             if (approvalQuestion.test(label) || approvalOption.test(label)) approval = true;
             if (codex && approval) break;
             if (codex) continue;

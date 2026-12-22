@@ -173,6 +173,8 @@ Run `sshub` and press `F6` to find a host or `2` to open SFTP. Select a host and
 
 With eza installed, `ls`, `eza`, `l`, `ll`, `la`, `lt` and `lgit` show file icons in the terminal and omit them from pipes and redirected output by default. Use `ls --icons=never` to hide icons or `command ls` for the system version. Native Zsh path completion also shows icons and inserts only the path. Use `lg` to launch Gitoui.
 
+Tabby Canvas fits eza listing icons to the Yazi reference size. Keep the default two spaces (`EZA_ICON_SPACING=2`) for the full glyph. Restart Tabby after updating the fonts.
+
 Glow uses automatic styling and wraps at 80 columns. Its TUI has mouse support and direct output has paging disabled by default. Run `glow config` to edit the user configuration. [Glow configuration](config/glow/glow.yml)
 
 ## tmux sessions

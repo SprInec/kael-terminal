@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import re
 from pathlib import Path
 import tomllib
 
@@ -16,6 +17,7 @@ from fontTools.ttLib.tables.otTables import BaseGlyphPaintRecord, PaintFormat
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config/yazi"
+EZA_MAP = ROOT / "config/tabby/plugins/local/tabby-tmux-capsule-alignment/eza-icons.json"
 PYTHON = 0xE606
 POPUP_ICONS = {
     "which": ("separator",),
@@ -34,6 +36,10 @@ def icon_aliases(themes):
         for section, keys in POPUP_ICONS.items():
             codepoints.update(ord(char) for key in keys for char in theme[section][key] if ord(char) >= 0xE000)
 
+    return font_aliases(codepoints)
+
+
+def font_aliases(codepoints):
     aliases = {}
     for codepoint in sorted(codepoints - {PYTHON}):
         # Reserve Plane 15 ranges separate from the existing Neovim aliases.
@@ -139,22 +145,51 @@ def write_flavor(variant, theme, aliases):
     target.write_text("\n".join([*lines, ""]), encoding="utf-8")
 
 
+def eza_aliases(source=None):
+    if source:
+        # eza 0.23.5, src/output/icons.rs. Vagrantfile uses a non-Nerd
+        # mathematical symbol, which must not be remapped in ordinary text.
+        points = {int(code, 16) for code in re.findall(r"\\u\{([a-fA-F0-9]+)\}", source.read_text())}
+        points.discard(0x2371)
+        if not {PYTHON, 0xE5FF, 0xF48A} <= points:
+            raise ValueError("Expected eza src/output/icons.rs")
+        aliases = font_aliases(points)
+        mapping = {chr(k): chr(v) for k, v in aliases.items()}
+        EZA_MAP.write_text(json.dumps(mapping, ensure_ascii=False, indent=2) + "\n")
+        return aliases
+    return {ord(k): ord(v) for k, v in json.loads(EZA_MAP.read_text()).items()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("preset", type=Path)
-    preset = parser.parse_args().preset
+    parser.add_argument("preset", type=Path, nargs="?")
+    parser.add_argument("--eza-icons", type=Path, help="eza src/output/icons.rs")
+    args = parser.parse_args()
+    if not args.preset and not args.eza_icons:
+        parser.error("supply a Yazi preset directory or --eza-icons")
+    preset = args.preset
     themes = {
         variant: tomllib.loads((preset / f"theme-{variant}.toml").read_text(encoding="utf-8"))
         for variant in ("dark", "light")
-    }
-    aliases = icon_aliases(themes)
+    } if preset else {}
+    aliases = icon_aliases(themes) if preset else {}
+    listing = eza_aliases(args.eza_icons)
     for style in ("Regular", "Bold"):
         path = ROOT / "fonts" / "StarshipPromptIcons" / f"StarshipPromptIcons-{style}.ttf"
         source = ROOT / "fonts" / "SauceCodeProNF" / f"SauceCodeProNerdFontMono-{style}.ttf"
         with TTFont(path, recalcTimestamp=False) as font, TTFont(source) as nerd:
-            add_glyphs(font, nerd, aliases)
+            # The standalone eza update only adds missing aliases. A full
+            # rebuild fits both sets to the same color Python reference.
+            if not preset:
+                cmap = font.getBestCmap()
+                extra = {k: v for k, v in listing.items() if v not in cmap}
+            else:
+                extra = listing
+            add_glyphs(font, nerd, aliases | extra)
             font.save(path)
 
+    if not preset:
+        return
     for variant, theme in themes.items():
         write_flavor(variant, theme, aliases)
 
