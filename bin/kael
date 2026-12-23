@@ -27,6 +27,7 @@ $ kael --list -- --headless
 $ kael --help-for 'git log'
 - / 按名称、参数或中文用途搜索
 - Tab / Shift+Tab 切换分类
+- 空格折叠或展开，→ 展开或进入，← 折叠或返回父项
 - Enter 展开详情，p 退出并打印示例
 - --list 输出纯文本，--json 导出结构化数据
 - -h / --help 查看启动参数
@@ -136,43 +137,38 @@ $ ./git-local branch -vv
 - 使用 -- 分隔选项和文件路径
 
 [会话]
-kael-tmux|启动或接入 Kael 终端会话|kael-tmux [tmux 命令] [参数]
-$ kael-tmux new-session -A -s dev
-$ kael-tmux
-$ KAEL_TMUX_MODE=plain kael-tmux list-sessions
-$ KAEL_TMUX_MODE=sixel kael-tmux new-session -A -s work
-$ kael-tmux list-commands
-$ kael-tmux list-keys -T prefix
-- 外部直接启动默认进入 work
-- KAEL_TMUX_MODE=auto、plain 或 sixel 选择套接字
-- KAEL_TMUX_BIN 指定兼容的 tmux
-- Ctrl+B 再按 Space 打开命令面板
-- task [--pane 目标] 动作 操作任务边框
-- 会话内复用当前套接字，会话外才读取 KAEL_TMUX_MODE
-- Ctrl+B 后按 Shift+O 搜索会话，Alt+Space 轮换布局
-- 命令面板中 Alt+1 工具，Alt+2 监控，Alt+3 窗格，Alt+0 重置
-
 tmux|管理会话、窗口与窗格|tmux [命令] [选项]
-$ kael-tmux list-keys
+$ tmux
+$ tmux new-session -A -s dev
+$ KAEL_TMUX_MODE=plain tmux list-sessions
+$ KAEL_TMUX_MODE=sixel tmux new-session -A -s work
+$ tmux list-keys
 $ tmux -V
 $ tmux list-commands
 $ tmux list-windows -a
 $ tmux capture-pane -p -S -100
 $ tmux show-options -g
 $ tmux list-keys -T copy-mode-vi
-- Kael Zsh 在兼容会话中将 tmux 指向 kael-tmux
-- Ctrl+B 再按 ? 查看绑定，Shift+O 打开 SessionX
-- Ctrl+B 再按 d 暂离，按 [ 进入复制模式
+- Kael 交互式 Zsh 在会话外默认创建或接入 work
+- KAEL_TMUX_MODE=auto、plain 或 sixel 选择套接字
+- KAEL_TMUX_BIN 指定兼容的 tmux
+- Kael 会话内复用当前套接字，会话外才读取 KAEL_TMUX_MODE
+- task [--pane 目标] 动作 操作任务边框
 - -V 查看版本，-L 名称或 -S 路径选择服务，-f 指定配置文件
 - -t 目标通常写作 会话:窗口.窗格，-F 指定输出格式
-- Ctrl+B 后按 $ 重命名会话，] 粘贴缓冲区，n / p 切换窗口
 - list-commands 输出当前版本支持的全部子命令签名
 
-kael-tmux new-session|创建工作会话|kael-tmux new-session [-AdDEPX] [-c 目录] [-e 变量] [-F 格式] [-f 标志] [-n 窗口] [-s 名称] [-t 组] [-x 宽] [-y 高] [命令…]
-$ kael-tmux new-session -A -s dev
-$ kael-tmux new -s api -d -c "$PWD"
-$ kael-tmux new-session -s test -n editor nvim
-$ kael-tmux new -dP -F '#{session_name}' -s batch
+tmux 快捷键|窗格、窗口、会话与工具速查|先按 Ctrl+B，松开后再按下表中的键
+$ tmux list-keys -T prefix
+$ tmux list-keys -T root
+$ tmux list-keys -T copy-mode-vi
+- 命令面板内直接按 Alt+1 打开工具，Alt+2 监控，Alt+3 窗格，Alt+0 重置
+
+tmux new-session|创建工作会话|tmux new-session [-AdDEPX] [-c 目录] [-e 变量] [-F 格式] [-f 标志] [-n 窗口] [-s 名称] [-t 组] [-x 宽] [-y 高] [命令…]
+$ tmux new-session -A -s dev
+$ tmux new -s api -d -c "$PWD"
+$ tmux new-session -s test -n editor nvim
+$ tmux new -dP -F '#{session_name}' -s batch
 - -A 同名时连接已有会话
 - -s 指定会话名，-d 后台创建
 - -n 首个窗口名，-c 起始目录，-e KEY=VALUE 传入环境变量
@@ -180,41 +176,41 @@ $ kael-tmux new -dP -F '#{session_name}' -s batch
 - -x / -y 后台窗口尺寸，-E 跳过环境更新，-f 客户端标志
 - -A 配合 -D 暂离其他客户端，-X 还会向其父进程发送挂断信号
 
-kael-tmux list-sessions|列出当前套接字上的会话|kael-tmux list-sessions [-r] [-F 格式] [-f 过滤] [-O 排序]
-$ kael-tmux list-sessions
-$ kael-tmux ls -F '#{session_name} #{session_windows}'
-$ kael-tmux ls -f '#{session_attached}'
-$ kael-tmux ls -r
+tmux list-sessions|列出当前套接字上的会话|tmux list-sessions [-r] [-F 格式] [-f 过滤] [-O 排序]
+$ tmux list-sessions
+$ tmux ls -F '#{session_name} #{session_windows}'
+$ tmux ls -f '#{session_attached}'
+$ tmux ls -r
 - -F 自定义输出格式
 - 简称 ls，恢复会话时保持相同终端模式
 - -f 过滤表达式，-O 排序字段，-r 反序
 - session_name 名称，session_windows 窗口数，session_attached 客户端数
 
-kael-tmux attach-session|重新连接会话|kael-tmux attach-session [-dErx] [-c 目录] [-f 标志] [-t 会话]
-$ kael-tmux attach-session -t dev
-$ kael-tmux attach -r -t dev
-$ kael-tmux attach -t dev -c "$PWD"
+tmux attach-session|重新连接会话|tmux attach-session [-dErx] [-c 目录] [-f 标志] [-t 会话]
+$ tmux attach-session -t dev
+$ tmux attach -r -t dev
+$ tmux attach -t dev -c "$PWD"
 - -t 指定目标会话
 - 在会话内切换请用 switch-client -t 名称
 - -r 只读连接，-c 指定工作目录，-E 不更新环境
 - -d 让其他客户端暂离，-x 同时挂断其父进程，-f 设置客户端标志
 
-kael-tmux new-window|创建窗口|kael-tmux new-window [-abdEkPS] [-c 目录] [-e 变量] [-F 格式] [-n 名称] [-t 窗口] [命令…]
-$ kael-tmux new-window -n code -c "$PWD"
-$ kael-tmux neww -d -n logs 'tail -F app.log'
-$ kael-tmux new-window -a -n shell
-$ kael-tmux new-window -P -F '#{window_id}'
+tmux new-window|创建窗口|tmux new-window [-abdEkPS] [-c 目录] [-e 变量] [-F 格式] [-n 名称] [-t 窗口] [命令…]
+$ tmux new-window -n code -c "$PWD"
+$ tmux neww -d -n logs 'tail -F app.log'
+$ tmux new-window -a -n shell
+$ tmux new-window -P -F '#{window_id}'
 - -n 命名，-c 指定起始目录
 - Ctrl+B 再按 c 新建，n / p 切换
 - -a 在目标之后插入，-b 在之前插入，-d 不切换
 - -t 目标窗口，-S 复用同名窗口，-k 替换现有窗口会结束其进程
 - -P 打印结果，-F 定制格式，-e 指定环境变量
 
-kael-tmux split-window|水平或垂直分屏|kael-tmux split-window [-bdEfhIkPvWZ] [-c 目录] [-e 变量] [-F 格式] [-l 尺寸] [-t 窗格] [命令…]
-$ kael-tmux split-window -h
-$ kael-tmux splitw -v -l 12
-$ kael-tmux splitw -h -l 35% -c '#{pane_current_path}'
-$ kael-tmux splitw -d -P -F '#{pane_id}' btop
+tmux split-window|水平或垂直分屏|tmux split-window [-bdEfhIkPvWZ] [-c 目录] [-e 变量] [-F 格式] [-l 尺寸] [-t 窗格] [命令…]
+$ tmux split-window -h
+$ tmux splitw -v -l 12
+$ tmux splitw -h -l 35% -c '#{pane_current_path}'
+$ tmux splitw -d -P -F '#{pane_id}' btop
 - -h 左右，-v 上下
 - 直接按 Ctrl+W / Ctrl+S / Ctrl+A / Ctrl+D 向上、下、左、右分屏
 - Alt+W / Alt+S / Alt+A / Alt+D 向上、下、左、右切换焦点
@@ -226,39 +222,39 @@ $ kael-tmux splitw -d -P -F '#{pane_id}' btop
 - -P / -F 输出窗格信息，-e 传入环境，-I 读取标准输入
 - -T 标题，-s 样式，-B 边框线，-S 活动边框，-R 非活动边框
 
-kael-tmux list-panes|列出窗格编号与前台命令|kael-tmux list-panes [-asr] [-F 格式] [-f 过滤] [-O 排序] [-t 目标]
-$ kael-tmux list-panes -F '#{pane_index} #{pane_current_command}'
-$ kael-tmux lsp -a -F '#{session_name}:#{window_index}.#{pane_index}'
-$ kael-tmux lsp -s -t dev
-$ kael-tmux lsp -f '#{pane_active}'
+tmux list-panes|列出窗格编号与前台命令|tmux list-panes [-asr] [-F 格式] [-f 过滤] [-O 排序] [-t 目标]
+$ tmux list-panes -F '#{pane_index} #{pane_current_command}'
+$ tmux lsp -a -F '#{session_name}:#{window_index}.#{pane_index}'
+$ tmux lsp -s -t dev
+$ tmux lsp -f '#{pane_active}'
 - -a 所有会话，-F 自定义字段
 - -s 指定会话的全部窗口，-t 指定目标，-f 过滤
 - -O 指定排序，-r 反序，pane_id 可用作 --pane 参数
 
-kael-tmux display-message|检查图像协议和终端能力|kael-tmux display-message [-aCIjlNpv] [-c 客户端] [-d 毫秒] [-F 格式] [-t 窗格] [消息]
-$ kael-tmux display-message -p '#{image_support} #{client_termfeatures}'
-$ kael-tmux display -p '#{pane_current_path}'
-$ kael-tmux display -p '#{session_name}:#{window_index}.#{pane_index}'
-$ kael-tmux display -d 2000 '任务完成'
+tmux display-message|检查图像协议和终端能力|tmux display-message [-aCIjlNpv] [-c 客户端] [-d 毫秒] [-F 格式] [-t 窗格] [消息]
+$ tmux display-message -p '#{image_support} #{client_termfeatures}'
+$ tmux display -p '#{pane_current_path}'
+$ tmux display -p '#{session_name}:#{window_index}.#{pane_index}'
+$ tmux display -d 2000 '任务完成'
 - -p 输出到标准输出
 - Tabby 查看 sixel
 - -d 消息保留毫秒数，-c 客户端，-t 目标窗格
 - -a 列出格式变量，-F 格式，-v 显示展开过程，-l 按字面显示
 
-kael-tmux source-file|让当前服务重读配置|kael-tmux source-file [-Fnqv] [-t 窗格] 路径…
-$ kael-tmux source-file "${XDG_CONFIG_HOME:-$HOME/.config}/tmux/independent-borders.conf"
-$ kael-tmux source-file -n ~/.tmux.conf
-$ kael-tmux source-file -v ~/.tmux.conf
+tmux source-file|让当前服务重读配置|tmux source-file [-Fnqv] [-t 窗格] 路径…
+$ tmux source-file "${XDG_CONFIG_HOME:-$HOME/.config}/tmux/independent-borders.conf"
+$ tmux source-file -n ~/.tmux.conf
+$ tmux source-file -v ~/.tmux.conf
 - 新二进制需启动新服务才会加载
 - -n 仅解析检查，-q 忽略找不到的文件，-v 显示解析命令
 - -F 展开路径格式，-t 指定格式上下文，可同时指定多个文件
 
-kael-tmux set|调整状态栏和前缀提示|kael-tmux set [-aFgopqsuUw] [-t 目标] 选项 [值]
-$ kael-tmux set -g @kael-window-preview off
-$ kael-tmux set -g @kael-window-preview on
-$ kael-tmux set -gu @kael-prefix-hint
-$ kael-tmux set -g mouse on
-$ kael-tmux show-options -g
+tmux set|调整状态栏和前缀提示|tmux set [-aFgopqsuUw] [-t 目标] 选项 [值]
+$ tmux set -g @kael-window-preview off
+$ tmux set -g @kael-window-preview on
+$ tmux set -gu @kael-prefix-hint
+$ tmux set -g mouse on
+$ tmux show-options -g
 - -g 全局设置，-gu 移除全局设置
 - @kael-prefix-hint 控制前缀提示
 - @kael-window-preview 控制窗口预览
@@ -266,82 +262,82 @@ $ kael-tmux show-options -g
 - -u 取消设置，-a 追加，-o 仅在未设置时写入，-q 静默
 - -F 在赋值前展开格式，@ 开头为用户选项
 
-kael-tmux set-window-option|切换当前窗口的边框发光|kael-tmux setw [-aFgoqu] [-t 窗口] 选项 [值]
-$ kael-tmux set-window-option @pane-border-glow off
-$ kael-tmux setw @pane-border-glow pulse-focused
-$ kael-tmux setw -u @pane-border-glow
-$ kael-tmux setw synchronize-panes off
+tmux set-window-option|切换当前窗口的边框发光|tmux setw [-aFgoqu] [-t 窗口] 选项 [值]
+$ tmux set-window-option @pane-border-glow off
+$ tmux setw @pane-border-glow pulse-focused
+$ tmux setw -u @pane-border-glow
+$ tmux setw synchronize-panes off
 - on 开启，off 关闭
 - 简称 setw，-g 全局窗口默认值，-t 目标，-u 恢复默认
 - -a 追加，-o 仅写未设置项，-F 展开格式，-q 静默
 
 [任务]
-kael-tmux task|在窗格边框和状态栏显示任务状态|kael-tmux task [--pane 目标] 动作
-$ kael-tmux task progress 50
-$ kael-tmux task --help
-$ kael-tmux task --pane %3 progress 80
-$ kael-tmux task run -- make -j4
+tmux task|在窗格边框和状态栏显示任务状态|tmux task [--pane 目标] 动作
+$ tmux task progress 50
+$ tmux task --help
+$ tmux task --pane %3 progress 80
+$ tmux task run -- make -j4
 - --pane 指定目标，默认当前窗格
 - 动作有 run、start、progress、done、fail、warn、watch、clear
 - --pane 必须放在动作前，使用 list-panes -F '#{pane_id}' 查编号
 - 动作后加 --help 查看对应参数
 
-kael-tmux task run|执行命令并报告成功或失败|kael-tmux task [--pane 目标] run -- 命令 [参数…]
-$ kael-tmux task run -- cargo test
-$ kael-tmux task run -- python3 -m unittest discover -s tests
-$ kael-tmux task --pane %3 run -- make -j4
-$ kael-tmux task run -- sh -c 'make && make test'
+tmux task run|执行命令并报告成功或失败|tmux task [--pane 目标] run -- 命令 [参数…]
+$ tmux task run -- cargo test
+$ tmux task run -- python3 -m unittest discover -s tests
+$ tmux task --pane %3 run -- make -j4
+$ tmux task run -- sh -c 'make && make test'
 - -- 后传入实际命令，保留退出状态
 - 不会隐式解析管道，组合命令可显式交给 Shell
 - 命令不存在返回 127，启动失败返回 126，中断通常返回 130
 
-kael-tmux task start|标记长任务开始|kael-tmux task [--pane 目标] start
-$ kael-tmux task start
-$ kael-tmux task --pane %3 start
-$ kael-tmux task start && kael-tmux task progress 0
+tmux task start|标记长任务开始|tmux task [--pane 目标] start
+$ tmux task start
+$ tmux task --pane %3 start
+$ tmux task start && tmux task progress 0
 - 完成后用 done 或 fail 标记结果
 - 用于脚本分阶段报告，自动跟踪整条命令请用 run
 
-kael-tmux task progress|更新窗格进度条|kael-tmux task [--pane 目标] progress 百分比
-$ kael-tmux task progress 75
-$ kael-tmux task progress 0
-$ kael-tmux task --pane %3 progress 100
+tmux task progress|更新窗格进度条|tmux task [--pane 目标] progress 百分比
+$ tmux task progress 75
+$ tmux task progress 0
+$ tmux task --pane %3 progress 100
 - 数值为 0 至 100 的整数
 - 只传整数，不带 %。更新到 100 后仍可用 done 标记成功
 
-kael-tmux task done|显示成功提示|kael-tmux task [--pane 目标] done
-$ kael-tmux task done
-$ kael-tmux task --pane %3 done
-$ make && kael-tmux task done
+tmux task done|显示成功提示|tmux task [--pane 目标] done
+$ tmux task done
+$ tmux task --pane %3 done
+$ make && tmux task done
 - 薄荷绿提示任务完成
 - 只报告结果，自动处理失败请使用 task run
 
-kael-tmux task fail|显示失败提示|kael-tmux task [--pane 目标] fail
-$ kael-tmux task fail
-$ kael-tmux task --pane %3 fail
-$ make || kael-tmux task fail
+tmux task fail|显示失败提示|tmux task [--pane 目标] fail
+$ tmux task fail
+$ tmux task --pane %3 fail
+$ make || tmux task fail
 - 红色提示，使用 clear 清除
 - 可在脚本的失败分支使用，clear 清除提示
 
-kael-tmux task warn|标记未读警告|kael-tmux task [--pane 目标] warn
-$ kael-tmux task warn
-$ kael-tmux task --pane %3 warn
-$ kael-tmux task warn --help
+tmux task warn|标记未读警告|tmux task [--pane 目标] warn
+$ tmux task warn
+$ tmux task --pane %3 warn
+$ tmux task warn --help
 - 失焦窗格显示琥珀色提示
 - 用于后台提醒，重新聚焦会清除警告
 
-kael-tmux task watch|转发日志并识别警告|kael-tmux task [--pane 目标] watch < 日志文件
-$ printf 'WARN sample\n' | kael-tmux task watch
-$ tail -F build.log | kael-tmux task watch
-$ kael-tmux task --pane %3 watch < app.log
+tmux task watch|转发日志并识别警告|tmux task [--pane 目标] watch < 日志文件
+$ printf 'WARN sample\n' | tmux task watch
+$ tail -F build.log | tmux task watch
+$ tmux task --pane %3 watch < app.log
 - 从标准输入逐行读取
 - 识别 WARN、WARNING、ERROR、CRITICAL 日志级别
 - 2>&1 将错误输出合入管道，Ctrl+C 停止跟随
 
-kael-tmux task clear|清除任务和警告标记|kael-tmux task [--pane 目标] clear
-$ kael-tmux task clear
-$ kael-tmux task --pane %3 clear
-$ kael-tmux task clear --help
+tmux task clear|清除任务和警告标记|tmux task [--pane 目标] clear
+$ tmux task clear
+$ tmux task --pane %3 clear
+$ tmux task clear --help
 - 只清除状态，不会终止进程
 - 重置当前或指定窗格的边框进度及告警
 
@@ -927,10 +923,418 @@ $ infocmp -d xterm-256color tmux-256color
 - -1 每行输出一项能力
 - -x 扩展能力，-d 查看差异，-C 输出 termcap 格式，-V 查看版本
 
+[Linux]
+pwd|显示当前工作目录|pwd [-L | -P]
+$ pwd
+$ pwd -L
+$ pwd -P
+- -L 保留进入目录时使用的符号链接，-P 显示真实路径
+- 在复制文件或运行脚本前确认所在目录
+
+cd|切换工作目录|cd [-P] [目录]
+$ cd ~
+$ cd ..
+$ cd -
+$ cd -P "/tmp"
+- 无参数或 ~ 返回主目录，.. 进入上级，- 返回上次所在目录
+- -P 解析符号链接，路径含空格时加引号
+
+mkdir|创建目录|mkdir [-p] [-m 模式] 目录…
+$ mkdir demo
+$ mkdir -p demo/logs/archive
+$ mkdir -m 700 private-dir
+- -p 同时创建缺失的父目录，已有目录不会报错
+- -m 设置新目录权限，700 仅允许所有者访问
+
+touch|新建空文件或更新时间戳|touch [-c] [-r 参考文件] 文件…
+$ touch demo.txt
+$ touch -c app.log
+$ touch -r demo.txt copy.txt
+- 已存在的文件会更新时间，内容保持不变
+- -c 跳过不存在的目标，-r 复制参考文件的访问与修改时间
+
+cp|复制文件或目录|cp [选项] 源… 目标
+$ cp -i notes.txt notes.bak
+$ cp -ir src src-copy
+$ cp -ai project backup/
+- -i 覆盖前询问，-r 递归复制目录，-a 尽量保留属性和链接
+- 多个源需要已有的目标目录，目标目录存在时源会放在其下
+
+mv|移动或重命名文件|mv [选项] 源… 目标
+$ mv -i draft.txt final.txt
+$ mv -iv report.txt archive/
+$ mv -n old-dir new-dir
+- -i 覆盖前询问，-n 跳过已有目标，-v 显示移动过程
+- 目标为已有目录时移入该目录，否则改名
+
+rm|删除文件或目录|rm [-i] [-r] -- 路径…
+$ rm -i -- demo.txt
+$ rm -i -- ./-draft
+$ rm -ri -- demo-dir
+- -i 逐项确认，-r 递归删除目录内容，-- 结束选项解析
+- 删除通常无法撤销，先核对路径，确认提示中输入 n 可取消
+
+rmdir|删除空目录|rmdir [-p] 目录…
+$ rmdir empty-dir
+$ rmdir -v demo/empty
+$ rmdir -p demo/empty
+- 非空目录会被保留，-v 显示处理的目录
+- -p 继续删除路径中变空的父目录，使用前确认范围
+
+ln|创建硬链接或符号链接|ln [-s] 目标 链接名
+$ ln -s "$HOME/Documents" docs-link
+$ ln notes.txt notes-hardlink
+$ ln -sv ../shared demo/shared
+- -s 创建符号链接，-v 显示链接指向，默认创建硬链接
+- 相对目标从链接所在目录解析，硬链接通常不能跨文件系统
+
+find|按名称、类型、大小或时间查找文件|find 起点 [条件] [动作]
+$ find . -type f -name '*.log'
+$ find . -maxdepth 2 -type d
+$ find . -type f -size +100M -mtime -7 -print
+- -type f 文件，d 目录，-maxdepth 限制深度，-name 模式用引号保护
+- -size +100M 大于 100 MiB，-mtime -7 最近七天内修改，-print 输出路径
+
+stat|查看文件属性和时间戳|stat [-L] [-c 格式] 路径…
+$ stat .
+$ stat -c '%n %s %a' notes.txt
+$ stat -L docs-link
+- -L 跟随符号链接，-c 自定义输出
+- %n 文件名，%s 字节数，%a 八进制权限，%y 修改时间
+
+cat|查看或拼接文件|cat [-nbs] [文件…]
+$ cat /etc/os-release
+$ cat -n notes.txt
+$ cat -bs part1.txt part2.txt
+- -n 对所有行编号，-b 只编号非空行，-s 合并连续空行
+- 按参数顺序输出文件内容，长文件可通过管道交给 less
+
+less|分页阅读文本或日志|less [-N] [+G] 文件
+$ less /etc/services
+$ less -N app.log
+$ less +G app.log
+- -N 显示行号，+G 从末尾打开，空格翻页，b 上翻，q 退出
+- / 输入关键词后回车，n 下一个，N 上一个，g 回到开头
+
+head|查看文件开头|head [-n 行数 | -c 字节数] [文件…]
+$ head /etc/services
+$ head -n 5 app.log
+$ head -c 128 notes.txt
+- 默认显示前 10 行，-n 指定行数，-c 按字节截取
+- 省略文件时读取标准输入，可接在管道末尾
+
+tail|查看文件末尾或实时追踪日志|tail [-n 行数] [-f | -F] 文件
+$ tail -n 50 app.log
+$ tail -f app.log
+$ tail -n 0 -F app.log
+- -n 指定末尾行数，-n 0 从新增内容开始
+- -f 持续追踪，-F 在日志轮转后按文件名重试，Ctrl+C 停止
+
+grep|搜索文本并显示匹配行|grep [选项] 模式 [文件…]
+$ grep -in 'error' app.log
+$ grep -rE 'WARN|ERROR' logs/
+$ grep -Fv '# debug' config.txt
+- -i 忽略大小写，-n 显示行号，-r 递归目录，-v 反选
+- -E 使用扩展正则表达式，-F 按字面匹配，-C 2 显示前后两行
+
+sed|筛选行或替换文本|sed [-nE] '脚本' [文件]
+$ sed -n '5,10p' app.log
+$ sed 's/old/new/g' notes.txt
+$ sed -E '/^[[:space:]]*#/d' config.txt
+- -n 关闭默认输出，p 打印，d 跳过当前行，-E 启用扩展正则
+- s/旧/新/g 替换每行全部匹配，默认输出到终端，-i 会修改原文件
+
+awk|按列提取文本并统计数据|awk [-F 分隔符] '条件 {动作}' [文件]
+$ awk '{print $1, $NF}' app.log
+$ awk -F: '{print $1}' /etc/passwd
+$ awk '{sum += $2} END {print sum}' data.txt
+- 默认按空白分列，-F 指定分隔符，$0 整行，$1 第一列，$NF 最后一列
+- NR 为当前记录序号，END 在读完所有行后运行
+
+cut|截取字段或字节范围|cut -d 分隔符 -f 字段 [文件]
+$ cut -d: -f1 /etc/passwd
+$ cut -d, -f1,3 data.csv
+$ cut -b1-8 codes.txt
+- -d 指定单个分隔符，-f 从 1 开始选列，-b 按字节选取
+- 适合简单分隔文本，带引号的 CSV 字段中可能包含逗号
+
+sort|按文本或数值排序|sort [选项] [文件…]
+$ sort names.txt
+$ sort -k2,2nr scores.txt
+$ sort -u names.txt
+- -k2,2 只比较第二列，n 数值排序，r 降序，-u 合并相同排序键
+- 默认输出到终端，LC_ALL=C 可按字节顺序比较
+
+uniq|合并或统计相邻重复行|uniq [-cdu] [文件]
+$ uniq names.txt
+$ sort names.txt | uniq -c
+$ sort names.txt | uniq -d
+- -c 显示次数，-d 只显示重复项，-u 只显示出现一次的项
+- 仅比较相邻行，统计整个文件时先排序
+
+wc|统计行数、单词数与字节数|wc [-lwcm] [文件…]
+$ wc -l app.log
+$ wc -w notes.txt
+$ wc -cm notes.txt
+- -l 统计换行符，-w 单词，-c 字节，-m 字符
+- 末行没有换行符时，-l 的结果会少于可见行数
+
+tee|同时输出到终端和文件|命令 | tee [-a] 文件…
+$ date | tee -a history.log
+$ pwd | tee -a paths.log
+$ printf 'ok\n' | tee -a a.log b.log
+- -a 追加，默认会覆盖文件，多个目标以空格分隔
+- 标准错误不会自动写入，命令后加 2>&1 可合并两种输出
+
+xargs|将输入转换为命令参数|命令 | xargs [选项] 工具 [参数]
+$ printf 'one\ntwo\n' | xargs -n 1 echo
+$ find . -name '*.txt' -type f -print0 | xargs -0 -r wc -l
+$ printf 'a\nb\n' | xargs -I '{}' echo 'file={}'
+- -n 限制每批参数个数，-I 指定替换标记，-r 输入为空时跳过
+- 文件名可能含空格或换行时，配合 find -print0 和 xargs -0
+
+echo|显示文本或变量|echo [-n] [文本…]
+$ echo "Hello"
+$ echo "$HOME"
+$ echo -n "ready"
+- -n 不追加换行，双引号允许变量展开，单引号保留字面文本
+- 需要精确控制转义与格式时用 printf
+
+printf|格式化输出文本|printf 格式 [参数…]
+$ printf '%s\n' "$PWD"
+$ printf '%04d\n' 7
+$ printf '%-10s %s\n' name value
+- %s 输出字符串，%d 输出整数，%04d 用零补齐四位，\n 换行
+- 把变量作为参数传给固定格式，避免变量中的 % 被解释
+
+tar|打包、查看或解压归档|tar [-c | -t | -x] [-zv] -f 归档 [路径…]
+$ tar -czf demo.tar.gz demo/
+$ tar -tzf demo.tar.gz
+$ tar -xzf demo.tar.gz -C empty-dir/
+- -c 创建，-t 列出，-x 解压，-z 使用 gzip，-f 后接归档文件名
+- 创建时会覆盖同名归档，解压前先查看清单，-C 指定已有的空目录
+
+chmod|修改文件或目录权限|chmod 模式 路径…
+$ chmod u+x script.sh
+$ chmod 600 private.txt
+$ chmod 755 demo-dir
+- u 所有者，g 所属组，o 其他用户，+ 添加，- 移除，x 执行或进入目录
+- 数字按用户、组、其他排列，读 4 写 2 执行 1，修改前用 stat 核对
+
+chown|更改所有者或所属组|chown [选项] 用户[:组] 路径…
+$ chown -v "$USER" demo.txt
+$ chown ":$(id -gn)" demo.txt
+$ chown --reference=demo.txt copy.txt
+- 只写用户更改所有者，冒号后指定组，-v 显示处理过程
+- --reference 复制参考文件的归属，更改所有者通常需要管理员权限
+
+id|查看用户和组标识|id [-u | -g | -G] [-n] [用户]
+$ id
+$ id -u
+$ id -Gn
+- -u 用户 ID，-g 主组 ID，-G 全部组，-n 显示名称
+- 省略用户名时查看当前进程的身份
+
+whoami|显示当前有效用户名|whoami [选项]
+$ whoami
+$ whoami --help
+$ whoami --version
+- 默认输出有效用户名称，与 id -un 等价
+- --help 查看帮助，--version 查看版本
+
+sudo|以指定身份执行命令|sudo [-u 用户] 命令 [参数…]
+$ sudo -l
+$ sudo -u root id
+$ sudo -k
+- -l 查看获准执行的命令，-u 指定用户，-k 使缓存的认证失效
+- 默认以 root 身份运行，确认命令和路径后再授权，输入密码时通常无回显
+
+ps|查看进程快照|ps [选项]
+$ ps -ef
+$ ps aux --sort=-%cpu | head
+$ ps -p "$$" -o pid,ppid,stat,cmd
+- -e 选择全部进程，-f 完整格式，-p 按 PID 选择，-o 指定列
+- aux 显示各用户进程和资源占用，--sort=-%cpu 按 CPU 占用降序
+
+top|实时查看进程与资源占用|top [-d 秒] [-p PID] [-b -n 次数]
+$ top
+$ top -d 2
+$ top -b -n 1 | head -n 20
+- -d 设置刷新间隔，-p 限定进程，-b 批处理，-n 限制刷新次数
+- 交互中按 Shift+P 按 CPU 排序，Shift+M 按内存排序，q 退出
+
+pgrep|按名称或命令行查找进程|pgrep [选项] 模式
+$ pgrep -a -x zsh
+$ pgrep -af 'python3 .*server'
+$ pgrep -u "$USER" -l .
+- -x 完整匹配进程名，-f 匹配完整命令行，-u 限定用户
+- -l 列出名称，-a 列出完整命令行，输出第一列为 PID
+
+kill|向进程发送信号或请求退出|kill [-s 信号] PID…
+$ kill -l
+$ kill -0 "$$"
+$ kill -s TERM "$target_pid"
+- -l 列出信号，-0 检查进程和权限，不发送实际信号
+- 先用 ps 核实目标，将正整数 PID 赋给 target_pid。TERM 请求退出，未保存数据可能丢失
+
+df|查看文件系统剩余空间|df [-hiT] [路径…]
+$ df -h
+$ df -hT .
+$ df -i /tmp
+- -h 使用易读容量单位，-T 显示文件系统类型，-i 查看 inode
+- 指定路径查看所在分区，容量充足但无法新建文件时检查 inode
+
+du|统计文件和目录占用空间|du [-sh] [--max-depth=N] [路径…]
+$ du -sh .
+$ du -h --max-depth=1 .
+$ du -ah demo/ | sort -hr | head
+- -s 只看总量，-h 使用易读单位，-a 同时列出文件
+- --max-depth=1 只列到下一级，计算总量仍会遍历子目录
+
+free|查看内存和交换空间|free [-h | -m] [-s 秒]
+$ free -h
+$ free -m
+$ free -h -s 2 -c 3
+- -h 自动选择单位，-m 使用 MiB，-s 指定间隔，-c 指定次数
+- available 估算能供新程序使用的内存，Swap 行显示交换空间
+
+lsblk|查看磁盘、分区与挂载点|lsblk [-f] [-o 列名]
+$ lsblk
+$ lsblk -f
+$ lsblk -o NAME,SIZE,TYPE,MOUNTPOINT
+- -f 显示文件系统、标签与 UUID，-o 指定列
+- 按树形缩进查看磁盘与分区关系，MOUNTPOINT 显示挂载位置
+
+uname|查看内核版本和机器架构|uname [-arm]
+$ uname -a
+$ uname -r
+$ uname -m
+- -a 查看全部可用信息，-r 内核发行版本，-m 硬件架构
+- 发行版名称与系统版本可查看 /etc/os-release
+
+date|查看日期时间或生成时间戳|date [-u] [-d 时间] [+格式]
+$ date '+%F %T'
+$ date -u '+%FT%TZ'
+$ date -d 'yesterday' +%F
+- -u 使用 UTC，-d 解析指定时间，+ 引出输出格式
+- %F 年月日，%T 时分秒，%s 自 Unix 纪元起的秒数
+
+systemctl|查看和管理 systemd 服务|systemctl [选项] 动作 [单元]
+$ systemctl --failed
+$ systemctl status ssh.service --no-pager
+$ systemctl list-units --type=service --state=running
+- --failed 列出失败单元，status 查看状态，--no-pager 直接输出
+- --user 管理用户服务，restart 会中断服务，先确认单元名和影响范围
+
+systemctl status|检查服务状态与最近日志|systemctl status [选项] 单元…
+$ systemctl status ssh.service
+$ systemctl status -n 20 --no-pager systemd-journald.service
+$ systemctl --user status
+- -n 指定最近日志行数，--no-pager 直接输出，--user 查看用户服务
+- Loaded 显示加载状态，Active 显示运行状态。根据实际系统替换单元名
+
+systemctl list-units|筛选已加载的服务、挂载点与定时器|systemctl list-units [选项] [模式…]
+$ systemctl list-units --type=service --state=running
+$ systemctl list-units --all --type=timer
+$ systemctl list-units '*.mount' --no-pager
+- --type 限定单元类型，--state 限定状态，--all 包括已加载但未激活的单元
+- 模式用引号保护。查看磁盘上已安装的单元文件用 systemctl list-unit-files
+
+systemctl is-active|判断服务是否正在运行|systemctl is-active [--quiet] 单元…
+$ systemctl is-active systemd-journald.service
+$ systemctl is-active --quiet ssh.service && echo running
+$ systemctl --user is-active default.target
+- --quiet 省略输出，至少一个指定单元处于活动状态时退出码为 0
+- is-active 检查当前状态，is-enabled 检查是否启用，两者含义不同
+
+journalctl|查询 systemd 系统日志|journalctl [-u 单元] [-b] [-n 行数] [-f]
+$ journalctl -b -p err
+$ journalctl -u ssh.service -n 50 --no-pager
+$ journalctl --since '1 hour ago' -f
+- -b 本次启动，-p err 错误及更高级别，-u 限定服务，-n 取末尾行
+- --since 指定起始时间，-f 跟踪新日志，Ctrl+C 停止
+
+ip|查看网卡地址和路由|ip [选项] 对象 动作
+$ ip -br addr
+$ ip link show
+$ ip -4 route show
+- -br 紧凑输出，-4 仅 IPv4，-6 仅 IPv6
+- addr 查看地址，link 查看接口状态，route 查看路由，default 表示默认路由
+
+ip addr|查看网卡的 IPv4 和 IPv6 地址|ip [选项] addr show [dev 接口]
+$ ip addr show
+$ ip -br -4 addr show
+$ ip -6 addr show dev lo
+- -br 以紧凑格式列出各接口，-4 与 -6 限定地址族
+- dev 指定接口，lo 是本机回环接口，地址后的斜杠数字为前缀长度
+
+ip link|查看接口状态、链路地址和流量计数|ip [选项] link show [dev 接口]
+$ ip -br link show
+$ ip link show up
+$ ip -s link show dev lo
+- up 只显示管理状态为启用的接口，-s 增加统计信息，dev 选择接口
+- RX 为接收，TX 为发送，errors 和 dropped 分别表示错误与丢包计数
+
+ip route|查询路由表和目标地址的出口|ip [选项] route {show | get 地址}
+$ ip route show default
+$ ip -6 route show
+$ ip route get 127.0.0.1
+- show default 查看默认路由，-6 选择 IPv6，get 查询指定目标的路由决策
+- via 后是下一跳，dev 后是出口接口，src 后是源地址。get 不发送探测包
+
+ss|查看端口监听与网络连接|ss [选项] [过滤条件]
+$ ss -lnt
+$ ss -lun
+$ ss -lntp 'sport = :8080'
+- -l 监听，-t TCP，-u UDP，-n 使用数字地址和端口
+- -p 显示进程，部分信息需要额外权限，sport 按本地端口筛选
+
+ping|测试网络连通性和往返延迟|ping [-c 次数] [-W 秒] 主机
+$ ping -c 3 127.0.0.1
+$ ping -c 4 -W 2 localhost
+$ ping -6 -c 2 ::1
+- -c 限制次数，-W 设置响应等待时间，-6 使用 IPv6
+- Ctrl+C 结束并查看丢包率，未响应也可能是 ICMP 被过滤
+
+curl|请求网页、查看响应头或下载文件|curl [选项] URL
+$ curl -I https://example.com
+$ curl -fsSL https://example.com
+$ curl -fL -o example.html https://example.com
+- -I 只请求响应头，-L 跟随重定向，-f 遇到 HTTP 错误时失败
+- -s 隐藏进度，-S 保留错误信息，-o 写入指定文件，已有文件会被覆盖
+
+wget|下载文件或检查链接|wget [选项] URL
+$ wget --spider https://example.com
+$ wget -nc https://example.com/index.html
+$ wget -O example.html https://example.com
+- --spider 检查资源，-nc 跳过同名文件，-c 尝试断点续传
+- -O 指定输出文件，会截断原文件，先确认保存路径
+
+scp|通过 SSH 复制文件或目录|scp [-r] [-P 端口] 源 目标
+$ scp notes.txt user@host:~/incoming/
+$ scp -P 2222 user@host:~/report.txt ./
+$ scp -r demo/ user@host:~/incoming/
+- 替换 user 和 host，冒号后是远端路径，-P 指定端口，-r 递归复制
+- -p 保留时间和权限位，传输前核对主机和目标路径，同名文件可能被覆盖
+
+rsync|增量同步目录或文件|rsync [选项] 源 目标
+$ rsync -avn src/ backup/
+$ rsync -av --ignore-existing src/ backup/
+$ rsync -avn src/ user@host:~/backup/
+- -a 归档模式，-v 输出明细，-n 仅预演，--ignore-existing 跳过已有文件
+- src/ 同步目录内容，src 连同目录本身一起传输。先预演确认覆盖范围
+
+man|查阅本机命令手册|man [章节] 主题
+$ man find
+$ man 1 printf
+$ man -k archive
+- 章节 1 为用户命令，5 为文件格式，-k 按关键词搜索简介
+- 使用 less 阅读时，/ 搜索，n 继续，q 退出
+
 [构建]
 ./vendor/tmux/build.sh|构建定制 tmux|./vendor/tmux/build.sh 目标路径
-$ ./vendor/tmux/build.sh /tmp/kael-tmux-test
-$ KAEL_BUILD_JOBS=4 ./vendor/tmux/build.sh /tmp/kael-tmux
+$ ./vendor/tmux/build.sh /tmp/tmux-build-test
+$ KAEL_BUILD_JOBS=4 ./vendor/tmux/build.sh /tmp/tmux-build
 $ ./vendor/tmux/build.sh "$HOME/.local/share/kael-terminal/bin/tmux"
 - 目标路径必填，KAEL_BUILD_JOBS 控制并行数
 - 读取随仓库提供的源码包及补丁，校验通过才编译
@@ -1001,6 +1405,16 @@ class Entry:
     examples: list[str]
 
 
+SHORTCUTS = (
+    ("窗格", (("%", "左右分屏"), ('"', "上下分屏"), ("↑↓←→", "切换窗格"),
+             ("z", "缩放 / 还原"), ("Shift+F", "浮动 / 平铺"), ("x", "确认关闭窗格"))),
+    ("窗口", (("c", "新建窗口"), ("n", "下一窗口"), ("p", "上一窗口"),
+             (",", "重命名窗口"), ("w", "窗口列表"), ("Alt+Space", "切换布局"))),
+    ("会话", (("Shift+O", "搜索会话 · SessionX"), ("d", "暂离会话"), ("$", "重命名会话"))),
+    ("工具", (("Space", "命令面板"), ("?", "查看全部绑定"), ("[", "进入复制模式"), ("]", "粘贴"))),
+)
+
+
 def catalog():
     for block in CATALOG.strip().split("\n\n"):
         lines = block.splitlines()
@@ -1009,6 +1423,9 @@ def catalog():
         name, purpose, usage = lines.pop(0).split("|", 2)
         examples = [row[2:] for row in lines if row.startswith("$ ")]
         notes = [row[2:] for row in lines if row.startswith("- ")]
+        if name == "tmux 快捷键":
+            notes.extend(f"{section} · {key}  {action}" for section, keys in SHORTCUTS
+                         for key, action in keys)
         yield Entry(group, name, purpose, usage, examples[0], notes, examples)
 
 
@@ -1033,6 +1450,35 @@ def search(query, group=0):
                                     not e.name.lstrip("./").startswith(query.lstrip("./")),
                                     query not in e.name))
     return matches
+
+
+def command_tree(matches, expanded):
+    # Only group under matching parents so a search can land directly on a leaf.
+    # Search ranks exact subcommands before less relevant ancestors.
+    names = set()
+    children = {}
+    for item in matches:
+        names.add(item.name)
+        parent = item.name.rpartition(" ")[0]
+        children.setdefault(parent if parent in names else "", []).append(item)
+
+    def visit(parent, indent):
+        siblings = children[parent]
+        for i, item in enumerate(siblings):
+            last = i == len(siblings) - 1
+            branch = indent + ("└─ " if last else "├─ ") if parent else ""
+            count = len(children.get(item.name, ()))
+            label = item.name.removeprefix(parent + " ")
+            if count:
+                marker = "▾" if item.name in expanded else "▸"
+                label = f"{marker} {label}  {count}"
+            yield item, branch + label, parent, count
+            if count and item.name in expanded:
+                continuation = "   " if last else "│  "
+                yield from visit(item.name, indent + continuation if parent else "")
+
+    if matches:
+        yield from visit("", "")
 
 
 def width(text):
@@ -1394,14 +1840,18 @@ for command in ("status diff log show branch switch restore add commit merge reb
     HELP["git " + command] = ("man", "1", "git-" + command)
 for name in ("ssh", "zsh", "tic", "infocmp", "tmux"):
     HELP[name] = ("man", "1", name)
-HELP["kael-tmux"] = ("man", "1", "kael-tmux")
+for entry in ENTRIES:
+    if entry.group == "Linux" and " " not in entry.name and entry.name not in {"cd", "pwd", "echo", "printf", "kill"}:
+        HELP[entry.name] = ("man", entry.name)
 ALIASES = {"l": "eza", "ll": "ls", "la": "ls", "lt": "eza", "lgit": "eza",
            "lg": "gitoui", "z": "zoxide", "zi": "zoxide", "./git-local": "git"}
 
 
 def topics_for(name):
-    if name.startswith("kael-tmux ") and not name.startswith("kael-tmux task"):
-        name = "kael-tmux"
+    if name.startswith(("ip ", "systemctl ")):
+        name = name.split()[0]
+    if name.startswith("tmux ") and not name.startswith("tmux task"):
+        name = "tmux"
     name = ALIASES.get(name, name)
     return [t for t in HELP if t == name or t.startswith(name + " ")]
 
@@ -1422,7 +1872,7 @@ def local_help(topic):
                CARGO_NET_OFFLINE="true", GIT_PAGER="cat")
     for key in ("TMUX", "TMUX_PANE", "TABBY_CONFIG_DIRECTORY", "TERM_PROGRAM", "COLORTERM"):
         env.pop(key, None)
-    if topic in ("kael-tmux", "tmux"):
+    if topic == "tmux":
         manual = Path(__file__).resolve().parent.parent / "share/man/man1/kael-tmux.1"
         if not manual.is_file():
             manual = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "kael-terminal/share/man/man1/kael-tmux.1"
@@ -1440,14 +1890,51 @@ def local_help(topic):
     return clean_help(result.stdout or result.stderr)
 
 
+def shortcut_rows(size):
+    columns = 2 if size >= 72 else 1
+    span = min(42, (size - 3) // 2) if columns == 2 else size
+    for start in range(0, len(SHORTCUTS), columns):
+        sections = SHORTCUTS[start:start + columns]
+        yield "", 0
+        headings = ["◆ " + title + " " + "─" * max(0, span - width(title) - 3)
+                    for title, _ in sections]
+        yield "   ".join(headings), ACCENT
+        for i in range(max(len(keys) for _, keys in sections)):
+            cells = []
+            for _, keys in sections:
+                cell = ""
+                if i < len(keys):
+                    key, action = keys[i]
+                    cap = f"〔{key}〕"
+                    cell = cap + " " * (15 - width(cap)) + action
+                cells.append(cell + " " * max(0, span - width(cell)))
+            yield "   ".join(cells).rstrip(), INK
+
+
+def put_detail(put, y, x, line, color):
+    if color != INK or "〔" not in line:
+        put(y, x, line, color)
+        return
+    for part in re.split(r"(〔[^〕]+〕)", line):
+        if part:
+            put(y, x, part, ACCENT if part.startswith("〔") else INK)
+            x += width(part)
+
+
 def details(entry, size, example=0, preview=False):
     hint = f"示例   {len(entry.examples)} 条   Enter 展开" if preview else f"示例   {example+1}/{len(entry.examples)}   [ ] 切换"
     rows = [(entry.name, ACCENT), (entry.purpose, 0), ("", 0), ("用法", LABEL),
             (entry.usage, INK), ("", 0), (hint, LABEL)]
+    if entry.name == "tmux 快捷键":
+        rows = [(entry.name, ACCENT), (entry.usage, LABEL), *shortcut_rows(size),
+                ("", 0), (entry.notes[0], SOFT), ("", 0), (hint, LABEL)]
+    elif entry.name == "tmux" and preview:
+        rows.insert(2, ("空格展开目录 · 首项为快捷键速查", SOFT))
     for i, sample in enumerate(entry.examples[:2] if preview else entry.examples):
         rows.append((("▸ " if i == example else "  ") + sample, ACCENT if i == example else INK))
-    rows.extend([("", 0), ("参数与操作", LABEL)])
-    rows.extend(("· " + note, 0) for note in entry.notes)
+    if entry.name != "tmux 快捷键":
+        rows.extend([("", 0), ("参数与操作", LABEL)])
+        rows.extend(("· " + note, 0) for note in entry.notes)
     topics = topics_for(entry.name)
     if topics:
         rows.extend([("", 0), ("本机帮助   h", LABEL), ("  /  ".join(topics), SOFT)])
@@ -1641,7 +2128,7 @@ def read_entry(display, entry, native=False):
         for y, (line, color) in enumerate(lines[scroll:scroll+rows], scroll):
             if hits and hits[match] == y:
                 color = ACTIVE
-            put(3 + y - scroll, 2, line, color)
+            put_detail(put, 3 + y - scroll, 2, line, color)
         if len(lines) > rows:
             put(3 + round(scroll * (rows - 1) / (len(lines) - rows)), w - 2, "┃", ACCENT)
         put(h-2, 1, "─" * max(0, w - 2), RULE)
@@ -1699,15 +2186,16 @@ def browse(screen, query):
     display = Display(screen)
     put = display.put
     group = index = 0
+    expanded = set()
     editing = False
     motion = ("NO_COLOR" not in os.environ and not os.getenv("KAEL_NO_MOTION")
               and (display.rgb or curses.has_colors()))
     started = time.monotonic()
     while True:
         h, w = display.begin()
-        matches = search(query, group)
+        matches = list(command_tree(search(query, group), expanded))
         index = min(max(0, index), max(0, len(matches) - 1))
-        entry = matches[index] if matches else None
+        entry, _, parent, count = matches[index] if matches else (None, "", "", 0)
         navigation(index + 1, len(matches))
 
         elapsed = time.monotonic() - started if motion else None
@@ -1736,25 +2224,31 @@ def browse(screen, query):
             put(top, 2, "没有匹配项，Ctrl+U 重置", LABEL)
         else:
             start = max(0, min(index - rows // 2, len(matches) - rows))
-            for y, item in enumerate(matches[start:start + rows], top):
+            for y, (item, label, _, _) in enumerate(matches[start:start + rows], top):
                 active = item is entry
-                text = (" ▸ " if active else "   ") + item.name
+                text = (" › " if active else "   ") + label
                 if not split and w > 46:
-                    text = text.ljust(29) + "  " + item.purpose
-                put(y, 1, text.ljust(left - 1), ACTIVE if active else 0, left - 1)
+                    text += " " * max(2, 31 - width(text)) + item.purpose
+                put(y, 1, text + " " * max(0, left - 1 - width(text)), ACTIVE if active else 0, left - 1)
                 if split:
                     put(y, left, "│", RULE)
         if entry and split:
             x = left + 3
             lines = details(entry, max(4, w - x - 2), preview=True)
             for y, (line, color) in enumerate(lines[:rows], top):
-                put(y, x, line, color)
+                put_detail(put, y, x, line, color)
             if len(lines) > rows:
                 put(top, w - 2, "┃", ACCENT)
         put(h - 2, 1, "─" * max(0, w - 2), RULE)
         footer = ("Enter 确认   Esc 返回   Ctrl+U 清空" if editing else
                   "/ 搜索  Tab 分类  ↑↓ 选择  Enter 详情  h 帮助  p 打印  q 退出")
-        put(h - 1, 1, footer if w >= 63 else "/ 搜索  Tab 分类  ↵ 详情  h 帮助  q 退出", SOFT)
+        if not editing and (count or parent):
+            action = "空格 展开/折叠  ←→ 层级" if count else "← 返回父项"
+            footer = (action + "  Enter 详情  / 搜索  Tab 分类  q 退出"
+                      if w >= 64 else "←→ 树  ↵ 详情  / 搜索  Tab 分类  q 退出")
+        elif not editing and w < 63:
+            footer = "/ 搜索  Tab 分类  ↵ 详情  h 帮助  q 退出"
+        put(h - 1, 1, footer, SOFT)
         if motion and header_rows > 1:
             while True:
                 # Sleep until the next pass when the gradient is stationary.
@@ -1797,7 +2291,19 @@ def browse(screen, query):
             done, sample = read_entry(display, entry, key == "h")
             if done:
                 return sample
-        elif key in ("\t", curses.KEY_BTAB, curses.KEY_LEFT, curses.KEY_RIGHT):
+        elif key == " " and count:
+            expanded ^= {entry.name}
+        elif key == curses.KEY_RIGHT and count:
+            if entry.name in expanded:
+                index += 1
+            else:
+                expanded.add(entry.name)
+        elif key == curses.KEY_LEFT and (parent or count):
+            if count and entry.name in expanded:
+                expanded.remove(entry.name)
+            elif parent:
+                index = next(i for i, row in enumerate(matches) if row[0].name == parent)
+        elif key in ("\t", curses.KEY_BTAB):
             group = (group + (1 if key in ("\t", curses.KEY_RIGHT) else -1)) % len(GROUPS)
             index = 0
         else:

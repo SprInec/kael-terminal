@@ -91,11 +91,72 @@ class BrowserTest(unittest.TestCase):
             if line and not line.startswith("#"):
                 self.assertIn(line.split()[0], names)
         for action in "start progress done fail warn clear watch run".split():
-            self.assertIn("kael-tmux task " + action, names)
+            self.assertIn("tmux task " + action, names)
         for script in ("update", "uninstall", "bootstrap", "install"):
             self.assertIn("./" + script + ".sh", names)
         text = subprocess.check_output([KAEL, "进度", "--list"], text=True)
-        self.assertIn("kael-tmux task progress 75", text)
+        self.assertIn("tmux task progress 75", text)
+
+    def test_tree_and_shortcuts(self):
+        import runpy
+        m = runpy.run_path(str(KAEL))
+
+        def tree(query, *expanded):
+            return {item.name: (label, parent) for item, label, parent, _ in
+                    m["command_tree"](m["search"](query), set(expanded))}
+
+        self.assertNotIn("kael-tmux", subprocess.check_output([KAEL, "--json"], text=True))
+        self.assertNotIn("tmux task", tree(""))
+        self.assertNotIn("./install.sh doctor", tree(""))
+        self.assertIn("./install.sh doctor", tree("", "./install.sh"))
+        self.assertEqual(tree("tmux", "tmux")["tmux 快捷键"][1], "tmux")
+        self.assertNotIn("tmux task run", tree("", "tmux"))
+        self.assertEqual(tree("", "tmux", "tmux task")["tmux task run"][1], "tmux task")
+        self.assertEqual(next(iter(tree("tmux task"))), "tmux task")
+        self.assertEqual(next(iter(tree("tmux task run"))), "tmux task run")
+        entry = m["search"]("tmux 左右分屏")[0]
+        self.assertEqual(entry.name, "tmux 快捷键")
+        for size in (29, 44, 72, 100):
+            lines = [line for line, _ in m["details"](entry, size)]
+            self.assertTrue(all(m["width"](line) <= size for line in lines))
+            self.assertTrue(any("〔Alt+Space〕" in line for line in lines))
+            self.assertEqual(any("◆ 窗格" in line and "◆ 窗口" in line for line in lines), size >= 72)
+
+    def test_linux_entries(self):
+        entries = json.loads(subprocess.check_output([KAEL, "--json", "Linux"]))
+        commands = {e["name"] for e in entries if e["group"] == "Linux"}
+        for cmd in "cd cp mv rm find grep sed awk tar chmod ps df ip curl systemctl".split():
+            self.assertIn(cmd, commands)
+        for entry in entries:
+            self.assertGreaterEqual(len(entry["notes"]), 2)
+            self.assertGreaterEqual(len(set(entry["examples"])), 3)
+        self.assertIn("无法撤销", subprocess.check_output([KAEL, "--list", "rm", "删除"], text=True))
+
+    def test_tree_navigation(self):
+        for w, keys, expected in (
+            (100, b" j\rp", b"tmux list-keys -T prefix"),
+            (44, b"\x1bOC\x1bOC\x1bOD\x1bODjp", b"./vendor/tmux/build.sh"),
+        ):
+            master, slave = pty.openpty()
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, w, 0, 0))
+            env = dict(os.environ, TERM="xterm-256color", LC_ALL="C.UTF-8", KAEL_NO_MOTION="1")
+            with subprocess.Popen([KAEL, "tmux"], stdin=slave, stdout=slave, stderr=slave, env=env) as proc:
+                try:
+                    output = bytearray()
+                    deadline = time.monotonic() + 4
+                    while proc.poll() is None and time.monotonic() < deadline:
+                        if select.select([master], [], [], 0.1)[0]:
+                            output.extend(os.read(master, 65536))
+                        if keys and b"tmux" in output:
+                            os.write(master, keys)
+                            keys = None
+                    self.assertEqual(proc.poll(), 0, output[-400:])
+                    self.assertIn(expected, output.split(b"\x1b[?1049l")[-1])
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                    os.close(slave)
+                    os.close(master)
 
     def test_search_and_print_only(self):
         for h, w in ((28, 108), (14, 44)):
@@ -130,8 +191,8 @@ class BrowserTest(unittest.TestCase):
             self.assertTrue(all(item.strip() for item in entry["examples"]))
         git = next(e for e in entries if e["name"] == "git")
         self.assertIn("git log", git["topics"])
-        self.assertIn("--pane", subprocess.check_output([KAEL, "--help-for", "kael-tmux task run"], text=True))
-        self.assertIn("kael-tmux task", subprocess.check_output([KAEL, "--list", "--", "--pane"], text=True))
+        self.assertIn("--pane", subprocess.check_output([KAEL, "--help-for", "tmux task run"], text=True))
+        self.assertIn("tmux task", subprocess.check_output([KAEL, "--list", "--", "--pane"], text=True))
         self.assertNotEqual(subprocess.run([KAEL, "--help-for", "git log --all"],
                                            capture_output=True).returncode, 0)
 

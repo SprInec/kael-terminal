@@ -99,6 +99,7 @@ exec zsh -l
 | 操作 | 按键 |
 | --- | --- |
 | 搜索命令名、示例、用途或参数 | `/` 输入，`Enter` 确认，`Ctrl+U` 清空，`Tab` 切换分类 |
+| 浏览命令树 | 默认折叠。空格切换，`→` 展开或进入子项，`←` 折叠或返回父项。用 `kael tmux 快捷键` 直达速查页 |
 | 展开完整条目 | `Enter` 打开或返回，`↑↓`、`j/k` 滚动，`PgUp/PgDn` 翻页，`Home/End` 跳转 |
 | 选择示例 | 详情页用 `[`、`]` 切换，`p` 退出并打印当前示例。不会执行示例 |
 | 查询本机帮助 | 支持的条目按 `h` 切换帮助和内置说明，按 `t` 筛选子命令，`←/→` 切换主题 |
@@ -108,6 +109,7 @@ exec zsh -l
 
 ```sh
 kael gitoui
+kael Linux        # 浏览 Linux 常用命令、参数与示例
 kael --list -- --headless
 kael --json | jq '.[].examples[]'
 kael --help-for 'git log'

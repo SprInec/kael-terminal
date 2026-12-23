@@ -99,6 +99,7 @@ Run `kael` in a fresh Zsh or `./bin/kael` in the checkout. The Chinese-language 
 | Action | Keys |
 | --- | --- |
 | Search names, examples, options and descriptions | `/` to type, `Enter` to confirm, `Ctrl+U` to reset, `Tab` to switch groups |
+| Browse commands | Branches start collapsed. Space toggles a branch, `→` expands or enters it, and `←` collapses it or selects its parent. Run `kael tmux 快捷键` for the shortcut guide |
 | Open the full entry | `Enter` to open or return, arrows or `j/k` to scroll, `PgUp/PgDn` to page, `Home/End` to jump |
 | Select an example | Use `[` and `]` in details. Press `p` to exit and print the selected example without executing it |
 | Read local help | On supported entries use `h` for help, `t` to filter subcommands and left/right to change topics |
@@ -108,6 +109,7 @@ The built-in guide covers project commands and common third-party options. Reque
 
 ```sh
 kael gitoui
+kael Linux        # Browse common Linux commands, options and examples
 kael --list -- --headless
 kael --json | jq '.[].examples[]'
 kael --help-for 'git log'
