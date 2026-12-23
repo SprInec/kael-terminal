@@ -141,6 +141,12 @@ with tempfile.TemporaryDirectory() as tmp:
         run('inner', 'select-pane', '-T', 'original-title')
         wait_for(lambda rows: 'original-title' in rows[0])
         check_pane_keys()
+        target = run('inner', 'split-window', '-dhP', '-F', '#{pane_id}', 'bash --norc')
+        wait_for(lambda rows: sum('bash' in row for row in rows[1:]) >= 1)
+        keys('-l', "\033[<24;90;5M\033[<24;90;5m\033[200~'/tmp/drop test' \033[201~")
+        wait_for(lambda rows: 'drop test' in run('inner', 'capture-pane', '-pt', target))
+        assert run('inner', 'display', '-p', '#{pane_id}') == target
+        run('inner', 'kill-pane', '-t', target)
         keys('C-b', 'Space')
         wait_for(lambda rows: 'Kael Command Palette' in ''.join(rows))
         keys('keymap')

@@ -181,7 +181,7 @@ done""")
         self.assertIn("name: Tabby Default\n", tabby)
         self.assertIn("colorSchemeMode: dark", tabby)
         plugin = config / "tabby/plugins/node_modules/tabby-tmux-capsule-alignment"
-        for script_name in ("gitoui-icons.js", "codex-input.js", "codex-meters.js"):
+        for script_name in ("gitoui-icons.js", "codex-input.js", "codex-meters.js", "file-drop.js"):
             self.assertTrue((plugin / script_name).is_file())
         gitoui = (config / "gitoui/config.toml").read_text()
         self.assertIn('theme = "kael-tmux"', gitoui)

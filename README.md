@@ -326,6 +326,8 @@ kael-tmux -V
 
 运行 `tabby`，默认配置会打开 `/usr/bin/zsh -l`。终端使用 xterm Canvas、固定的 `Tabby Default` 深色配色、下划线光标和 Sixel。Kael 字体提供彩色工具图标及 tmux、Yazi、Neovim 使用的字形，普通字符可由 Liberation Mono 显示。通过 `Ctrl+,` 打开设置。[Tabby 配置](config/tabby/config.yaml)
 
+从文件管理器把文件、图片或目录拖到目标窗格，即可在当前光标处插入本地绝对路径。多选时按拖入顺序用空格分隔，含空格或特殊字符的路径会自动加引号。拖放不会自动按回车，也不会上传文件。已有桌面安装可运行 `./install.sh --only file-drop`，重启 Tabby，并在已有 tmux 会话中运行 `tmux source-file ~/.config/tmux/independent-borders.conf`。
+
 | 按键 | 操作 |
 | --- | --- |
 | `Ctrl+Shift+T` / `Ctrl+Shift+W` | 新建／关闭标签页 |

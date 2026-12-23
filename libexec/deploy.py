@@ -392,6 +392,11 @@ def apply(args):
                  file.target in handbook or
                  file.target in (XDG_CONFIG / "tmux/palette.py", XDG_CONFIG / "tmux/monitor.py") or
                  plugin_dir in file.target.parents]
+    elif args.only == "file-drop":
+        plugin = TABBY / "plugins/local/tabby-tmux-capsule-alignment"
+        targets = {plugin / "index.js", plugin / "file-drop.js",
+                   XDG_CONFIG / "tmux/independent-borders.conf"}
+        files = [file for file in files if file.target in targets]
     elif args.only == "blink-icons":
         targets = {XDG_CONFIG / "nvim/lua/plugins/kael-statusline.lua",
                    XDG_CONFIG / "nvim/lua/kael/blink-icons.json",
@@ -675,7 +680,7 @@ def main():
     parser.add_argument("--force", action="store_true", help="回滚时允许覆盖后来修改过的配置")
     parser.add_argument("--tabby-modules", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tudo-official", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--only", choices=("tmux-sessionx", "completion", "blink-icons", "shortcuts", "kael"),
+    parser.add_argument("--only", choices=("tmux-sessionx", "completion", "blink-icons", "shortcuts", "kael", "file-drop"),
                         help="仅部署指定组件及其配置")
     parser.add_argument("--incremental", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--bootstrap", action="store_true", help=argparse.SUPPRESS)

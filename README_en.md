@@ -320,6 +320,8 @@ kael-tmux -V
 
 Run `tabby` to open the default `/usr/bin/zsh -l` profile. It uses xterm Canvas, the dark `Tabby Default` scheme, an underline cursor, and Sixel. The Kael font supplies color icons and glyphs used by tmux, Yazi, and Neovim. Liberation Mono renders ordinary characters when needed. Press `Ctrl+,` to open Settings. [Tabby configuration](config/tabby/config.yaml)
 
+Drag files, images, or directories from your file manager into the target pane to insert their local absolute paths at the cursor. Multiple paths are separated by spaces in drop order. Paths with spaces or special characters are quoted. Dropping items does not press Enter or upload files. For existing desktop installations, run `./install.sh --only file-drop`, restart Tabby, and run `tmux source-file ~/.config/tmux/independent-borders.conf` inside existing tmux sessions.
+
 | Key | Action |
 | --- | --- |
 | `Ctrl+Shift+T` / `Ctrl+Shift+W` | Open or close a tab |
