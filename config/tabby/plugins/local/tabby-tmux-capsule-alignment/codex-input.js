@@ -396,7 +396,14 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames, frameAt)
             if (cell.getChars() !== '›') continue;
             if (color !== composer || prompt(x, top, color)) return true;
         }
-        if (color === composer) return false;
+        if (color === composer) {
+            // Attachments add several rows above the prompt. Follow the blank
+            // left margin even when only one thumbnail row is being repainted.
+            for (let row = y; matches(x, row, color); row++) {
+                if (cell.getChars().trim()) return prompt(x, row, color);
+            }
+            return false;
+        }
         const key = [x, top, count, color].join(':');
         if (!clipped.has(key)) clipped.set(key, clippedHistory(x, top, count, color, composer));
         return clipped.get(key);

@@ -60,6 +60,19 @@ test('history gets a continuous tinted background and only the composer gets an 
     assert.deepEqual(render(rows, true), { fills: [0,1,2,3,4,5,6], lines: [] });
 });
 
+test('image preview rows above the composer stay transparent on partial repaints', () => {
+    for (const bg of [input, 0x323232, 0x212121]) {
+        const rows = [[bg], [bg], [bg], [bg], [bg], [bg, '›'], [bg]];
+        assert.deepEqual(render(rows), { fills: [], lines: [[35, 154, 590, 1]] });
+        assert.deepEqual(render(rows, false, [2]), { fills: [], lines: [] });
+        assert.deepEqual(render(rows, true, [2]).fills, [2]);
+        for (const divider of [[bg, '│'], [history], [bg, ' ', 70]]) {
+            rows[3] = divider;
+            assert.deepEqual(render(rows, false, [2]).fills, [2]);
+        }
+    }
+});
+
 test('subdued history chevrons use the same 20% black tint on every row', () => {
     for (const bg of [history, 0x3c3c3c]) {
         const rows = [[bg], [bg, '›', 3, 0x858585, false], [bg], [bg], [bg], [bg]];
