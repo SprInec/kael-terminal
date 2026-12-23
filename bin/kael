@@ -216,6 +216,9 @@ $ kael-tmux splitw -v -l 12
 $ kael-tmux splitw -h -l 35% -c '#{pane_current_path}'
 $ kael-tmux splitw -d -P -F '#{pane_id}' btop
 - -h 左右，-v 上下
+- 直接按 Ctrl+W / Ctrl+S / Ctrl+A / Ctrl+D 向上、下、左、右分屏
+- Alt+W / Alt+S / Alt+A / Alt+D 向上、下、左、右切换焦点
+- Ctrl+Q 直接关闭当前窗格，未保存的内容可能丢失
 - Ctrl+B 再按 % 或 " 分屏，方向键切换
 - z 放大，F 切换浮动
 - -l 行列数或百分比，-t 目标，-c 起始目录

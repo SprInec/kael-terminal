@@ -216,6 +216,14 @@ kael-tmux attach-session -t dev
 
 按 `Ctrl+B`、`Shift+O` 打开 SessionX 弹窗，可模糊搜索并预览会话。当前会话的右侧预览列出窗口和窗格，其他会话还显示近期输出。按 `Enter` 切换；输入新名称后按 `Enter` 可创建会话，按 `?` 切换预览。插件固定在 [vendor/tmux-sessionx/](vendor/tmux-sessionx/) 并随配置部署，无需 TPM；外观和快捷键在 [tmux.conf](config/tmux/tmux.conf) 中设置。
 
+| tmux 直接按键（无需前缀） | 操作 |
+| --- | --- |
+| `Ctrl+W`、`Ctrl+S`、`Ctrl+A`、`Ctrl+D` | 在上、下、左、右新建窗格，沿用当前目录 |
+| `Alt+W`、`Alt+S`、`Alt+A`、`Alt+D` | 聚焦上、下、左、右相邻窗格，到达边缘时停留 |
+| `Ctrl+Q` | 直接关闭当前窗格，未保存的内容可能丢失 |
+
+tmux 会先于窗格内的应用接收这些按键。使用旧版 Tabby 配置时，请在快捷键设置中清除同名绑定。
+
 | 按 `Ctrl+B` 后再按 | 操作 |
 | --- | --- |
 | `c`、`n` 或 `p` | 新建窗口，或切换到下一个／上一个窗口 |
@@ -303,8 +311,6 @@ kael-tmux -V
 | `Alt+1` 至 `Alt+0` | 选择第 1 至第 10 个标签页 |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | 复制／粘贴 |
 | `Ctrl+Alt+F` / `Ctrl+Shift+P` | 搜索终端输出／打开命令选择器 |
-| `Ctrl+D`、`Ctrl+S`、`Ctrl+A`、`Ctrl+W` | 在右、下、左、上方分割 Tabby 窗格 |
-| `Alt+W`、`Alt+A`、`Alt+S`、`Alt+D` | 在 Tabby 窗格间切换焦点 |
 | `Ctrl+Alt+Enter` | 最大化或恢复当前 Tabby 窗格 |
 
 Tabby Canvas 默认启用液态光标。下划线两端平直。移动一两格时光标轻微伸缩。跨行、远距离移动和跨 tmux 分屏时，光标快速接近落点，拖影沿光标轮廓弹性收拢，抵达目标后恢复窗格裁剪。程序可以请求下划线、竖线或方块，启用光标闪烁时采用 1.8 秒呼吸周期。失焦、系统开启减少动态效果、独立全屏编辑器或识别到 Vim 标题时使用原生光标。将 `config.yaml` 中的 `kaelEffects.liquidCursor` 设为 `false` 并重启 Tabby 可单独关闭。
@@ -614,7 +620,7 @@ tudo
 | Gitoui 图片只显示文本或不可用 | 在 tmux 中查询 `#{image_support}`、`#{client_termfeatures}`；Tabby 应有 `sixel`。Gitoui 可用 `--graph-renderer ascii` 查看文本图 |
 | Neovim 未加载 LazyVim 或语言功能 | 检查 `nvim --version`、`tree-sitter --version`、`:Lazy`、`:checkhealth` 和 `:Mason`。有自定义 Neovim 配置时先检查部署预览 |
 | Tabby 第三方插件缺失 | 退出 Tabby 后运行桌面 `./bootstrap.sh`，再用 `./install.sh doctor` 检查链接与插件文件 |
-| TUI 收不到某个组合键 | 在 Tabby **设置 → 快捷键**检查按键是否已绑定。例如 `Ctrl+S` 用于向下分屏，`Ctrl+Alt+Space` 用于切换窗口显示。调整冲突项后再试 |
+| TUI 收不到某个组合键 | 在 Tabby **设置 → 快捷键**检查按键是否已绑定。例如 Tabby 用 `Ctrl+Alt+Space` 切换窗口显示，tmux 用 `Ctrl+S` 向下分屏。调整冲突项后再试 |
 | 下载校验失败 | 检查网络和下载地址，确认架构及清单中的 SHA-256 后重试。已校验的缓存包会复用 |
 
 ## 许可证

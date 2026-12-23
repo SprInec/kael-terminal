@@ -143,22 +143,14 @@ hotkeys:
   tab-18: []
   tab-19: []
   tab-20: []
-  split-right:
-  - Ctrl-D
-  split-bottom:
-  - Ctrl-S
-  split-left:
-  - Ctrl-A
-  split-top:
-  - Ctrl-W
-  pane-nav-right:
-  - Alt-D
-  pane-nav-down:
-  - Alt-S
-  pane-nav-up:
-  - Alt-W
-  pane-nav-left:
-  - Alt-A
+  split-right: []
+  split-bottom: []
+  split-left: []
+  split-top: []
+  pane-nav-right: []
+  pane-nav-down: []
+  pane-nav-up: []
+  pane-nav-left: []
   pane-nav-previous:
   - Ctrl-Alt-[
   pane-nav-next:
@@ -178,8 +170,7 @@ hotkeys:
   pane-decrease-vertical: []
   pane-increase-horizontal: []
   pane-decrease-horizontal: []
-  close-pane:
-  - Ctrl-Q
+  close-pane: []
   switch-profile:
   - Ctrl-Alt-T
   profile-selector:

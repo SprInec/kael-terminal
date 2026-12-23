@@ -216,6 +216,14 @@ The first command creates or attaches to `dev`. Detach with `Ctrl+B`, then `d`. 
 
 Press `Ctrl+B`, then `Shift+O` to open the SessionX popup and fuzzy-search sessions with previews. The preview lists windows and panes for the current session, and recent output for other sessions. Press `Enter` to switch; type a new name and press `Enter` to create a session, or press `?` to toggle the preview. The plugin is pinned in [vendor/tmux-sessionx/](vendor/tmux-sessionx/) and deployed with the configuration, without TPM. Its appearance and shortcut are set in [tmux.conf](config/tmux/tmux.conf).
 
+| Direct tmux shortcuts | Action |
+| --- | --- |
+| `Ctrl+W`, `Ctrl+S`, `Ctrl+A`, `Ctrl+D` | Split above, below, left or right in the current directory |
+| `Alt+W`, `Alt+S`, `Alt+A`, `Alt+D` | Focus the pane above, below, left or right without wrapping |
+| `Ctrl+Q` | Immediately close the focused pane. Unsaved work may be lost |
+
+tmux handles these keys before the running application. Clear any matching shortcuts in older Tabby profiles.
+
 | Press after `Ctrl+B` | Action |
 | --- | --- |
 | `c`, `n`, or `p` | Create a window, or switch to the next or previous one |
@@ -303,8 +311,6 @@ Run `tabby` to open the default `/usr/bin/zsh -l` profile. It uses xterm Canvas,
 | `Alt+1` through `Alt+0` | Select tabs 1 through 10 |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy or paste |
 | `Ctrl+Alt+F` / `Ctrl+Shift+P` | Search terminal output or open the command selector |
-| `Ctrl+D`, `Ctrl+S`, `Ctrl+A`, `Ctrl+W` | Split the Tabby pane right, down, left, or up |
-| `Alt+W`, `Alt+A`, `Alt+S`, `Alt+D` | Move focus among Tabby panes |
 | `Ctrl+Alt+Enter` | Maximize or restore the current Tabby pane |
 
 Tabby Canvas enables a liquid cursor by default. The underline has square ends. One or two cells of movement produce a slight stretch. On line changes, longer moves and tmux pane switches, the cursor approaches its target quickly while a trail follows its shape and fades. Pane clipping resumes on arrival. Applications can request an underline, bar or block. Blinking uses a 1.8-second breathing cycle. Unfocused terminals, reduced motion, standalone alternate screens and detected Vim pane titles use the native cursor. Set `kaelEffects.liquidCursor` to `false` in `config.yaml` and restart Tabby to disable it.
@@ -614,7 +620,7 @@ Run `./uninstall.sh --dry-run` in the checkout to preview, then `./uninstall.sh`
 | Gitoui image rendering is unavailable | Check `#{image_support}` and `#{client_termfeatures}` in tmux. Tabby should report `sixel`. Gitoui supports `--graph-renderer ascii` for a text graph |
 | LazyVim or a language feature is missing | Check `nvim --version`, `tree-sitter --version`, `:Lazy`, `:checkhealth`, and `:Mason`. Review the deployment preview if you already have a custom Neovim configuration |
 | A third-party Tabby plugin is missing | Quit Tabby and run desktop `./bootstrap.sh`. Then use `./install.sh doctor` to check links and plugin files |
-| A TUI misses a key combination | Open Tabby's **Settings → Hotkeys** to check for conflicts. For example, `Ctrl+S` splits the pane below and `Ctrl+Alt+Space` toggles window visibility. Change the conflicting binding and try again |
+| A TUI misses a key combination | Open Tabby's **Settings → Hotkeys** to check for conflicts. Tabby uses `Ctrl+Alt+Space` to toggle visibility and tmux uses `Ctrl+S` to split below. Change the conflicting binding and try again |
 | A download fails verification | Confirm the network, URL, architecture, and expected SHA-256 in the manifest and retry. The installer reuses verified cache entries |
 
 ## License

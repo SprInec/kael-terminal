@@ -38,6 +38,26 @@ def wait_for(predicate):
     raise AssertionError([r.strip(' │') for r in rows if r.strip(' │')][-8:])
 
 
+def check_pane_keys():
+    def active():
+        return run('inner', 'display', '-p', '#{pane_id}')
+
+    original = active()
+    for key, opposite, edge in [('w', 's', 'top'), ('s', 'w', 'bottom'),
+                                ('a', 'd', 'left'), ('d', 'a', 'right')]:
+        keys('C-' + key)
+        wait_for(lambda rows: active() != original)
+        new = active()
+        assert run('inner', 'display', '-p', '#{pane_at_' + edge + '}') == '1'
+        assert run('inner', 'display', '-p', '#{pane_current_path}') == str(config)
+        keys('M-' + opposite)
+        wait_for(lambda rows: active() == original)
+        keys('M-' + key)
+        wait_for(lambda rows: active() == new)
+        keys('M-' + key, 'C-q')
+        wait_for(lambda rows: run('inner', 'list-panes', '-F', '#{pane_id}') == original)
+
+
 def check_progress():
     # Keep a single foreground process alive. A title acknowledges each write
     # without adding a newline that would clear inferred inline progress.
@@ -120,6 +140,7 @@ with tempfile.TemporaryDirectory() as tmp:
         run('inner', 'send-keys', 'echo preview-marker', 'Enter')
         run('inner', 'select-pane', '-T', 'original-title')
         wait_for(lambda rows: 'original-title' in rows[0])
+        check_pane_keys()
         # A half-filled transfer keeps the normal idle colour on the remaining border.
         run('inner', 'send-keys', r"printf '\033]9;4;1;50\007'", 'Enter')
         def transfer_visible(rows):
