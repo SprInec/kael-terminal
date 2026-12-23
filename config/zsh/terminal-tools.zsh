@@ -124,6 +124,14 @@ fi
 if (( $+commands[starship] )); then
   export STARSHIP_CONFIG="${STARSHIP_CONFIG:-$_kael_config/starship.toml}"
   eval "$(starship init zsh)"
+  # Only explain needs a dynamic legend. Keep prompt rendering native.
+  starship() {
+    if [[ ${1-} == explain && -r "$_kael_config/starship/git-host.py" ]]; then
+      python3 "$_kael_config/starship/git-host.py" "$@"
+    else
+      command starship "$@"
+    fi
+  }
   if [[ -n ${TMUX_PANE-} && ( ${TMUX-} == */kael-borders,* || ${TMUX-} == */kael-borders-sixel,* ) ]]; then
     _kael_tmux_set_prompt_failure() {
       local failed=$1

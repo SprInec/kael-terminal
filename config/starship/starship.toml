@@ -342,4 +342,4 @@ require_repo = true
 shell = ['sh']
 format = '([$output]($style)  )'
 style = 'bold red'
-description = '当前分支跟踪远端的 GitHub / GitLab 图标'
+description = 'Git 图例'
