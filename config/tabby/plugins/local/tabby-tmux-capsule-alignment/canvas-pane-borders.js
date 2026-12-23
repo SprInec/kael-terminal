@@ -60,6 +60,13 @@ function attachPaneBorders(terminal) {
 
     return {
         dispose: () => subscription.dispose(),
+        // Single-cell lookup for context outside the current repaint.
+        frameAt(x, y) {
+            const buffer = service.buffer;
+            if (buffer.ydisp !== buffer.ybase || x < 0 || x >= terminal.cols) return;
+            const line = buffer.lines.get(buffer.ydisp + y);
+            if (line?.getBg?.(x) & extendedFlag) return frames.get(line._extendedAttrs?.[x]);
+        },
         visibleFrames(first, last) {
             const result = new Map();
             const buffer = service.buffer;

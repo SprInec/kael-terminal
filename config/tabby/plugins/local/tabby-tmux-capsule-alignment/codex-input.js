@@ -317,7 +317,7 @@ function attachCodexRipples(term, settings = {}) {
 
 // xterm clears the dirty rows before painting background runs. Leave the
 // original surface exposed and let its foreground pass draw all text.
-function withCodexInput(term, layer, dimensions, draw, ripples, frames) {
+function withCodexInput(term, layer, dimensions, draw, ripples, frames, frameAt) {
     const buffer = term.buffer?.active;
     const fill = layer._fillCells;
     if (!fill || !buffer?.getNullCell || term.hasSelection?.()) return draw();
@@ -355,6 +355,12 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames) {
     }
     function clippedHistory(x, top, count, color, composer) {
         if (underTabs(x, top, count)) return true;
+        // A float can cover the composer while the chevron has scrolled
+        // above the tiled title. The title and float may both be outside
+        // the dirty rows, so read their OSC attributes from the buffer.
+        const title = top >= 0 && frameAt?.(x, top);
+        const tiled = title?.edges?.[1] && !title.floating &&
+            frameAt(x - 1, top + 1)?.edges[2] && frameAt(x + count, top + 1)?.edges[2];
         // In a zoomed pane the block can start directly below the pane title.
         // Table rows may have dim margins. Look for normal ink in the same
         // block's padding, even when only a table row is being repainted.
@@ -369,6 +375,11 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames) {
             if (!cell.getChars().trim() && cell.isFgRGB() && cell.getFgColor() === foreground) defaultInk = true;
         }
         for (; row < term.rows; row++) {
+            if (tiled && defaultInk) {
+                const edge = frameAt(x, row);
+                if (edge?.floating) return true;
+                if (edge?.edges[0] || edge?.edges[1]) break;
+            }
             if (prompt(x, row, composer) && defaultInk) return true;
             if (/[─┌└╭╰]/u.test(cell.getChars())) break;
             const text = buffer.getLine(buffer.viewportY + row)?.translateToString?.(true, x, x + count);

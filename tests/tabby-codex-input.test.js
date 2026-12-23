@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { withCodexInput } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/codex-input');
 
-function render(rows, selected = false, dirty = rows.map((_, y) => y), metrics, frames) {
+function render(rows, selected = false, dirty = rows.map((_, y) => y), metrics, frames, frameAt) {
     const fills = [], lines = [];
     const ctx = {
         createLinearGradient() {
@@ -41,7 +41,7 @@ function render(rows, selected = false, dirty = rows.map((_, y) => y), metrics, 
             ctx.fillStyle = '#' + rows[y][0].toString(16);
             layer._fillCells(rows[y][2] ?? 3, y, 60, 1);
         }
-    }, undefined, frames);
+    }, undefined, frames, frameAt);
     assert.equal(layer._fillCells, fill);
     return { fills, lines };
 }
@@ -478,6 +478,28 @@ test('only the composer chevron shrinks and shifts right without changing stroke
         }, { promptGlow: (x, y) => x === 3 && y === 1 ? 0.7 : 0 });
         assert.deepEqual(calls.slice(-2), [[stroke, 'rgba(194, 205, 201, 0.3)', 1],
             [stroke, 'rgba(174, 219, 204, 0.5)', 0.7]]);
+    }
+});
+
+test('a float below clipped history hides the composer even outside the dirty row', () => {
+    const title = { edges: [null, { mask: 3 }, null] };
+    const side = { edges: [null, null, { mask: 12 }] };
+    for (const bg of [history, 0x3c3c3c]) {
+        const rows = [[0], [bg, ' ', 3, 0x858585], [bg], [0], [0], [0]];
+        const frames = new Map([
+            [0, new Map([[3, title]])],
+            [1, new Map([[2, side], [63, side]])],
+            [5, new Map([[3, { ...title, floating: true }]])],
+        ]);
+        const paint = y => render(rows, false, [y], undefined, new Map(), (x, row) => frames.get(row)?.get(x));
+        for (const y of [1, 2]) {
+            assert.deepEqual(paint(y), { fills: [], lines: [[tint, 30, y * 24, 600, 24]] });
+        }
+        frames.set(4, new Map([[3, title]]));
+        assert.deepEqual(paint(2).fills, [2]); // A different pane below.
+        frames.delete(4);
+        frames.get(1).delete(63);
+        assert.deepEqual(paint(2).fills, [2]); // An ordinary partial-width fill.
     }
 });
 

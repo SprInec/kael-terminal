@@ -1,11 +1,28 @@
 local M = {}
 
+-- The Codex Sixel launcher hides TMUX and TMUX_PANE from its children.
+-- Match the editor's actual tty, never the server's currently focused pane.
+local function sixel_pane(tmux)
+  local tty = vim.uv.fs_readlink("/proc/self/fd/0")
+  if not tty or not tty:match("^/dev/pts/%d+$") then
+    return
+  end
+  local result = vim.system({
+    tmux, "-N", "-L", "kael-borders-sixel", "list-panes", "-a", "-F", "#{pane_tty} #{pane_id} #{socket_path}",
+  }, { text = true, timeout = 200 }):wait()
+  if result.code == 0 then
+    for line in result.stdout:gmatch("[^\n]+") do
+      local device, pane, socket = line:match("^(%S+) (%%%d+) (.+)$")
+      if device == tty then
+        return socket, pane
+      end
+    end
+  end
+end
+
 local function tmux_writer()
   local socket = (vim.env.TMUX or ""):match("^(.+),%d+,%d+$")
   local pane = vim.env.TMUX_PANE
-  if not socket or not pane or not pane:match("^%%%d+$") then
-    return
-  end
 
   local data = vim.env.XDG_DATA_HOME or vim.fn.expand("~/.local/share")
   local tmux = vim.env.KAEL_TMUX_BIN or (data .. "/kael-terminal/bin/tmux")
@@ -13,6 +30,13 @@ local function tmux_writer()
     tmux = vim.fn.exepath("tmux")
   end
   if tmux == "" then
+    return
+  end
+
+  if not vim.env.TMUX and not pane and vim.env.TERM == "tmux-sixel" then
+    socket, pane = sixel_pane(tmux)
+  end
+  if not socket or not pane or not pane:match("^%%%d+$") then
     return
   end
 
