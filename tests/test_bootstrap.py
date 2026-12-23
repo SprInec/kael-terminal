@@ -193,6 +193,24 @@ chmod +x "$1"
         self.assertEqual((self.home / "events").read_text().splitlines(),
                          ["update", "install", "installed"])
 
+    def test_uninstall_keeps_plugin_replaced_by_directory(self):
+        self.bootstrap()
+        modules = self.home / ".config/tabby/plugins/node_modules"
+        plugin = modules / "tabby-background"
+        other = modules / "tabby-highlight"
+        self.assertTrue(plugin.is_symlink())
+        plugin.unlink()
+        plugin.mkdir()
+        local = plugin / "package.json"
+        local.write_text('{"version":"local"}')
+
+        for option in ("--dry-run", "--no-tui"):
+            output = subprocess.check_output([ROOT / "uninstall.sh", option],
+                                             env=self.env, text=True)
+            self.assertIn(f"保留本地修改 {plugin}", output)
+            self.assertEqual(local.read_text(), '{"version":"local"}')
+            self.assertEqual(other.is_symlink(), option == "--dry-run")
+
     def test_uninstall_restores_initial_config_and_preserves_local_edits(self):
         original = self.home / ".config/gitoui/config.toml"
         original.parent.mkdir(parents=True)

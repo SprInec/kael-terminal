@@ -77,6 +77,10 @@ class File:
             temporary.replace(self.target)
 
 
+class UnsupportedFileType(ValueError):
+    """A deployment path contains a directory or special file."""
+
+
 def read_file(path):
     try:
         mode = path.lstat().st_mode
@@ -85,7 +89,7 @@ def read_file(path):
     if stat.S_ISLNK(mode):
         return File(path, link=os.readlink(path))
     if not stat.S_ISREG(mode):
-        raise ValueError(f"部署目标不是普通文件或链接：{path}")
+        raise UnsupportedFileType(f"部署目标不是普通文件或链接：{path}")
     return File(path, path.read_bytes(), stat.S_IMODE(mode))
 
 
@@ -493,7 +497,12 @@ def uninstall(dry_run):
 
     changes = []
     for target, (backup, entry) in first.items():
-        current = read_file(target)
+        try:
+            current = read_file(target)
+        except UnsupportedFileType:
+            # A plugin manager may replace a managed link with a real directory.
+            ui.kept.append(("保留本地修改", target))
+            continue
         if file_fingerprint(current) == entry["before"]:
             continue
         if file_fingerprint(current) != latest[target]:
