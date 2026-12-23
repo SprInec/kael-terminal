@@ -167,6 +167,19 @@ def adb_run(device, *args):
             proc.wait()
 
 
+def device_size(size):
+    for unit in ("kb", "mb", "gb", "tb"):
+        size /= 1024
+        if size < 1024 or unit == "tb":
+            precision = 3 if size < 0.01 else 2
+            return f"{size:.{precision}f}".rstrip("0").rstrip(".") + " " + unit
+
+
+def device_time(value):
+    match = re.match(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", value)
+    return match[0] if match else "不可用"
+
+
 def adb_items(mode, target, device):
     if mode == "devices":
         for line in adb_run(device, "devices", "-l").splitlines():
@@ -191,14 +204,21 @@ def adb_items(mode, target, device):
         target = "./" + target
     quoted = "'" + target.replace("'", "'\\''") + "'"
     if mode == "metadata":
-        for line in adb_run(device, "shell", "LC_ALL=C ls -ld " + quoted).splitlines():
-            parts = line.split()
-            if len(parts) >= 5:
-                emit("类型  " + {"d": "目录", "l": "符号链接", "-": "文件"}.get(parts[0][:1], "其他"))
-                if parts[4].isdigit():
-                    emit(f"大小  {int(parts[4]):,} B")
-                emit("权限  " + parts[0])
-                emit("属主  " + parts[2])
+        # Some Android stat versions lack birth time (%w). Keep mtime (%y)
+        # independently available and never substitute inode change time (%z).
+        command = (f"LC_ALL=C ls -ld {quoted} && "
+                   f"{{ stat -c '%y' {quoted} 2>/dev/null; "
+                   f"stat -c '%w' {quoted} 2>/dev/null || true; }}")
+        lines = adb_run(device, "shell", command).splitlines()
+        parts = lines[0].split() if lines else []
+        if len(parts) >= 5:
+            emit("类型  " + {"d": "目录", "l": "符号链接", "-": "文件"}.get(parts[0][:1], "其他"))
+            if parts[4].isdigit():
+                emit("大小  " + device_size(int(parts[4])))
+            emit("权限  " + parts[0])
+            emit("属主  " + parts[2])
+            emit("创建时间  " + device_time(lines[2] if len(lines) > 2 else ""))
+            emit("更改时间  " + device_time(lines[1] if len(lines) > 1 else ""))
         return
     for name in adb_run(device, "shell", ("ls -1Ap " if mode == "hidden" else "ls -1p ") + quoted).splitlines():
         if name.rstrip("/") not in ("", ".", "..") and "/" not in name.rstrip("/"):

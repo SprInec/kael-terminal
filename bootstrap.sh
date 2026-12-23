@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$root/libexec/terminal.sh"
 desktop=1
 terminal=tabby
 dry_run=0
@@ -11,24 +12,37 @@ for argument in "$@"; do
         --incremental) incremental=1; use_apt=0 ;;
         --headless) desktop=0 ;;
         --terminal=tabby) terminal=${argument#*=} ;;
+        --tui) dry_run=1; export KAEL_PLAN_TUI=1 ;;
         --dry-run) dry_run=1 ;;
         --skip-apt) use_apt=0 ;;
         --with-sshub) : ;; # SSHub is now built by default; keep old commands working.
         -h|--help)
-            echo '用法：./bootstrap.sh [--terminal=tabby] [--headless] [--dry-run] [--skip-apt]'
+            ui_header BOOTSTRAP
+            ui_section HELP '安装工具与配置'
+            ui_item '用法：./bootstrap.sh [--terminal=tabby] [--headless] [--dry-run | --tui] [--skip-apt]'
+            ui_item '--headless    跳过桌面、字体与插件'
+            ui_item '--skip-apt    使用已安装的系统依赖'
+            ui_item '--dry-run     打印计划，不执行安装'
+            ui_item '--tui         分页浏览计划，不执行安装'
             exit 0
             ;;
-        *) echo "未知参数：$argument" >&2; exit 2 ;;
+        *) ui_error "未知参数：$argument"; exit 2 ;;
     esac
 done
 
+if (( incremental )); then ui_header UPDATE; else ui_header BOOTSTRAP; fi
 machine=$(uname -m)
+mode=Tabby
+(( desktop )) || mode=Headless
+intent=执行
+(( !dry_run )) || intent=预览
+ui_section HOST "$intent  /  $mode  /  $machine"
 if [[ $(uname -s) != Linux || $machine != x86_64 && $machine != aarch64 ]]; then
-    echo 'Bootstrap 支持 Ubuntu / Debian 系 Linux 的 x86_64 和 aarch64。' >&2
+    ui_error 'Bootstrap 支持 Ubuntu / Debian 系 Linux 的 x86_64 和 aarch64。'
     exit 1
 fi
 if (( use_apt )) && ! command -v apt-get >/dev/null; then
-    echo '未找到 apt-get。请按 README 手动安装系统依赖，再使用 --skip-apt。' >&2
+    ui_error '未找到 apt-get。请按 README 手动安装系统依赖，再使用 --skip-apt。'
     exit 1
 fi
 
@@ -77,57 +91,109 @@ if (( desktop )); then
     hash=$(cd "$plugins" && sha256sum package.json package-lock.json | sha256sum)
     registry="$data/opt/tabby-plugins-${hash%% *}"
 fi
-if (( incremental && dry_run )); then
-    for component in "${builds[@]}"; do echo "需要构建 $component"; done
-    while read -r tool arch checksum url; do
-        [[ $arch == "$machine" && $tool != tabby ]] || continue
-        [[ -d $data/opt/$tool-$checksum ]] || echo "检查工具 $tool"
-    done < "$release_manifest"
-    if [[ $("$data/bin/codex" --version 2>/dev/null || :) != "codex-cli $codex_version" ]]; then
-        echo "需要安装 Codex CLI $codex_version"
+# Share the exact preview with the optional file browser, without a temp file.
+plan_item() {
+    KAEL_PLAN_ITEMS+="$1 $2"$'\n'
+}
+
+if (( dry_run )); then
+    export KAEL_PLAN_ITEMS=''
+    ui_section PLAN '系统依赖与工具'
+    if (( use_apt )); then
+        for package in "${packages[@]}"; do plan_item APT "$package"; done
+        if (( ui_tty )); then
+            ui_item "APT  /  ${#packages[@]} 个软件包"
+            printf '%s\n' "${packages[*]}" | fold -s -w "$((ui_cols > 12 ? ui_cols - 6 : 20))" | sed 's/^/    /'
+        else
+            printf 'APT 依赖：%s\n' "${packages[*]}"
+        fi
     fi
-    if [[ -n ${registry:-} ]]; then
+    while read -r tool arch checksum url; do
+        [[ $arch == "$machine" ]] || continue
+        if [[ $tool == tabby ]] && (( !desktop || !use_apt )); then continue; fi
+        if (( incremental )) && [[ -d $data/opt/$tool-$checksum ]]; then continue; fi
+        plan_item 工具 "$tool  $url"
+        if (( incremental )); then
+            ui_item "检查工具 $tool"
+        elif (( ui_tty )); then
+            version_path=${url%/*}
+            printf '    %-12s %s\n' "$tool" "${version_path##*/}"
+        else
+            printf '%s %s\n' "$tool" "$url"
+        fi
+    done < "$release_manifest"
+    if (( !incremental )); then
+        ui_item "优先复用 Rust/Cargo $rust_minimum+，否则自动安装 Kael 专用工具链 $rust_version。"
+    fi
+    for component in "${builds[@]}"; do
+        plan_item 构建 "$component"
+        ui_item "需要构建 $component"
+    done
+    if (( !incremental )) || [[ $("$data/bin/codex" --version 2>/dev/null || :) != "codex-cli $codex_version" ]]; then
+        plan_item 安装 "Codex CLI $codex_version"
+        ui_item "需要安装 Codex CLI $codex_version"
+    fi
+    if [[ -n $registry ]]; then
         if [[ -d $registry ]]; then
             deploy_args+=(--tabby-modules "$registry/node_modules")
         else
-            echo '需要安装 Tabby 插件依赖'
+            plan_item 安装 'Tabby 插件依赖'
+            ui_item '需要安装 Tabby 插件依赖'
         fi
     fi
     exec "$root/install.sh" --dry-run "${deploy_args[@]}"
 fi
-if (( dry_run )); then
-    if (( use_apt )); then
-        printf 'APT 依赖：%s\n' "${packages[*]}"
-    fi
-    awk -v machine="$machine" -v desktop="$desktop" \
-        '$2 == machine && ($1 != "tabby" || desktop) { print $1, $4 }' "$release_manifest"
-    printf '优先复用 Rust/Cargo %s+，否则自动安装 Kael 专用工具链 %s。\n' "$rust_minimum" "$rust_version"
-    printf '构建定制 tmux、Gitoui 和 SSHub，安装 Codex %s。\n' "$codex_version"
-    exec "$root/install.sh" --dry-run "${deploy_args[@]}"
-fi
 
-stage='安装系统依赖'
-trap 'status=$?; if (( BASH_SUBSHELL == 0 )); then printf "安装失败（%s，退出码 %s）。\n" "$stage" "$status" >&2; fi; exit "$status"' ERR
+# Keep APT's authentication checks and refuse removals, including for local debs.
+apt_install() {
+    local status
+    "${sudo_cmd[@]}" apt-get install -y --no-remove -o Acquire::Retries=3 \
+        -o DPkg::Lock::Timeout=60 "$@" || {
+        status=$?
+        ui_error 'APT 安装失败。请检查上方的软件包、软件源或锁错误，修复后重新运行 bootstrap.sh。'
+        ui_error '可用 --dry-run 查看依赖清单。仅在依赖已备齐时使用 --skip-apt（桌面模式还需预装 Tabby）。'
+        return "$status"
+    }
+}
+
+trap 'ui_progress clear' EXIT
+ui_progress 5
+stage='更新 APT 软件包索引'
+trap 'status=$?; if (( BASH_SUBSHELL == 0 )); then ui_error "安装失败（$stage，退出码 $status）。"; fi; exit "$status"' ERR
 if (( use_apt )); then
     if (( EUID != 0 )) && ! command -v sudo >/dev/null; then
-        echo '安装系统依赖需要 sudo。也可在备齐系统依赖后使用 --skip-apt。' >&2
+        ui_error '安装系统依赖需要 sudo。也可在备齐系统依赖后使用 --skip-apt。'
         exit 1
     fi
-    "${sudo_cmd[@]}" apt-get update
-    "${sudo_cmd[@]}" apt-get install -y "${packages[@]}"
+    # An unrelated repository can fail while required packages remain available.
+    ui_section APT "$stage"
+    "${sudo_cmd[@]}" apt-get update -o Acquire::Retries=3 || {
+        status=$?
+        if (( status != 100 )); then
+            ui_error "更新 APT 软件包索引失败（退出码 $status），已停止安装。"
+            exit "$status"
+        fi
+        ui_warning 'apt-get update 返回 100，将尝试使用本机可用的索引安装依赖，索引可能已过期。'
+        ui_warning '如出现 NO_PUBKEY，请按对应软件源的官方说明修复签名密钥。脚本不会修改软件源或关闭签名校验。'
+    }
+    ui_progress 10
+    stage='安装系统依赖'
+    apt_install "${packages[@]}"
 fi
 if [[ " ${builds[*]} " == *" sshub "* ]] && { ! command -v pkg-config >/dev/null || ! pkg-config --exists dbus-1; }; then
-    echo '构建 SSHub 需要 pkg-config 和 libdbus-1-dev。' >&2
+    ui_error '构建 SSHub 需要 pkg-config 和 libdbus-1-dev。'
     exit 1
 fi
 
+ui_progress 20
 stage='检查部署环境'
+ui_section ENV "$stage"
 if ! command -v zsh >/dev/null; then
-    echo '未找到 zsh，请先安装并确保它在 PATH 中。' >&2
+    ui_error '未找到 zsh，请先安装并确保它在 PATH 中。'
     exit 1
 fi
 if (( desktop && !use_apt && !incremental )) && ! command -v tabby >/dev/null; then
-    echo '使用 --skip-apt 时请预装 Tabby，或同时指定 --headless。' >&2
+    ui_error '使用 --skip-apt 时请预装 Tabby，或同时指定 --headless。'
     exit 1
 fi
 
@@ -139,7 +205,7 @@ mkdir -p "$data/bin" "$data/opt" "$cache"
 exec 9>"$data/bootstrap.lock"
 flock 9
 work=$(mktemp -d "$data/.bootstrap.XXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+trap 'ui_progress clear; rm -rf -- "$work"' EXIT
 
 download() {
     local url=$1 expected=$2 archive=$3
@@ -147,11 +213,11 @@ download() {
        printf '%s  %s\n' "$expected" "$archive" | sha256sum --check --status; then
         return
     fi
-    echo "下载 ${url##*/}"
+    ui_item "下载 ${url##*/}"
     curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 \
         --output "$work/download" "$url"
     if ! printf '%s  %s\n' "$expected" "$work/download" | sha256sum --check --status; then
-        echo "SHA-256 校验失败：$url" >&2
+        ui_error "SHA-256 校验失败：$url"
         return 1
     fi
     mv -fT -- "$work/download" "$archive"
@@ -194,12 +260,14 @@ prepare_rust() {
     fi
     export PATH="$bin:$PATH"
     if ! rust_ready; then
-        echo "无法使用 Rust 和 Cargo $rust_version，请检查 $bin。" >&2
+        ui_error "无法使用 Rust 和 Cargo $rust_version，请检查 $bin。"
         return 1
     fi
 }
 
 stage='准备 Rust 和 Cargo'
+ui_progress 25
+ui_section RUST "$stage"
 if [[ " ${builds[*]} " == *" gitoui "* || " ${builds[*]} " == *" sshub "* ]]; then
     prepare_rust
 fi
@@ -219,17 +287,23 @@ install_binary() {
     local -a matches=()
     mapfile -d '' -t matches < <(find "$build" -type f -name "$name" -print0)
     if (( ${#matches[@]} != 1 )); then
-        echo "压缩包中找不到唯一的可执行文件：$name" >&2
+        ui_error "压缩包中找不到唯一的可执行文件：$name"
         return 1
     fi
     install -m 755 "${matches[0]}" "$destination"
 }
 
+ui_section TOOLS '检查工具与下载缓存'
+tool_count=$(awk -v arch="$machine" -v tabby="$((desktop && use_apt))" '
+    $2 == arch && (tabby || $1 != "tabby") {n++} END {print n+0}' "$release_manifest")
+tool_index=0
 while read -r tool architecture checksum url; do
     [[ $architecture == "$machine" ]] || continue
+    if [[ $tool == tabby ]] && (( !desktop || !use_apt )); then continue; fi
+    ui_progress "$((30 + 25 * tool_index / tool_count))"
+    ((++tool_index))
     stage="安装 $tool"
     if [[ $tool == tabby ]]; then
-        (( desktop && use_apt )) || continue
         if [[ $(dpkg-query -W -f='${Version}' tabby-terminal 2>/dev/null || :) == "$tabby_version" ]] &&
            command -v tabby >/dev/null; then
             continue
@@ -238,7 +312,7 @@ while read -r tool architecture checksum url; do
     asset="$cache/${url##*/}"
     if [[ $tool == tabby ]]; then
         download "$url" "$checksum" "$asset"
-        "${sudo_cmd[@]}" apt-get install -y "$asset"
+        apt_install "$asset"
         continue
     fi
 
@@ -299,19 +373,26 @@ if command -v fdfind >/dev/null; then
 fi
 export PATH="$data/bin:$PATH"
 stage='安装 Codex CLI'
+ui_progress 55
+ui_section CLI "$stage"
 if [[ $("$data/bin/codex" --version 2>/dev/null || :) != "codex-cli $codex_version" ]]; then
     npm install --global --prefix "$data" --no-audit --no-fund "@openai/codex@$codex_version"
 fi
 
+build_index=0
 for component in "${builds[@]}"; do
+    ui_progress "$((60 + 20 * build_index / ${#builds[@]}))"
+    ((++build_index))
     stage="构建 $component"
-    echo "$stage"
+    ui_section BUILD "$stage"
     "$root/vendor/$component/build.sh" "$data/bin/$component"
     printf '%s\n' "${fingerprints[$component]}" > "$work/$component.inputs"
     mv -fT "$work/$component.inputs" "$data/bin/$component.inputs"
 done
 if (( desktop )); then
     stage='安装 Tabby 插件'
+    ui_progress 80
+    ui_section TABBY "$stage"
     if [[ ! -d $registry ]]; then
         mkdir "$work/tabby-plugins"
         cp -a "$plugins/package.json" "$plugins/package-lock.json" "$plugins/local" "$work/tabby-plugins/"
@@ -320,10 +401,11 @@ if (( desktop )); then
     fi
     deploy_args+=(--tabby-modules "$registry/node_modules")
 fi
+ui_progress 85
 stage='部署配置'
 "$root/install.sh" "${deploy_args[@]}"
 if (( desktop )); then
-    printf '\n安装完成。新开 %s 或运行 exec zsh -l 加载配置。\n' "$terminal"
+    ui_done "新开 $terminal 或运行 exec zsh -l 加载配置。"
 else
-    printf '\n安装完成。运行 exec zsh -l 加载配置。\n'
+    ui_done "运行 exec zsh -l 加载配置。"
 fi

@@ -29,12 +29,12 @@ _kael_fetch() {
     设备|设备命令|远程|隐藏|属性)
       local -A modes=(设备 devices 设备命令 commands 远程 paths 隐藏 hidden 属性 metadata)
       exec /usr/bin/python3 -IS "$_kael_completion_dir/completion-data.py" adb "$modes[$2]" "$target" "${device[@]}" ;;
-    提交) result=$(command timeout 1 git --no-pager log -8 --format='%h  %s' "$target" --) || return 1 ;;
-    详情) result=$(command timeout 1 git --no-pager show --no-ext-diff --no-textconv --stat -1 --format='%h  %s%n%an · %ar' "$target" -- | command head -n 8) || return 1 ;;
-    目录) result=$(command timeout 1 ls -1p --color=never -- "$target" | command head -n 8) ;;
+    提交) result=$(command timeout 1 git --no-pager log -256 --format='%h  %s' "$target" --) || return 1 ;;
+    详情) result=$(command timeout 1 git --no-pager show --no-ext-diff --no-textconv --stat -1 --format='%h  %s%n%an · %ar' "$target" -- | command head -n 256) || return 1 ;;
+    目录) result=$(command timeout 1 ls -1p --color=never -- "$target" | command head -n 256) ;;
     文件)
       [[ -f $target && ! -L $target && $target:t != (.*|*.pem|*.key|id_*|*credentials*) ]] || return 1
-      result=$(command timeout 1 head -c 2048 -- "$target" | LC_ALL=C command grep -I -m 8 '^') || return 1 ;;
+      result=$(command timeout 1 head -c 65536 -- "$target" | LC_ALL=C command grep -I -m 256 '^') || return 1 ;;
   esac
   print -rN -- "$result"
 }
@@ -122,6 +122,7 @@ _kael_menu() {
   local key part last='' pending='' original=$LBUFFER
   local -a preview oldStyles=("${region_highlight[@]}")
   local -i openMenu=1 showPreview=0 accepted=0 previewMode=-1 pageSize=8 help=0
+  local -i previewOffset=0 mouseEnabled=0
   local notice='' navigation='' position
   local edge=fg=cyan mint=fg=cyan muted=fg=white active=fg=green,bold selected=fg=white,bold gold=fg=yellow
   if [[ ${COLORTERM-} == (truecolor|24bit) || $TERM == (tmux-sixel|*-direct) ]]; then
@@ -131,6 +132,7 @@ _kael_menu() {
     while (( COLUMNS >= 20 && LINES >= 7 )); do
       if [[ $last != "$base$items[index]" ]]; then
         preview=()
+        previewOffset=0
         last=$base$items[index]
       fi
       # Report the filtered selection independently of partial ZLE redraws.
@@ -155,6 +157,15 @@ _kael_menu() {
         _kael_span '没有匹配项' $muted
         zle -R
       fi
+      if (( showPreview && $#preview > pageSize )); then
+        if (( ! mouseEnabled )); then
+          print -rn -- $'\e[?1006h\e[?1000h' > /dev/tty
+          mouseEnabled=1
+        fi
+      elif (( mouseEnabled )); then
+        print -rn -- $'\e[?1000l\e[?1006l' > /dev/tty
+        mouseEnabled=0
+      fi
       if [[ -n $notice ]]; then
         zle -R "$notice"
         notice=''
@@ -176,11 +187,21 @@ _kael_menu() {
         if [[ $part == '[' || $part == O ]]; then
           while read -rk 1 -t 0.05 part; do
             key+=$part
-            [[ $part == [[:alpha:]~] || $#key -gt 12 ]] && break
+            [[ $part == [[:alpha:]~] || $#key -gt 32 ]] && break
           done
         fi
       fi
       case $key in
+        $'\e[<'*)
+          # Consume clicks and releases too, including queued events after a redraw.
+          if (( showPreview )) && [[ $key == $'\e[<'(64|65)';'<->';'<->M ]]; then
+            if [[ $key == $'\e[<65;'* ]]; then
+              (( previewOffset+=3 ))
+            else
+              (( previewOffset=previewOffset>3 ? previewOffset-3 : 0 ))
+            fi
+          fi
+          continue ;;
         '?') (( help=1-help )); continue ;;
         $'\a'|$'\003'|$'\177'|$'\b') return 0 ;;
       esac
@@ -248,6 +269,7 @@ _kael_menu() {
       esac
     done
   } always {
+    (( mouseEnabled )) && print -rn -- $'\e[?1000l\e[?1006l' > /dev/tty
     if [[ -n $navigation ]]; then
       print -rn -- $'\e]777;kael-nav;clear\a' > /dev/tty
     fi

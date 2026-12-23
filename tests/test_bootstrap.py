@@ -2,6 +2,7 @@
 
 import hashlib
 from pathlib import Path
+import platform
 import re
 import subprocess
 import tempfile
@@ -25,7 +26,18 @@ class BootstrapTest(unittest.TestCase):
         self.bin = commands = home / "bin"
         self.env = {"HOME": str(home), "PATH": f"{commands}:/usr/bin:/bin"}
         script(commands / "sudo", 'exec "$@"')
-        script(commands / "apt-get", 'echo "$1" >> "$HOME/events"')
+        script(commands / "apt-get", """
+echo "$1" >> "$HOME/events"
+echo "$*" >> "$HOME/apt-args"
+if [[ $1 == update ]]; then
+    if [[ ${UPDATE_STATUS:-0} == 100 ]]; then
+        echo 'NO_PUBKEY EB3E94ADBE1229CF' >&2
+        echo 'NO_PUBKEY 65ADECD7A7039392' >&2
+    fi
+    exit "${UPDATE_STATUS:-0}"
+fi
+exit "${INSTALL_STATUS:-0}"
+""")
         for name in ("zsh", "pkg-config", "rustc", "cargo"):
             script(commands / name, "exit 0")
         script(commands / "npm", """
@@ -56,17 +68,54 @@ done""")
         (home / "bootstrap.sh").write_text(re.sub(r"checksum=[a-f0-9]{64}", f"checksum={digest}", bootstrap))
         (home / "libexec").mkdir()
         (home / "libexec/releases.tsv").touch()
-        for name in ("install.sh", "libexec/deploy.py", "config"):
+        for name in ("install.sh", "libexec/deploy.py", "libexec/terminal.sh", "libexec/terminal_ui.py", "config"):
             (home / name).symlink_to(ROOT / name)
         script(home / "vendor/tmux/build.sh", "exit 0")
         for name in ("gitoui", "sshub"):
             script(home / f"vendor/{name}/build.sh", 'cargo --version; rustc --version')
 
-    def bootstrap(self, *args, success=True):
+    def bootstrap(self, *args, success=True, expected_code=None):
         result = subprocess.run(["bash", "bootstrap.sh", *args], cwd=self.home,
                                 env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        if expected_code is not None:
+            self.assertEqual(result.returncode, expected_code, result.stderr)
         return result.stdout + result.stderr
+
+    def test_unrelated_repo_errors_allow_dependency_and_tabby_install(self):
+        self.env["UPDATE_STATUS"] = "100"
+        digest = hashlib.sha256((self.home / "installer").read_bytes()).hexdigest()
+        script(self.bin / "dpkg-query", "exit 1")
+        (self.home / "libexec/releases.tsv").write_text(
+            f"tabby {platform.machine()} {digest} https://example.org/tabby.deb\n")
+        output = self.bootstrap()
+        self.assertIn("NO_PUBKEY EB3E94ADBE1229CF", output)
+        self.assertIn("NO_PUBKEY 65ADECD7A7039392", output)
+        self.assertIn("索引可能已过期", output)
+        update, packages, tabby = (self.home / "apt-args").read_text().splitlines()
+        self.assertEqual(update, "update -o Acquire::Retries=3")
+        for command in (packages, tabby):
+            self.assertTrue(command.startswith("install -y --no-remove -o Acquire::Retries=3 "
+                                               "-o DPkg::Lock::Timeout=60 "))
+            self.assertNotIn("--allow", command)
+        self.assertIn("libdbus-1-dev", packages)
+        self.assertTrue(tabby.endswith("/tabby.deb"))
+        self.assertTrue((self.home / ".zshrc").exists())
+
+    def test_install_failure_after_failed_refresh_stops_deployment(self):
+        self.env.update(UPDATE_STATUS="100", INSTALL_STATUS="100")
+        output = self.bootstrap("--headless", success=False, expected_code=100)
+        self.assertIn("安装系统依赖", output)
+        self.assertIn("--dry-run", output)
+        self.assertEqual((self.home / "events").read_text(), "update\ninstall\n")
+        self.assertFalse((self.home / ".zshrc").exists())
+
+    def test_update_interruption_or_permission_failure_is_fatal(self):
+        for code in (1, 130):
+            with self.subTest(code=code):
+                self.env["UPDATE_STATUS"] = str(code)
+                self.bootstrap("--headless", success=False, expected_code=code)
+        self.assertEqual((self.home / "events").read_text(), "update\nupdate\n")
 
     def test_desktop_install_and_repeat(self):
         self.assertIn("Rust/Cargo", self.bootstrap("--dry-run"))

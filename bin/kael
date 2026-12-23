@@ -37,13 +37,14 @@ $ kael --help-for 'git log'
 - h 本机帮助，t 选择子命令，左右键切换帮助主题，Esc 返回
 - Ctrl+U 清空，q 退出，NO_COLOR=1 禁用颜色
 
-./update.sh|从上游快进并增量更新，在项目目录运行|./update.sh [--local] [--config-only] [--headless 或 --terminal=tabby] [--dry-run]
+./update.sh|从上游快进并增量更新，在项目目录运行|./update.sh [--local] [--config-only] [--headless 或 --terminal=tabby] [--dry-run 或 --tui]
 $ ./update.sh --dry-run
 $ ./update.sh
 $ ./update.sh --config-only
 $ ./update.sh --local --dry-run
 $ ./update.sh --headless --config-only
 $ ./update.sh --terminal=tabby
+- --tui 只读浏览计划，Tab 分类，/ 搜索，Enter 详情，q 退出
 - --dry-run 预览更新
 - --local 使用当前工作树，跳过 Git 同步
 - --config-only 只更新配置
@@ -55,10 +56,11 @@ $ ./update.sh --terminal=tabby
 - --config-only 跳过工具构建，仍会同步仓库，配合 --local 可跳过同步
 - -h / --help 查看参数
 
-./uninstall.sh|卸载 Kael 并恢复安装前的配置|./uninstall.sh [--dry-run]
+./uninstall.sh|卸载 Kael 并恢复安装前的配置|./uninstall.sh [--dry-run 或 --tui]
 $ ./uninstall.sh --dry-run
 $ ./uninstall.sh --help
 $ ./uninstall.sh
+- --tui 只读浏览计划，Tab 分类，/ 搜索，Enter 详情，q 退出
 - --dry-run 只预览，省略时执行卸载
 - 保留安装后修改的配置、备份和系统软件包
 - 无参数会实际卸载，先检查预览清单
@@ -66,12 +68,13 @@ $ ./uninstall.sh
 - 修改过的 .zshrc 只移除匹配的托管块
 - 不会删除仓库或个人登录信息，完成后重开终端
 
-./bootstrap.sh|首次安装依赖、工具和项目配置|./bootstrap.sh [--headless] [--terminal=tabby] [--skip-apt] [--dry-run]
+./bootstrap.sh|首次安装依赖、工具和项目配置|./bootstrap.sh [--headless] [--terminal=tabby] [--skip-apt] [--dry-run 或 --tui]
 $ ./bootstrap.sh --dry-run
 $ ./bootstrap.sh
 $ ./bootstrap.sh --terminal=tabby --skip-apt
 $ ./bootstrap.sh --headless --dry-run
 $ ./bootstrap.sh --headless --skip-apt
+- --tui 只读浏览计划，Tab 分类，/ 搜索，Enter 详情，q 退出
 - --terminal=tabby 使用桌面模式
 - --headless 只安装命令行环境
 - --skip-apt 跳过系统包
@@ -82,12 +85,13 @@ $ ./bootstrap.sh --headless --skip-apt
 - --with-sshub 兼容旧命令，现已默认构建
 - -h / --help 查看参数，运行前先退出相关桌面终端
 
-./install.sh|部署配置并备份旧文件|./install.sh [apply] [--headless] [--terminal tabby] [--only tmux-sessionx|completion] [--dry-run]
+./install.sh|部署配置并备份旧文件|./install.sh [apply] [--headless] [--terminal tabby] [--only tmux-sessionx|completion] [--dry-run 或 --tui]
 $ ./install.sh --dry-run
 $ ./install.sh apply
 $ ./install.sh --headless --dry-run
 $ ./install.sh --only tmux-sessionx
 $ ./install.sh --terminal tabby
+- --tui 只读浏览计划，Tab 分类，/ 搜索，Enter 详情，q 退出
 - --only tmux-sessionx 更新会话组件，--only completion 更新补全菜单和按键
 - --terminal tabby 使用桌面模式
 - --headless 跳过桌面

@@ -18,6 +18,9 @@ import tempfile
 import tarfile
 from dataclasses import dataclass
 
+from terminal_ui import Console
+
+ui = Console()
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config"
 HOME = Path.home()
@@ -379,7 +382,7 @@ def apply(args):
         key = str(new.target)
         if file_fingerprint(before) != new.fingerprint():
             if args.incremental and file_fingerprint(before) != known.get(key):
-                print(f"保留本地修改 {new.target}")
+                ui.kept.append(("保留本地修改", new.target))
                 continue
             changes.append((new, before))
         # A shortcut-only patch must not claim ownership of unrelated local settings.
@@ -406,18 +409,18 @@ def apply(args):
 
 
 def write_changes(changes, dry_run, incremental=False):
+    ui.plan((("移除并备份" if new is None else "更新并备份" if before else "添加",
+              (new or before).target) for new, before in changes), dry_run)
     if not changes:
         print("没有需要写入的配置。" if incremental else "配置已是当前版本。")
         return
-    for new, before in changes:
-        action = "移除并备份" if new is None else "更新并备份" if before else "添加"
-        print(f"{action} {(new or before).target}")
     if dry_run:
         return
 
     backup = journal()
     manifest = []
     for index, (new, before) in enumerate(changes):
+        ui.progress(10 + 35 * index // len(changes))
         snapshot = str(index)
         if before is not None:
             File(backup / snapshot, before.content, before.mode, before.link).install()
@@ -425,9 +428,10 @@ def write_changes(changes, dry_run, incremental=False):
                          "before": file_fingerprint(before), "after": file_fingerprint(new)})
     File(backup / "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode(),
          0o600).install()
-    print(f"回滚备份位于 {backup}", flush=True)
+    ui.status("SAVE", f"回滚备份位于 {backup}")
     try:
-        for new, before in changes:
+        for index, (new, before) in enumerate(changes):
+            ui.progress(45 + 50 * index // len(changes))
             if new is None:
                 before.target.unlink()
             else:
@@ -498,7 +502,7 @@ def uninstall(dry_run):
                 if current.content.count(block) == 1:
                     changes.append((target, File(target, current.content.replace(block, b"", 1), current.mode)))
                     continue
-            print(f"保留本地修改 {target}")
+            ui.kept.append(("保留本地修改", target))
             continue
         snapshot = read_file(backup / entry["snapshot"])
         if file_fingerprint(snapshot) != entry["before"]:
@@ -516,18 +520,19 @@ def uninstall(dry_run):
             if path.is_relative_to(DATA) and not path.parent.resolve().is_relative_to(DATA.resolve()):
                 raise ValueError(f"工具路径指向部署目录之外：{path}")
             tools.append(path)
-    for target, snapshot in changes:
-        print(f"{'恢复' if snapshot else '移除'} {target}")
-    for path in tools:
-        print(f"移除工具或缓存 {path}")
+    rows = [("恢复" if snapshot else "移除", target) for target, snapshot in changes]
+    rows.extend(("移除工具或缓存", path) for path in tools)
+    ui.plan(rows, dry_run)
     if dry_run:
         return
-    for target, snapshot in changes:
+    for index, (target, snapshot) in enumerate(changes):
+        ui.progress(10 + 85 * index // len(rows))
         if snapshot:
             File(target, snapshot.content, snapshot.mode, snapshot.link).install()
         else:
             target.unlink(missing_ok=True)
-    for path in tools:
+    for index, path in enumerate(tools, len(changes)):
+        ui.progress(10 + 85 * index // len(rows))
         if path.is_symlink() or path.is_file():
             path.unlink()
         elif path.is_dir():
@@ -562,17 +567,17 @@ def restore(backup, manifest, force, dry_run):
     if conflicts:
         raise ValueError("以下配置部署后已被修改，请先保存它们，或显式使用 --force：\n" +
                          "\n".join(conflicts))
-    for target, snapshot in changes:
-        print(f"{'恢复' if snapshot else '移除'} {target}")
-        if dry_run:
-            continue
+    ui.plan((("恢复" if snapshot else "移除", target) for target, snapshot in changes), dry_run)
+    if dry_run:
+        return
+    for index, (target, snapshot) in enumerate(changes):
+        ui.progress(10 + 85 * index // len(changes))
         if snapshot:
             File(target, snapshot.content, snapshot.mode, snapshot.link).install()
         else:
             target.unlink(missing_ok=True)
-    if not dry_run:
-        File(backup / "restored").install()
-        refresh_fonts(manifest)
+    File(backup / "restored").install()
+    refresh_fonts(manifest)
 
 
 def refresh_fonts(manifest):
@@ -591,7 +596,11 @@ def doctor(headless):
     missing = []
     for command in commands.split():
         executable = shutil.which(command, path=paths)
-        print(f"{command:12s} {executable or '缺失'}")
+        label = f"{command:12s} {executable or '缺失'}"
+        if ui.tty:
+            ui.status("OK" if executable else "--", label, "32" if executable else "33")
+        else:
+            print(label)
         if not executable:
             missing.append(command)
     custom_tmux = location("KAEL_TMUX_BIN", DATA / "bin/tmux")
@@ -603,16 +612,27 @@ def doctor(headless):
             if not (TABBY / "plugins/node_modules" / name / "package.json").is_file():
                 print(f"Tabby 插件   缺失（{name}）")
                 missing.append(name)
+    if missing:
+        ui.status("WARN", f"缺失 {len(missing)} 项", "1;33")
+    else:
+        ui.status("OK", "检查通过", "1;32")
     return int(bool(missing))
 
 
 def main():
-    parser = argparse.ArgumentParser(description="部署、检查或回滚 Kael 终端配置")
+    parser = argparse.ArgumentParser(
+        prog="./install.sh", add_help=False, allow_abbrev=False,
+        usage="./install.sh [apply | doctor | rollback | update | uninstall] [选项]",
+        description="部署、检查或回滚 Kael 终端配置",
+        epilog="只读浏览  ./install.sh --tui  |  检查  ./install.sh doctor",
+    )
+    parser.add_argument("-h", "--help", action="help", help="显示此帮助")
     parser.add_argument("action", nargs="?", default="apply", choices=("apply", "rollback", "doctor", "update", "uninstall"))
     parser.add_argument("--headless", action="store_true", help="跳过桌面终端与字体")
     parser.add_argument("--terminal", choices=("tabby",),
                         help="桌面终端配置（默认：tabby）")
     parser.add_argument("--dry-run", action="store_true", help="预览将变更的文件")
+    parser.add_argument("--tui", action="store_true", help="只读分页预览，不执行部署或回滚")
     parser.add_argument("--force", action="store_true", help="回滚时允许覆盖后来修改过的配置")
     parser.add_argument("--tabby-modules", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tudo-official", action="store_true", help=argparse.SUPPRESS)
@@ -621,16 +641,38 @@ def main():
     parser.add_argument("--incremental", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--bootstrap", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--config-only", action="store_true", help="仅更新配置")
+    if "-h" in sys.argv or "--help" in sys.argv:
+        ui.header("INSTALL")
     args = parser.parse_args()
+    ui.browse = args.tui or os.getenv("KAEL_PLAN_TUI") == "1"
+    if ui.browse:
+        args.dry_run = True
+        os.environ["KAEL_PLAN_TUI"] = "1"
+    titles = {"apply": "INSTALL", "update": "UPDATE", "doctor": "DOCTOR",
+              "rollback": "ROLLBACK", "uninstall": "UNINSTALL"}
+    ui.header("UPDATE" if args.incremental else titles[args.action])
     if args.action == "update":
+        if not args.dry_run:
+            ui.progress(4)
+        os.environ["KAEL_UI_TITLE"] = ui.title
+        sys.stdout.flush()
         update(args)
     if args.action == "doctor":
+        ui.status("SCAN", "检查命令、路径与运行环境")
         return doctor(args.headless)
+
+    operation = {"apply": "增量更新" if args.incremental else "部署配置",
+                 "uninstall": "卸载与恢复", "rollback": "回滚配置"}[args.action]
+    scope = args.only or ("Headless" if args.headless else "Tabby")
+    ui.status("PREVIEW" if args.dry_run else "RUN",
+              operation + (f"  /  {scope}" if args.action == "apply" else ""))
 
     if args.action == "uninstall" and not STATE.exists():
         print("没有活动的 Kael 部署记录，未移除文件。")
         return 0
     if not args.dry_run:
+        ui.base = 85 if args.bootstrap else 5 if args.incremental else 0
+        ui.progress(0)
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     build_lock = nullcontext()
     if args.action == "uninstall" and not args.dry_run and (DATA / "bootstrap.lock").exists():
@@ -648,11 +690,22 @@ def main():
         else:
             manifest = latest_backup()
             restore(manifest.parent, json.loads(manifest.read_bytes()), args.force, args.dry_run)
+    if args.dry_run:
+        ui.status("END", "预览结束，未执行变更。")
+    elif args.action != "uninstall":
+        ui.status("OK", operation + "完成", "1;32")
     return 0
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        result = main()
+        ui.finish(result == 0)
+        sys.exit(result)
     except (OSError, ValueError) as error:
-        sys.exit(str(error))
+        sys.exit(f"[ERR] {error}")
+    except KeyboardInterrupt:
+        print("[STOP] 操作已中断。", file=sys.stderr)
+        sys.exit(130)
+    finally:
+        ui.finish(False)

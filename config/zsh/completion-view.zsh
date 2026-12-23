@@ -167,9 +167,11 @@ _kael_draw() {
     esac
   fi
   [[ -n $section && $rows -lt 4 ]] && rows=4
+  [[ $kind == 远程 && -n $section && $rows -lt 6 ]] && rows=6
   (( rows > 8 )) && rows=8
   (( rows > LINES - 5 )) && rows=$(( LINES - 5 ))
   pageSize=rows
+  (( previewOffset + rows > $#preview )) && previewOffset=$(( $#preview > rows ? $#preview - rows : 0 ))
   (( index < top )) && top=index
   (( index >= top+rows )) && top=index-rows+1
   (( top > 1 && top+rows-1 > $#items )) && top=$(( $#items>rows ? $#items-rows+1 : 1 ))
@@ -184,6 +186,7 @@ _kael_draw() {
   (( left > 76 )) && left=76
   if [[ -n $section ]]; then
     (( left > max*55/100 )) && left=max*55/100
+    [[ $kind == 远程 && $left -gt $(( max - 32 )) ]] && left=$(( max - 32 ))
     right=$(( max - left - 1 ))
     (( right > (extra ? 52 : 36) )) && right=$((extra ? 52 : 36))
   fi
@@ -278,7 +281,7 @@ _kael_draw() {
     fi
     if (( right )); then
       _kael_span '│' $edge
-      line=${preview[i+1]-}
+      line=${preview[previewOffset+i+1]-}
       shade=$muted
       POSTDISPLAY+=' '
       n=$(( right-2 ))

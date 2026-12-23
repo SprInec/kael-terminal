@@ -195,6 +195,18 @@ esac
         self.send("\0\x7f")
         self.buffer("cp pro")
 
+    def test_scroll_preview(self):
+        (self.home / "README.md").write_text("\n".join(chr(65 + i) * 5 for i in range(12)))
+        self.send("cat READ\t\t")
+        self.expect("DDDDD")
+        self.send("\x1b[<65;70;10M" * 3)
+        self.expect("LLLLL")
+        self.send("\x1b[<64;70;10M" * 3)
+        self.expect("AAAAA")
+        self.send("\r")
+        self.expect("\x1b[?1000l")
+        self.buffer("cat README.md ")
+
     def test_preview_text(self):
         self.send("cat READ\t\t")
         self.expect("预览")
@@ -279,7 +291,7 @@ esac
         (self.home / "adb").write_text("""#!/bin/sh
 case "$*" in
     "devices -l") printf 'List of devices attached\\nremote:5555 offline\\ndemo device model:Test usb:1\\n' ;;
-    *"ls -ld "*) echo '-rw-r--r-- 1 root root 321 Feb 1 notes.txt' ;;
+    *"ls -ld "*) printf '%s\\n' '-rw-r--r-- 1 root root 4096 Feb 1 notes.txt' '2026-12-23 10:51:34.123 +0800' '2025-01-02 03:04:05.000 +0800' ;;
     *"/system/bin"*) printf 'logcat\\ngetprop\\n' ;;
     *) printf 'backup/\\nnotes.txt\\n' ;;
 esac
@@ -293,11 +305,27 @@ esac
         self.send("\x15adb pull /data/\t\t")
         self.expect("设备信息")
         self.send("\x1b[B")
-        self.expect("321")
+        data = re.sub(rb"\x1b\[[0-9;]*m", b"", self.expect("2026-12-23 10:51:34"))
+        self.assertIn(b"4 kb", data)
+        self.assertIn(b"2025-01-02 03:04:05", data)
         self.send("\x12")
         self.expect("已刷新")
         self.send("\r")
         self.buffer("adb pull /data/backup/")
+
+    def test_ouch_subcommand_layout(self):
+        self.send("ouch \t\t")
+        frame = self.expect("╯")
+        plain = re.sub(rb"\x1b\[[0-9;]*m", b"", frame).decode()
+        for label in ("子命令", "1/8", "compress", "decompress", "list", "help", "查看压缩包内容"):
+            self.assertIn(label, plain)
+        self.assertEqual(plain.count("│"), 16)
+        self.send("ls\r")
+        self.buffer("ouch ls ")
+        self.send("\x15ouch help \t\t")
+        self.expect("1/4")
+        self.send("dec\r")
+        self.buffer("ouch help decompress ")
 
     def test_simple_native_candidates_use_shared_frame(self):
         self.send("function _sample() { compadd -- north south west }; compdef _sample sample\r")

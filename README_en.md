@@ -55,6 +55,28 @@ On an SSH host or a system without a desktop, preview with `./bootstrap.sh --hea
 
 Use `--dry-run` to preview installation or configuration deployment. Deployment backs up user files and links it replaces, including existing Codex and Tabby configuration. To prepare the APT dependencies manually, run the preview without `--skip-apt` to see the package list. After desktop installation, launch `tabby`. Its default local profile opens a Zsh login shell.
 
+If `apt-get update` exits with code 100, for example when a third-party repository reports `NO_PUBKEY`, bootstrap keeps the error visible and tries the available local indexes. These may be outdated. APT signature checks stay enabled and repository settings remain unchanged. If dependency installation fails, bootstrap stops. For missing keys, follow the affected repository’s official instructions and verify with `sudo apt-get update` before retrying.
+
+### Terminal preview
+
+Use `--tui` on any of the four scripts to inspect the plan. Try `./bootstrap.sh --tui` for dependencies, tools and files, or `./uninstall.sh --tui` for restores and removals. **Tab** cycles categories, **↑/↓** or **j/k** moves, **PgUp/PgDn** changes pages, **Enter** opens the full path and **q** exits without applying the plan. Update previews fetch upstream information. Use `./update.sh --local --tui` to stay offline.
+
+`--dry-run` prints the preview. The browser falls back to text in CI, on small or non-interactive terminals, and when curses is unavailable. Set `NO_COLOR=1` to disable colors or run `KAEL_UI=plain ./install.sh --dry-run` to force plain output.
+
+**Search and pane progress**　Press `/` to filter by tool, path or action, Enter to confirm, and Esc to clear. Kael tmux tracks the selection within the filtered list. During installation, updates, removal and rollback, progress reflects stages and file counts, not elapsed time. Set `KAEL_PROGRESS=off` to disable reporting independently.
+
+Other scripts can use the same interface from the repository root. This example reports 42% in the current tmux pane and clears the indicator when the subshell exits.
+
+```sh
+(
+    . ./libexec/terminal.sh
+    trap 'ui_progress clear' EXIT
+    ui_progress 42
+    sleep 1
+)
+```
+
+
 ### Component versions
 
 These versions come from the repository's download manifest and build scripts. System repositories supply the APT package versions.
@@ -115,6 +137,7 @@ Press `Tab` twice after `ssh `, `git log --` or `adb -s `. Exact, prefix, substr
 | `Ctrl+Space` | Toggle marks. Insert in marking order for commands including `git add`, `git restore`, `cp`, `mv` and local `adb push` sources |
 | `Ctrl+F`, `Ctrl+U` | Toggle fuzzy matching or clear the filter |
 | `←` / `→`, `Ctrl+/` | Visit parent or child directories, or toggle the preview |
+| Mouse wheel | Scroll the preview three lines at a time without changing the selection. Previews show up to 256 lines, with a 64 KiB limit for text files |
 | `Ctrl+Y`, `Ctrl+R`, `?` | Copy, refresh cached results, or show shortcuts. Copy uses the system clipboard when available and also sets the ZLE cut buffer |
 
 Below 40 columns the menu shows names only. Icons and descriptions appear at 40 columns, automatic previews at 70, and extra host, device and commit details at 100. Previews wait about 100 ms. Quoting, pipelines and mid-line edits retain native completion. Use `KAEL_COMPLETION=native zsh -l` for the multicolumn menu.

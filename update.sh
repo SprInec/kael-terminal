@@ -1,36 +1,51 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
+. ./libexec/terminal.sh
 local_only=0
 preview=0
 options=()
 for arg in "$@"; do
     case "$arg" in
         --local) local_only=1 ;;
+        --tui) preview=1; options+=(--dry-run); export KAEL_PLAN_TUI=1 ;;
         --dry-run) preview=1; options+=("$arg") ;;
         --headless|--terminal=tabby|--config-only)
             options+=("$arg") ;;
         -h|--help)
-            echo '用法：./update.sh [--dry-run] [--local] [--config-only] [--headless | --terminal=tabby]'
+            ui_header UPDATE
+            ui_section HELP '同步仓库与更新配置'
+            ui_item '用法：./update.sh [--dry-run | --tui] [--local] [--config-only] [--headless | --terminal=tabby]'
+            ui_item '--local        使用当前工作树，跳过 Git 同步'
+            ui_item '--config-only  仅更新配置'
+            ui_item '--tui          分页预览，不合并或部署'
             exit 0 ;;
-        *) echo "未知参数：$arg" >&2; exit 2 ;;
+        *) ui_error "未知参数：$arg"; exit 2 ;;
     esac
 done
 
+ui_header UPDATE
 if (( !local_only )); then
+    if (( !preview )); then
+        trap 'ui_progress clear' EXIT
+        ui_progress 1
+    fi
+    ui_section GIT '检查工作树与上游分支'
     if [[ -n $(git status --porcelain --untracked-files=normal) ]]; then
-        echo '仓库有本地变更，请先保存。使用 --local 可直接应用当前工作树。' >&2
+        ui_error '仓库有本地变更，请先保存。使用 --local 可直接应用当前工作树。'
         exit 1
     fi
     branch=$(git symbolic-ref --short HEAD)
     remote=$(git config --get "branch.$branch.remote") || {
-        echo '当前分支没有跟踪远程分支，请设置 upstream 或使用 --local。' >&2
+        ui_error '当前分支没有跟踪远程分支，请设置 upstream 或使用 --local。'
         exit 1
     }
+    ui_item "$branch  <-  $remote"
+    if (( !preview )); then ui_progress 2; fi
     git fetch -- "$remote"
     revision=$(git rev-parse --verify '@{upstream}^{commit}')
     git merge-base --is-ancestor HEAD "$revision" || {
-        echo '当前分支无法快进到上游，未修改工作树。' >&2
+        ui_error '当前分支无法快进到上游，未修改工作树。'
         exit 1
     }
     if [[ $(git rev-parse HEAD) != "$revision" ]]; then
@@ -42,10 +57,12 @@ if (( !local_only )); then
             "$work/update.sh" --local "${options[@]}"
             exit
         fi
+        ui_progress 3
         git merge --ff-only "$revision"
         exec ./update.sh --local "${options[@]}"
     fi
 fi
 
+ui_section SYNC '读取部署记录与本地配置'
 # Reuse the previous deployment mode, including configuration-only installs.
 exec ./install.sh update "${options[@]}"

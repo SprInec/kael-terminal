@@ -60,6 +60,9 @@ _kael_catalog() {
       adb) _kael_labels devices:列出设备 shell:设备终端 push:上传文件 pull:下载文件 connect:网络连接 disconnect:断开连接 install:安装应用 uninstall:卸载应用 logcat:查看日志 forward:端口转发 reverse:反向转发 reboot:重启设备 version:版本 help:帮助 ;;
       docker) _kael_labels ps:查看容器 images:查看镜像 run:运行容器 exec:容器内执行 build:构建镜像 logs:查看日志 compose:管理多容器应用 pull:拉取镜像 stop:停止容器 inspect:查看详情 ;;
       tmux) _kael_labels attach:连接会话 new-session:新建会话 list-sessions:列出会话 new-window:新建窗口 split-window:分割窗格 list-panes:列出窗格 switch-client:切换会话 source-file:加载配置 ;;
+      ouch)
+        _kael_labels compress:压缩文件或目录 decompress:解压文件 list:查看压缩包内容 help:查看帮助
+        [[ -n $sub ]] || _kael_labels c:压缩文件或目录 d:解压文件 l:查看压缩包内容 ls:查看压缩包内容 ;;
       kael) _kael_labels git:Git手册 adb:设备命令 ssh:远程登录 tmux:会话管理 zsh:Shell帮助 gitoui:提交浏览 codex:编程助手 ;;
     esac
   fi
@@ -105,7 +108,8 @@ _kael_context() {
     kind=参数
     return
   fi
-  if [[ $cmd == (git|adb|docker|tmux|kael) && $#tokens == 0 ]]; then
+  if [[ $cmd == (git|adb|docker|tmux|kael|ouch) && $#tokens == 0 ]] ||
+     [[ $cmd == ouch && $sub == help && $#tokens == 1 ]]; then
     kind=子命令
     return
   fi
