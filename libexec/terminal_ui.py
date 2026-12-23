@@ -54,26 +54,41 @@ class Console:
         self.color = self.tty and "NO_COLOR" not in os.environ
         self.width = max(20, min(96, shutil.get_terminal_size().columns - 1))
         self.title = os.getenv("KAEL_UI_TITLE")
-        self.browse = False
+        self.browse = self.review = self.approved = False
         self.kept = []
         self.pane = (self.tty and os.getenv("TMUX") and os.getenv("TMUX_PANE")
                      and os.getenv("KAEL_PROGRESS") != "off")
+        self.live = self.tty and os.getenv("KAEL_CONFIRMED") == "1"
+        self.meter = False
         self.base = 0
         self.last = None
 
     def progress(self, percent):
-        if not self.pane:
+        if not (self.pane or self.live):
             return
         value = self.base + (100 - self.base) * percent // 100
         if self.last is None or value > self.last:
             self.last = value
-            print(f"\033]9;4;1;{value}\007", end="", flush=True)
+            if self.pane:
+                print(f"\033]9;4;1;{value}\007", end="", flush=True)
+            if self.live and percent >= 10:
+                fill = value // 5
+                bar = self.paint("#" * fill, "1;32") + "-" * (20 - fill)
+                print(f"\r  {bar} {value:3}%", end="", flush=True)
+                self.meter = True
+
+    def end_meter(self):
+        if self.meter:
+            print(flush=True)
+            self.meter = False
 
     def finish(self, success):
         if self.last is not None:
             if success:
                 self.progress(100)
-            print("\033]9;4;0;0\007", end="", flush=True)
+            self.end_meter()
+            if self.pane:
+                print("\033]9;4;0;0\007", end="", flush=True)
             self.last = None
 
     def navigation(self, current=None, total=0):
@@ -92,16 +107,24 @@ class Console:
                 print("  " + self.paint("-" * (min(self.width, 87) - 2)))
 
     def status(self, tag, message, code="1;36"):
+        self.end_meter()
         print(f"  {self.paint('[' + tag + ']', code)}  {message}", flush=True)
 
     def plan(self, rows, preview):
+        self.end_meter()
         rows = self.kept + list(rows)
         self.kept = []
         if self.browse and preview and self.tty and sys.stdin.isatty():
             extra = [tuple(item.split(" ", 1)) for item in os.getenv("KAEL_PLAN_ITEMS", "").splitlines()
                      if " " in item]
+            if os.getenv("KAEL_PLAN_GIT"):
+                extra.insert(0, ("Git", os.environ["KAEL_PLAN_GIT"]))
             if self.viewer(extra + rows):
                 return
+            if self.review:
+                if extra or rows:
+                    self.status("INFO", "交互界面不可用。请用 --no-tui 直接执行，或调整窗口后重试。")
+                # A failed or resized viewer must never authorize changes.
         if not rows:
             return
         counts = Counter(action for action, _ in rows)
@@ -144,7 +167,7 @@ NOTES = {
     "保留本地修改": "检测到本地修改，将保留当前内容", "移除": "移除由部署创建的文件",
     "移除工具或缓存": "清理 Kael 专用工具或缓存", "APT": "通过 APT 检查并安装系统依赖",
     "工具": "检查本地缓存，按需下载并校验 SHA-256", "构建": "从项目源码构建工具",
-    "安装": "检查并安装所需组件",
+    "安装": "检查并安装所需组件", "Git": "将当前分支快进到指定提交",
 }
 
 
@@ -177,7 +200,10 @@ def draw_plan(screen, c, ui, rows):
     rows = [(action, clean(path)) for action, path in rows]
     filters = ["全部", *dict.fromkeys(action for action, _ in rows)]
     group = cursor = offset = 0
-    detail = editing = False
+    detail = editing = confirming = False
+    operation = {"BOOTSTRAP": "安装", "UPDATE": "更新", "INSTALL": "部署",
+                 "UNINSTALL": "卸载", "ROLLBACK": "回滚"}.get(ui.title, "执行")
+    mode = "待确认" if ui.review else "只读"
     query = ""
     previous = None
     while True:
@@ -208,9 +234,9 @@ def draw_plan(screen, c, ui, rows):
                 for i, part in enumerate((line[:6], line[6:12], line[12:18], line[18:])):
                     put(y + 1, part, (blue, cyan, mint, mint)[i], 2 + i * 6)
             put(1, ui.title, c.A_BOLD, 29)
-            put(2, f"只读预览  /  {len(rows)} 项", mint, 29)
+            put(2, f"{mode}  /  {len(rows)} 项", mint, 29)
         else:
-            put(0, f"/// KAEL  /  {ui.title}  [只读]", cyan)
+            put(0, f"/// KAEL  /  {ui.title}  [{mode}]", cyan)
         if w >= 56:
             page = f"PAGE  {start // size + 1 if items else 0:02} / {(len(items) + size - 1) // size:02}"
             put(1 if large else 0, page, cyan, w - 2 - len(page))
@@ -255,7 +281,10 @@ def draw_plan(screen, c, ui, rows):
                     put(y, prefix, tint.get(COLORS.get(kind), blue), left)
                     put(y, text, 0, left + 12)
         put(h - 4, "─" * (w - 4), muted)
-        if editing:
+        if confirming:
+            put(h - 3, f"确认{operation}全部 {len(rows)} 项？", red if ui.title == "UNINSTALL" else gold)
+            keys = "y 确认执行  n 返回  q 退出"
+        elif editing:
             put(h - 3, "/ " + compact(query, w - 8) + "_", gold)
             keys = "Enter 确认  Esc 清空"
         else:
@@ -269,10 +298,16 @@ def draw_plan(screen, c, ui, rows):
                 keys = "j/k 移动  Tab 分类  / 搜索  Enter 详情  PgUp/PgDn 翻页  q 退出"
             else:
                 keys = "j/k 移动  Tab 分类  / 搜索  q 退出" if w >= 38 else "Tab 分类  / 搜索  q 退出"
+            if ui.review:
+                keys = f"x {operation}  q 取消"
+                if w >= 54:
+                    keys = "Tab 分类  / 搜索  Enter 详情  " + keys
+                elif w >= 36:
+                    keys = "Tab 分类  / 搜索  " + keys
         x = 2
         for part in keys.split("  "):
             key, _, hint = part.partition(" ")
-            put(h - 2, key + " ", cyan, x)
+            put(h - 2, key + " ", mint if key in ("x", "y") else cyan, x)
             put(h - 2, hint, 0, x + cells(key) + 1)
             x += cells(part) + 2
         screen.refresh()
@@ -280,7 +315,15 @@ def draw_plan(screen, c, ui, rows):
             ui.navigation(*position)
             previous = position
         key = screen.get_wch()
-        if editing:
+        if confirming:
+            if key in ("y", "Y"):
+                ui.approved = True
+                return True
+            if key == "q":
+                return True
+            if key in ("n", "N", "\x1b"):
+                confirming = False
+        elif editing:
             if key in ("\n", "\r", c.KEY_ENTER):
                 editing = False
             elif key == "\x1b":
@@ -294,6 +337,8 @@ def draw_plan(screen, c, ui, rows):
             query, cursor, detail = "", 0, False
         elif key in ("q", "\x1b"):
             return True
+        elif key == "x" and ui.review:
+            confirming = True
         elif key == "/":
             editing, detail = True, False
         elif key in ("\n", "\r", c.KEY_ENTER) and items:

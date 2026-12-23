@@ -540,7 +540,8 @@ def uninstall(dry_run):
     for folder in journals:
         File(folder / "restored").install()
     refresh_fonts([{"target": str(target)} for target, _ in changes])
-    print(f"卸载完成。部署备份保留在 {STATE / 'backups'}。请重新打开终端。")
+    ui.finish(True)
+    ui.status("OK", f"卸载完成。部署备份保留在 {STATE / 'backups'}。请重新打开终端。", "1;32")
 
 
 def latest_backup():
@@ -633,6 +634,7 @@ def main():
                         help="桌面终端配置（默认：tabby）")
     parser.add_argument("--dry-run", action="store_true", help="预览将变更的文件")
     parser.add_argument("--tui", action="store_true", help="只读分页预览，不执行部署或回滚")
+    parser.add_argument("--no-tui", action="store_true", help="跳过默认交互确认，直接执行")
     parser.add_argument("--force", action="store_true", help="回滚时允许覆盖后来修改过的配置")
     parser.add_argument("--tabby-modules", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tudo-official", action="store_true", help=argparse.SUPPRESS)
@@ -644,7 +646,8 @@ def main():
     if "-h" in sys.argv or "--help" in sys.argv:
         ui.header("INSTALL")
     args = parser.parse_args()
-    ui.browse = args.tui or os.getenv("KAEL_PLAN_TUI") == "1"
+    ui.review = args.dry_run and os.getenv("KAEL_REVIEW") == "1"
+    ui.browse = ui.review or args.tui or os.getenv("KAEL_PLAN_TUI") == "1"
     if ui.browse:
         args.dry_run = True
         os.environ["KAEL_PLAN_TUI"] = "1"
@@ -690,18 +693,19 @@ def main():
         else:
             manifest = latest_backup()
             restore(manifest.parent, json.loads(manifest.read_bytes()), args.force, args.dry_run)
+    if ui.approved:
+        return 42
     if args.dry_run:
         ui.status("END", "预览结束，未执行变更。")
     elif args.action != "uninstall":
+        ui.finish(True)
         ui.status("OK", operation + "完成", "1;32")
     return 0
 
 
 if __name__ == "__main__":
     try:
-        result = main()
-        ui.finish(result == 0)
-        sys.exit(result)
+        sys.exit(main())
     except (OSError, ValueError) as error:
         sys.exit(f"[ERR] {error}")
     except KeyboardInterrupt:

@@ -34,6 +34,11 @@ ui_header() {
 }
 
 ui_section() {
+    if [ -n "${ui_percent:-}" ]; then
+        ui_fill=$((ui_percent / 5))
+        printf '\n  %s%.*s%s%.*s %3d%%' "$ui_green" "$ui_fill" '####################' "$ui_end" \
+            "$((20-ui_fill))" '--------------------' "$ui_percent"
+    fi
     printf '\n  %s[%s]%s  %s%s%s\n' "$ui_cyan" "$1" "$ui_end" "$ui_bold" "$2" "$ui_end"
 }
 
@@ -44,11 +49,32 @@ ui_done() { printf '\n  %s[OK]%s  %s\n' "$ui_green" "$ui_end" "$1"; }
 
 # Public OSC 9;4 interface. Only write to the pane hosting this terminal.
 ui_progress() {
+    if [ "${KAEL_CONFIRMED:-}" = 1 ] && [ "$ui_tty" = 1 ]; then
+        case $1 in
+            [0-9]|[1-9][0-9]|100) ui_percent=$1 ;;
+        esac
+    fi
     [ "$ui_tty" = 1 ] && [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ] &&
         [ "${KAEL_PROGRESS:-auto}" != off ] || return 0
     case $1 in
         clear) printf '\033]9;4;0;0\007' ;;
         [0-9]|[1-9][0-9]|100) printf '\033]9;4;1;%s\007' "$1" ;;
         *) return 2 ;;
+    esac
+}
+
+# A review always runs as a dry run, before locks, sudo or a Git merge.
+# Only the browser's explicit confirmation (42) resumes the calling script.
+ui_interactive() {
+    [ "$ui_tty" = 1 ] && [ -t 0 ] && [ "${KAEL_NO_TUI:-}" != 1 ]
+}
+
+ui_review() {
+    ui_interactive || return 0
+    ui_result=0
+    KAEL_REVIEW=1 "$@" --dry-run || ui_result=$?
+    case $ui_result in
+        42) export KAEL_NO_TUI=1 KAEL_CONFIRMED=1 ;;
+        *) exit "$ui_result" ;;
     esac
 }

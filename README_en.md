@@ -59,9 +59,11 @@ If `apt-get update` exits with code 100, for example when a third-party reposito
 
 ### Terminal preview
 
-Use `--tui` on any of the four scripts to inspect the plan. Try `./bootstrap.sh --tui` for dependencies, tools and files, or `./uninstall.sh --tui` for restores and removals. **Tab** cycles categories, **↑/↓** or **j/k** moves, **PgUp/PgDn** changes pages, **Enter** opens the full path and **q** exits without applying the plan. Update previews fetch upstream information. Use `./update.sh --local --tui` to stay offline.
+In an interactive terminal, `./bootstrap.sh`, `./install.sh`, `./update.sh` and `./uninstall.sh` open the plan by default. **Tab** cycles categories, **↑/↓** or **j/k** moves, **PgUp/PgDn** changes pages and **Enter** opens details. Press **x** to request execution, **y** to confirm the entire plan, **n** to return or **q** to cancel. Filters only affect the view. Execution returns to the terminal for progress, logs, results and interactive prompts such as sudo.
 
-`--dry-run` prints the preview. The browser falls back to text in CI, on small or non-interactive terminals, and when curses is unavailable. Set `NO_COLOR=1` to disable colors or run `KAEL_UI=plain ./install.sh --dry-run` to force plain output.
+Use `--tui` for read-only browsing, `--dry-run` for a text preview and `--no-tui` to execute directly. Update previews fetch upstream information and wait for confirmation before merging. Use `./update.sh --local --tui` to stay offline.
+
+**Automation**　CI, non-interactive input or output, `TERM=dumb` and `KAEL_UI=plain` run directly by default. Use `--dry-run` for a preview. If the terminal is too small or curses is unavailable, the default interactive flow prints the plan and stops. Set `NO_COLOR=1` to disable colors.
 
 **Search and pane progress**　Press `/` to filter by tool, path or action, Enter to confirm, and Esc to clear. Kael tmux tracks the selection within the filtered list. During installation, updates, removal and rollback, progress reflects stages and file counts, not elapsed time. Set `KAEL_PROGRESS=off` to disable reporting independently.
 

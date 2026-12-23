@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -42,12 +43,12 @@ class TerminalTest(unittest.TestCase):
             self.assertEqual(out.count("KAEL TERMINAL"), 1)
             self.assertEqual(config.read_bytes(), before)
 
-    def launch(self, width, *args):
+    def launch(self, width, *args, cwd=ROOT):
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         self.resize(master, width)
-        process = subprocess.Popen(args, cwd=ROOT, env=self.env, stdin=slave, stdout=slave, stderr=slave)
+        process = subprocess.Popen(args, cwd=cwd, env=self.env, stdin=slave, stdout=slave, stderr=slave)
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
         return master, process
@@ -122,7 +123,7 @@ class TerminalTest(unittest.TestCase):
         for command, success in [(("./install.sh", "rollback"), False),
                                  (("./install.sh", "--only", "completion"), True),
                                  (("./uninstall.sh",), True)]:
-            fd, process = self.launch(88, *command)
+            fd, process = self.launch(88, *command, "--no-tui")
             output = self.until(fd, "\x1b]9;4;0;0\x07")
             self.assertEqual(process.wait(timeout=5) == 0, success)
             values = [int(item.split(b"\x07", 1)[0]) for item in output.split(b"\x1b]9;4;1;")[1:]]
@@ -152,3 +153,74 @@ class TerminalTest(unittest.TestCase):
         self.until(fd, "\x1b]777;kael-nav;clear\x07")
         self.assertEqual(process.wait(timeout=5), 130)
         self.assertFalse(list(self.home.iterdir()))
+
+    def test_default_confirmation_and_cancellation(self):
+        for command in (("./bootstrap.sh", "--headless"), ("./install.sh", "--headless")):
+            fd, process = self.launch(88, *command)
+            self.until(fd, "待确认")
+            os.write(fd, b"x")
+            self.until(fd, "确认执行")
+            os.write(fd, b"nq")
+            self.assertEqual(process.wait(timeout=5), 0)
+            self.assertFalse(list(self.home.iterdir()))
+        fd, process = self.launch(40, "./install.sh", "--headless")
+        self.until(fd, "待确认")
+        os.write(fd, b"xy")
+        self.until(fd, "部署配置完成")
+        self.assertEqual(process.wait(timeout=5), 0)
+        config = self.home / ".zshrc"
+        self.assertTrue(config.exists())
+        config.write_text(config.read_text() + "# local\n")
+        for cmd in (("./update.sh", "--local"), ("./uninstall.sh",)):
+            fd, process = self.launch(88, *cmd)
+            self.until(fd, "待确认")
+            os.write(fd, b"q")
+            self.assertEqual(process.wait(timeout=5), 0)
+            self.assertTrue(config.exists())
+        fd, process = self.launch(88, "./uninstall.sh")
+        self.until(fd, "待确认")
+        os.write(fd, b"xy")
+        self.until(fd, "卸载完成")
+        self.assertEqual(process.wait(timeout=5), 0)
+        self.assertIn("# local", config.read_text())
+
+    def test_explicit_preview_never_applies(self):
+        fd, process = self.launch(80, "./install.sh", "--tui")
+        self.until(fd, "只读")
+        os.write(fd, b"xyq")
+        self.assertEqual(process.wait(timeout=5), 0)
+        self.assertFalse(list(self.home.iterdir()))
+
+    def test_remote_update_reviews_before_merge(self):
+        base = self.home
+        origin, checkout = base / "source", base / "checkout"
+        origin.mkdir()
+        for name in ("config", "libexec", "bin", "vendor/tmux-sessionx"):
+            shutil.copytree(ROOT / name, origin / name, ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ("install.sh", "update.sh"):
+            shutil.copy2(ROOT / name, origin / name)
+
+        def git(*args, cwd=origin):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=test", "-c", "user.email=test@example.org", *args],
+                cwd=cwd, env=self.env, stderr=subprocess.PIPE, timeout=15)
+
+        git("init", "-b", "main")
+        git("add", ".")
+        git("commit", "-m", "initial")
+        git("clone", str(origin), str(checkout))
+        self.command(str(checkout / "install.sh"), "--headless")
+        old = git("rev-parse", "HEAD")
+        with (origin / "config/gitoui/config.toml").open("a") as file:
+            file.write("# revised\n")
+        git("commit", "-am", "update")
+        for keys, expected in ((b"q", old), (b"xy", git("rev-parse", "HEAD"))):
+            fd, process = self.launch(96, "./update.sh", cwd=checkout)
+            self.until(fd, "待确认")
+            os.write(fd, keys)
+            if keys == b"xy":
+                self.until(fd, "增量更新完成")
+            self.assertEqual(process.wait(timeout=6), 0)
+            self.assertEqual(git("rev-parse", "HEAD", cwd=checkout), expected)
+            self.assertEqual("# revised" in (self.home / ".config/gitoui/config.toml").read_text(),
+                             keys == b"xy")

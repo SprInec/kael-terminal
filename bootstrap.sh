@@ -14,14 +14,16 @@ for argument in "$@"; do
         --terminal=tabby) terminal=${argument#*=} ;;
         --tui) dry_run=1; export KAEL_PLAN_TUI=1 ;;
         --dry-run) dry_run=1 ;;
+        --no-tui) export KAEL_NO_TUI=1 ;;
         --skip-apt) use_apt=0 ;;
         --with-sshub) : ;; # SSHub is now built by default; keep old commands working.
         -h|--help)
             ui_header BOOTSTRAP
             ui_section HELP '安装工具与配置'
-            ui_item '用法：./bootstrap.sh [--terminal=tabby] [--headless] [--dry-run | --tui] [--skip-apt]'
+            ui_item '用法：./bootstrap.sh [--terminal=tabby] [--headless] [--dry-run | --tui | --no-tui] [--skip-apt]'
             ui_item '--headless    跳过桌面、字体与插件'
             ui_item '--skip-apt    使用已安装的系统依赖'
+            ui_item '--no-tui      跳过默认交互确认，直接执行'
             ui_item '--dry-run     打印计划，不执行安装'
             ui_item '--tui         分页浏览计划，不执行安装'
             exit 0
@@ -30,6 +32,16 @@ for argument in "$@"; do
     esac
 done
 
+if (( !dry_run )) && ui_interactive; then
+    # A minimal bootstrap host may still need APT to supply Python.
+    if "$root/install.sh" --help >/dev/null 2>&1; then
+        ui_review bash "$root/bootstrap.sh" "$@"
+    else
+        printf '部署预览不可用。先安装系统依赖并继续安装？[y/N] '
+        read -r answer && [[ $answer == [yY] ]] || exit 0
+        export KAEL_NO_TUI=1
+    fi
+fi
 if (( incremental )); then ui_header UPDATE; else ui_header BOOTSTRAP; fi
 machine=$(uname -m)
 mode=Tabby
