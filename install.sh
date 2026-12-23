@@ -13,6 +13,13 @@ for python in python3 /usr/bin/python3; do
     if "$python" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
         if [ "$review" = 1 ]; then
             ui_review "$python" -B "$root/libexec/deploy.py" "$@"
+            case ${1:-} in
+                rollback) title=ROLLBACK ;;
+                uninstall) title=UNINSTALL ;;
+                update) title=UPDATE ;;
+                *) title=INSTALL ;;
+            esac
+            ui_execute "$title" "$python" -B "$root/libexec/deploy.py" "$@"
         fi
         exec "$python" -B "$root/libexec/deploy.py" "$@"
     fi

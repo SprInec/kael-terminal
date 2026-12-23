@@ -184,6 +184,77 @@ class TerminalTest(unittest.TestCase):
         self.assertEqual(process.wait(timeout=5), 0)
         self.assertIn("# local", config.read_text())
 
+    def test_bootstrap_live_output_prompt_resize_and_failure(self):
+        commands = self.home / "bin"
+        commands.mkdir()
+        self.env.update(PATH=f"{commands}:/usr/bin:/bin", NO_COLOR="1",
+                        TMUX="test", TMUX_PANE="%1")
+        for name, body in {
+            "sudo": 'exec "$@"',
+            "apt-get": r"""
+                for i in $(seq 1 2000); do echo "package-$i 安装依赖"; done
+                printf '\033[31mread-input\033[0m ' >&2
+                read -r answer
+                echo "got-$answer" >&2
+                exit 37
+            """,
+        }.items():
+            path = commands / name
+            path.write_text("#!/bin/sh\n" + body + "\n")
+            path.chmod(0o755)
+        fd, process = self.launch(96, "./bootstrap.sh", "--headless")
+        before = self.until(fd, "待确认")
+        self.assertNotIn(b"libdbus-1-dev", before)
+        os.write(fd, b"xy")
+        data = self.until(fd, "read-input")
+        self.assertIn("实时日志".encode(), data)
+        self.assertNotIn(b"package-100 ", data)
+        self.resize(fd, 38)
+        self.until(fd, "package-2000")
+        os.write(fd, b"ok\n")
+        end = self.until(fd, "[LOG]")
+        self.assertIn(b"\x1b[?1049l", end)
+        self.assertIn(b"\x1b]9;4;0;0\x07", end)
+        self.assertIn(b"got-ok", end)
+        self.assertIn("退出码 37".encode(), end)
+        self.assertEqual(process.wait(timeout=5), 37)
+        log, = (self.home / ".local/state/kael-terminal/logs").glob("*.log")
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        content = log.read_text()
+        self.assertIn("package-1 ", content)
+        self.assertIn("package-2000 ", content)
+        self.assertNotIn("\x1b", content)
+        self.assertFalse((self.home / ".zshrc").exists())
+
+    def test_live_deployment_log_and_direct_opt_out(self):
+        fd, process = self.launch(42, "./install.sh", "--headless")
+        self.until(fd, "待确认")
+        os.write(fd, b"xy")
+        output = self.until(fd, "[LOG]")
+        self.assertIn("实时日志".encode(), output)
+        self.assertIn(b"100%", output)
+        self.assertEqual(process.wait(timeout=5), 0)
+        logs = self.home / ".local/state/kael-terminal/logs"
+        log, = logs.glob("*.log")
+        self.assertIn("写入", log.read_text())
+        self.assertIn(".zshrc", log.read_text())
+        fd, process = self.launch(80, "./uninstall.sh", "--no-tui")
+        self.assertNotIn(b"\x1b[?1049h", self.until(fd, "卸载完成"))
+        self.assertEqual(process.wait(timeout=5), 0)
+        self.assertEqual(list(logs.glob("*.log")), [log])
+
+    def test_interrupt_restores_live_terminal(self):
+        self.env.update(TMUX="test", TMUX_PANE="%1")
+        fd, process = self.launch(80, "python3", "-B", "libexec/terminal_ui.py", "INSTALL",
+                                  "python3", "-c", "import time; print('\\03623'); time.sleep(15)")
+        self.until(fd, "\x1b]9;4;1;23\x07")
+        process.send_signal(signal.SIGINT)
+        output = self.until(fd, "[LOG]")
+        self.assertIn(b"\x1b[?1049l", output)
+        self.assertIn(b"\x1b]9;4;0;0\x07", output)
+        self.assertNotIn(b"100%", output)
+        self.assertEqual(process.wait(timeout=5), 130)
+
     def test_explicit_preview_never_applies(self):
         fd, process = self.launch(80, "./install.sh", "--tui")
         self.until(fd, "只读")
@@ -216,7 +287,7 @@ class TerminalTest(unittest.TestCase):
         git("commit", "-am", "update")
         for keys, expected in ((b"q", old), (b"xy", git("rev-parse", "HEAD"))):
             fd, process = self.launch(96, "./update.sh", cwd=checkout)
-            self.until(fd, "待确认")
+            self.until(fd, "config/gitoui/config.toml")
             os.write(fd, keys)
             if keys == b"xy":
                 self.until(fd, "增量更新完成")
@@ -224,3 +295,6 @@ class TerminalTest(unittest.TestCase):
             self.assertEqual(git("rev-parse", "HEAD", cwd=checkout), expected)
             self.assertEqual("# revised" in (self.home / ".config/gitoui/config.toml").read_text(),
                              keys == b"xy")
+        log, = (self.home / ".local/state/kael-terminal/logs").glob("*.log")
+        self.assertIn("[GIT]", log.read_text())
+        self.assertIn("增量更新完成", log.read_text())

@@ -191,6 +191,9 @@ _kael_menu() {
           done
         fi
       fi
+      if (( $+functions[_kael_translate_menu_key] )); then
+        _kael_translate_menu_key || continue
+      fi
       case $key in
         $'\e[<'*)
           # Consume clicks and releases too, including queued events after a redraw.

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
+root=$PWD
 . ./libexec/terminal.sh
 local_only=0
 preview=0
@@ -44,26 +45,47 @@ if (( !local_only )); then
     }
     ui_item "$branch  <-  $remote"
     if (( !preview )) && ! ui_interactive; then ui_progress 2; fi
-    git fetch -- "$remote"
+    browse=0
+    if ui_interactive && [[ $preview == 0 || ${KAEL_PLAN_TUI:-} == 1 ]]; then
+        browse=1
+        git fetch --quiet -- "$remote"
+    else
+        git fetch -- "$remote"
+    fi
     revision=$(git rev-parse --verify '@{upstream}^{commit}')
     git merge-base --is-ancestor HEAD "$revision" || {
         ui_error '当前分支无法快进到上游，未修改工作树。'
         exit 1
     }
     if [[ $(git rev-parse HEAD) != "$revision" ]]; then
-        git --no-pager diff --stat HEAD "$revision"
+        if (( !browse )); then
+            git --no-pager diff --stat HEAD "$revision"
+        fi
         if (( preview )) || ui_interactive; then
             work=$(mktemp -d)
             trap 'rm -rf -- "$work"' EXIT
-            git archive "$revision" | tar -x -C "$work"
+            mkdir "$work/tree"
+            git archive "$revision" | tar -x -C "$work/tree"
+            if (( browse )); then
+                export KAEL_PLAN_DIFF="$work/diff"
+                git --no-pager diff --no-color --stat=160 HEAD "$revision" > "$KAEL_PLAN_DIFF"
+            fi
             export KAEL_PLAN_GIT="$branch  ->  ${revision:0:12}"
             if (( preview )); then
-                "$work/update.sh" --local "${options[@]}"
+                "$work/tree/update.sh" --local "${options[@]}"
                 exit
             fi
-            ui_review "$work/update.sh" --local "${options[@]}"
-            unset KAEL_PLAN_GIT
+            ui_review "$work/tree/update.sh" --local "${options[@]}"
+            unset KAEL_PLAN_GIT KAEL_PLAN_DIFF
             rm -rf -- "$work"
+            ui_execute UPDATE bash -ec '
+                . ./libexec/terminal.sh
+                ui_progress 3
+                ui_section GIT "快进到 ${1:0:12}"
+                git merge --ff-only "$1"
+                shift
+                exec ./update.sh --local "$@"
+            ' update "$revision" "${options[@]}"
             trap 'ui_progress clear' EXIT
         fi
         ui_progress 3

@@ -51,7 +51,7 @@ _kael_catalog() {
           *) _kael_labels --help:帮助 --version:版本 --context:指定上下文 --host:服务地址 ;;
         esac ;;
       tmux) _kael_labels -L:套接字名称 -S:套接字路径 -f:指定配置 -V:版本 -u:启用UTF8 -2:使用256色 ;;
-      kael) _kael_labels --list:列出命令 --json:输出JSON --help-for:查询命令帮助 --help:显示帮助 ;;
+      kael) _kael_labels --keys:快捷键设置 --list:列出命令 --json:输出JSON --help-for:查询命令帮助 --help:显示帮助 ;;
       *) return 1 ;;
     esac
   else

@@ -48,10 +48,26 @@ if [[ $1 == ci ]]; then
         mkdir -p "node_modules/$name"
         touch "node_modules/$name/package.json"
     done
+else
+    exit 1
 fi""")
         script(commands / "curl", """
 while [[ $1 != --output ]]; do shift; done
-cp "$HOME/installer" "$2"
+if [[ $3 == https://chatgpt.com/codex/install.sh ]]; then
+    cp "$HOME/codex-install.sh" "$2"
+else
+    cp "$HOME/installer" "$2"
+fi
+""")
+        script(home / "codex-install.sh", r"""
+[ "$CODEX_RELEASE" = latest ] && [ "$CODEX_NON_INTERACTIVE" = 1 ] || exit 1
+echo "$CODEX_RELEASE" >> "$HOME/codex-events"
+[ -z "${BROKEN_INSTALL:-}" ] || exit 0
+dest="${CODEX_HOME:-$HOME/.codex}/packages/standalone/current/bin"
+mkdir -p "$dest" "$CODEX_INSTALL_DIR"
+printf '#!/bin/sh\necho codex-cli %s\n' "${LATEST:-1.2.3}" > "$dest/codex"
+chmod +x "$dest/codex"
+ln -sf "$dest/codex" "$CODEX_INSTALL_DIR/codex"
 """)
         installer = home / "installer"
         script(installer, """
@@ -116,6 +132,43 @@ done""")
                 self.env["UPDATE_STATUS"] = str(code)
                 self.bootstrap("--headless", success=False, expected_code=code)
         self.assertEqual((self.home / "events").read_text(), "update\nupdate\n")
+
+    def test_codex_latest_and_zsh_priority(self):
+        log = self.home / "codex-events"
+        self.assertIn("~/.local/bin/codex", self.bootstrap("--headless", "--dry-run"))
+        self.assertFalse(log.exists())
+        data = self.home / "custom data"
+        self.env.update(XDG_DATA_HOME=str(data), CODEX_HOME=str(self.home / "custom codex"))
+        private = data / "kael-terminal"
+        old = private / "lib/node_modules/@openai/codex/bin/codex.js"
+        script(old, "echo old")
+        launcher = private / "bin/codex"
+        launcher.parent.mkdir()
+        launcher.symlink_to(old)
+        wrapper = self.home / ".local/share/codex-tabby/shell.sh"
+        script(wrapper, "codex() { echo preview; }")
+        (self.home / ".zshrc").write_text('source "$HOME/.local/share/codex-tabby/shell.sh"\n')
+        self.bootstrap("--headless")
+        self.assertFalse(launcher.is_symlink())
+        self.env["LATEST"] = "1.2.4"
+        self.bootstrap("--headless", "--incremental")
+        self.assertEqual(log.read_text().splitlines(), ["latest", "latest"])
+
+        script(self.bin / "fzf", "exit 0")
+        script(self.home / ".cargo/bin/codex", "echo cargo")
+        (self.home / ".cargo/env").write_text('export PATH="$HOME/.cargo/bin:$PATH"\n')
+        output = subprocess.check_output(
+            ["/usr/bin/zsh", "-ic", "command -v codex && codex --version"],
+            env=dict(self.env, TERM="dumb"), text=True, timeout=10)
+        entry = self.home / ".local/bin/codex"
+        self.assertEqual(output.splitlines(), [str(entry), "codex-cli 1.2.4"])
+        subprocess.check_output([ROOT / "uninstall.sh", "--no-tui"], env=self.env)
+        self.assertTrue(entry.is_file())
+
+    def test_codex_broken_install_stops_deployment(self):
+        self.env["BROKEN_INSTALL"] = "1"
+        self.assertIn("安装校验失败", self.bootstrap("--headless", success=False))
+        self.assertFalse((self.home / ".zshrc").exists())
 
     def test_desktop_install_and_repeat(self):
         self.assertIn("Rust/Cargo", self.bootstrap("--dry-run"))

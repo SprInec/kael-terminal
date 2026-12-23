@@ -219,6 +219,7 @@ def config_files(headless, tabby_modules, tudo_official=False):
     files = [
         File(ZSHRC, managed_zshrc(), 0o600),
         File(DATA / "bin/kael", (ROOT / "bin/kael").read_bytes(), 0o755),
+        File(DATA / "bin/kael_ui.py", (ROOT / "bin/kael_ui.py").read_bytes()),
         File(DATA / "bin/kael-tmux", (ROOT / "bin/kael-tmux").read_bytes(), 0o755),
     ]
     if (ROOT / "vendor/tmux/independent-borders.tar.gz").is_file():
@@ -250,7 +251,9 @@ def config_files(headless, tabby_modules, tudo_official=False):
     yazi_plugins = yazi_plugin_settings(yazi)
     keymap = yazi / "keymap.toml"
     if yazi_plugins["keymap.toml"] or (keymap.is_file() and keymap.read_bytes().startswith(YAZI_KEYMAP_HEADER)):
-        files.append(File(keymap, YAZI_KEYMAP_HEADER + yazi_plugins["keymap.toml"]))
+        current = keymap.read_bytes() if keymap.is_file() else b""
+        custom = re.match(rb"(?s)^# >>> kael shortcuts >>>\n.*?# <<< kael shortcuts <<<\n", current)
+        files.append(File(keymap, (custom[0] if custom else b"") + YAZI_KEYMAP_HEADER + yazi_plugins["keymap.toml"]))
     mapping = {
         **{f"zsh/{name}": XDG_CONFIG / "kael-terminal" / name for name in COMPLETION_FILES},
         "tmux/tmux.conf": HOME / ".tmux.conf",
@@ -258,6 +261,9 @@ def config_files(headless, tabby_modules, tudo_official=False):
         "tmux/independent-borders.conf": XDG_CONFIG / "tmux/independent-borders.conf",
         "tmux/status.py": XDG_CONFIG / "tmux/status.py",
         "tmux/monitor.py": XDG_CONFIG / "tmux/monitor.py",
+        "nvim/after/plugin/kael-keys.lua": XDG_CONFIG / "nvim/after/plugin/kael-keys.lua",
+        "tmux/keyapps.py": XDG_CONFIG / "tmux/keyapps.py",
+        "tmux/shortcuts.py": XDG_CONFIG / "tmux/shortcuts.py",
         "tmux/palette.py": XDG_CONFIG / "tmux/palette.py",
         "tmux/pane-task.py": XDG_CONFIG / "tmux/pane-task.py",
         "starship/starship.toml": XDG_CONFIG / "starship.toml",
@@ -303,6 +309,13 @@ def config_files(headless, tabby_modules, tudo_official=False):
         files.append(File(FONT_DIR / "SauceCodePro-LICENSE.txt", license_source.read_bytes()))
     for relative, target in mapping.items():
         content = (CONFIG / relative).read_bytes()
+        if relative == "tabby/config.yaml" and target.is_file():
+            shortcuts = XDG_CONFIG / "kael-terminal/shortcuts.json"
+            if shortcuts.is_file() and any(n.startswith("tabby:") for n in json.loads(shortcuts.read_text())):
+                block = re.compile(rb"^hotkeys:[^\n]*\n(?:[ \t]+[^\n]*\n|\n)*", re.M)
+                saved = block.search(target.read_bytes())
+                if saved:
+                    content = block.sub(lambda _: saved[0], content, count=1)
         if relative == "yazi/yazi.toml":
             content += yazi_plugins["yazi.toml"]
         if relative == "yazi/theme.toml" and not headless:
@@ -360,9 +373,23 @@ def update(args):
 def apply(args):
     changes = []
     files = config_files(args.headless, args.tabby_modules, args.tudo_official)
-    if args.only == "tmux-sessionx":
+    handbook = {DATA / "bin/kael", DATA / "bin/kael_ui.py",
+                XDG_CONFIG / "tmux/shortcuts.py", XDG_CONFIG / "tmux/keyapps.py"}
+    if args.only == "kael":
+        files = [file for file in files if file.target in handbook]
+    elif args.only == "shortcuts":
+        targets = {*handbook, HOME / ".tmux.conf",
+                   XDG_CONFIG / "kael-terminal/completion-sources.zsh",
+                   XDG_CONFIG / "kael-terminal/terminal-tools.zsh",
+                   XDG_CONFIG / "kael-terminal/completion.zsh",
+                   XDG_CONFIG / "nvim/after/plugin/kael-keys.lua",
+                   *(XDG_CONFIG / "tmux" / name for name in
+                     ("palette.py", "monitor.py", "independent-borders.conf"))}
+        files = [file for file in files if file.target in targets]
+    elif args.only == "tmux-sessionx":
         plugin_dir = DATA / "plugins/tmux-sessionx"
         files = [file for file in files if file.target == HOME / ".tmux.conf" or
+                 file.target in handbook or
                  file.target in (XDG_CONFIG / "tmux/palette.py", XDG_CONFIG / "tmux/monitor.py") or
                  plugin_dir in file.target.parents]
     elif args.only == "blink-icons":
@@ -375,7 +402,7 @@ def apply(args):
                    TABBY / "plugins/local/tabby-tmux-capsule-alignment/blink-menu.js",
                    TABBY / "plugins/local/tabby-tmux-capsule-alignment/eza-icons.json",
                    *(FONT_DIR / f"StarshipPromptIcons-{style}.ttf" for style in ("Regular", "Bold")),
-                   DATA / "bin/kael"}
+                   *handbook}
         files = [file for file in files if file.target in targets]
         if not args.headless and (hotkeys := completion_hotkeys()):
             files.append(hotkeys)
@@ -424,7 +451,7 @@ def write_changes(changes, dry_run, incremental=False):
     backup = journal()
     manifest = []
     for index, (new, before) in enumerate(changes):
-        ui.progress(10 + 35 * index // len(changes))
+        ui.step(10 + 35 * index // len(changes), "备份", index, len(changes), (new or before).target)
         snapshot = str(index)
         if before is not None:
             File(backup / snapshot, before.content, before.mode, before.link).install()
@@ -435,7 +462,8 @@ def write_changes(changes, dry_run, incremental=False):
     ui.status("SAVE", f"回滚备份位于 {backup}")
     try:
         for index, (new, before) in enumerate(changes):
-            ui.progress(45 + 50 * index // len(changes))
+            ui.step(45 + 50 * index // len(changes), "写入" if new else "移除", index, len(changes),
+                    (new or before).target)
             if new is None:
                 before.target.unlink()
             else:
@@ -535,13 +563,13 @@ def uninstall(dry_run):
     if dry_run:
         return
     for index, (target, snapshot) in enumerate(changes):
-        ui.progress(10 + 85 * index // len(rows))
+        ui.step(10 + 85 * index // len(rows), "恢复" if snapshot else "移除", index, len(rows), target)
         if snapshot:
             File(target, snapshot.content, snapshot.mode, snapshot.link).install()
         else:
             target.unlink(missing_ok=True)
     for index, path in enumerate(tools, len(changes)):
-        ui.progress(10 + 85 * index // len(rows))
+        ui.step(10 + 85 * index // len(rows), "清理", index, len(rows), path)
         if path.is_symlink() or path.is_file():
             path.unlink()
         elif path.is_dir():
@@ -581,7 +609,7 @@ def restore(backup, manifest, force, dry_run):
     if dry_run:
         return
     for index, (target, snapshot) in enumerate(changes):
-        ui.progress(10 + 85 * index // len(changes))
+        ui.step(10 + 85 * index // len(changes), "恢复" if snapshot else "移除", index, len(changes), target)
         if snapshot:
             File(target, snapshot.content, snapshot.mode, snapshot.link).install()
         else:
@@ -647,7 +675,7 @@ def main():
     parser.add_argument("--force", action="store_true", help="回滚时允许覆盖后来修改过的配置")
     parser.add_argument("--tabby-modules", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tudo-official", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--only", choices=("tmux-sessionx", "completion", "blink-icons"),
+    parser.add_argument("--only", choices=("tmux-sessionx", "completion", "blink-icons", "shortcuts", "kael"),
                         help="仅部署指定组件及其配置")
     parser.add_argument("--incremental", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--bootstrap", action="store_true", help=argparse.SUPPRESS)

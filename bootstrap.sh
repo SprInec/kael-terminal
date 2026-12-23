@@ -42,6 +42,7 @@ if (( !dry_run )) && ui_interactive; then
         export KAEL_NO_TUI=1
     fi
 fi
+if (( !dry_run )); then ui_execute BOOTSTRAP bash "$root/bootstrap.sh" "$@"; fi
 if (( incremental )); then ui_header UPDATE; else ui_header BOOTSTRAP; fi
 machine=$(uname -m)
 mode=Tabby
@@ -63,7 +64,7 @@ if (( EUID != 0 )); then
     sudo_cmd=(sudo)
 fi
 packages=(ca-certificates curl git zsh zsh-autosuggestions zsh-syntax-highlighting vim
-          python3 python3-psutil build-essential autoconf automake bison pkg-config patch
+          python3 python3-psutil python3-tomli python3-yaml build-essential autoconf automake bison pkg-config patch
           libevent-dev libncurses-dev zlib1g-dev libpng-dev ncurses-bin ncurses-term
           file fd-find ripgrep jq tree unzip xz-utils util-linux
           libdbus-1-dev openssh-client perl)
@@ -71,7 +72,6 @@ if (( desktop )); then
     packages+=(fontconfig fonts-liberation xclip wl-clipboard chafa)
 fi
 tabby_version=1.0.238
-codex_version=0.171.0
 rust_version=1.97.1
 rust_minimum=1.90.0
 release_manifest="$root/libexec/releases.tsv"
@@ -110,13 +110,17 @@ plan_item() {
 
 if (( dry_run )); then
     export KAEL_PLAN_ITEMS=''
-    ui_section PLAN '系统依赖与工具'
+    show_plan=1
+    if ui_interactive && [[ ${KAEL_REVIEW:-} == 1 || ${KAEL_PLAN_TUI:-} == 1 ]]; then
+        show_plan=0
+    fi
+    if (( show_plan )); then ui_section PLAN '系统依赖与工具'; fi
     if (( use_apt )); then
         for package in "${packages[@]}"; do plan_item APT "$package"; done
-        if (( ui_tty )); then
+        if (( show_plan && ui_tty )); then
             ui_item "APT  /  ${#packages[@]} 个软件包"
             printf '%s\n' "${packages[*]}" | fold -s -w "$((ui_cols > 12 ? ui_cols - 6 : 20))" | sed 's/^/    /'
-        else
+        elif (( show_plan )); then
             printf 'APT 依赖：%s\n' "${packages[*]}"
         fi
     fi
@@ -125,6 +129,7 @@ if (( dry_run )); then
         if [[ $tool == tabby ]] && (( !desktop || !use_apt )); then continue; fi
         if (( incremental )) && [[ -d $data/opt/$tool-$checksum ]]; then continue; fi
         plan_item 工具 "$tool  $url"
+        (( show_plan )) || continue
         if (( incremental )); then
             ui_item "检查工具 $tool"
         elif (( ui_tty )); then
@@ -134,23 +139,21 @@ if (( dry_run )); then
             printf '%s %s\n' "$tool" "$url"
         fi
     done < "$release_manifest"
-    if (( !incremental )); then
+    if (( show_plan && !incremental )); then
         ui_item "优先复用 Rust/Cargo $rust_minimum+，否则自动安装 Kael 专用工具链 $rust_version。"
     fi
     for component in "${builds[@]}"; do
         plan_item 构建 "$component"
-        ui_item "需要构建 $component"
+        (( !show_plan )) || ui_item "需要构建 $component"
     done
-    if (( !incremental )) || [[ $("$data/bin/codex" --version 2>/dev/null || :) != "codex-cli $codex_version" ]]; then
-        plan_item 安装 "Codex CLI $codex_version"
-        ui_item "需要安装 Codex CLI $codex_version"
-    fi
+    plan_item 安装 'Codex CLI（官方独立版 latest → ~/.local/bin/codex）'
+    (( !show_plan )) || ui_item '检查并按需安装 Codex CLI（官方独立版 latest → ~/.local/bin/codex）'
     if [[ -n $registry ]]; then
         if [[ -d $registry ]]; then
             deploy_args+=(--tabby-modules "$registry/node_modules")
         else
             plan_item 安装 'Tabby 插件依赖'
-            ui_item '需要安装 Tabby 插件依赖'
+            (( !show_plan )) || ui_item '需要安装 Tabby 插件依赖'
         fi
     fi
     exec "$root/install.sh" --dry-run "${deploy_args[@]}"
@@ -190,6 +193,7 @@ if (( use_apt )); then
     }
     ui_progress 10
     stage='安装系统依赖'
+    ui_section APT "$stage"
     apt_install "${packages[@]}"
 fi
 if [[ " ${builds[*]} " == *" sshub "* ]] && { ! command -v pkg-config >/dev/null || ! pkg-config --exists dbus-1; }; then
@@ -384,11 +388,24 @@ if command -v fdfind >/dev/null; then
     link_command "$(command -v fdfind)" fd
 fi
 export PATH="$data/bin:$PATH"
-stage='安装 Codex CLI'
+stage='检查并安装最新版 Codex CLI（官方独立版）'
 ui_progress 55
 ui_section CLI "$stage"
-if [[ $("$data/bin/codex" --version 2>/dev/null || :) != "codex-cli $codex_version" ]]; then
-    npm install --global --prefix "$data" --no-audit --no-fund "@openai/codex@$codex_version"
+curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 \
+    --output "$work/codex-install.sh" https://chatgpt.com/codex/install.sh
+codex_bin="$HOME/.local/bin/codex"
+PATH="$HOME/.local/bin:$PATH" CODEX_INSTALL_DIR="$HOME/.local/bin" \
+    CODEX_RELEASE=latest CODEX_NON_INTERACTIVE=1 sh "$work/codex-install.sh"
+standalone="${CODEX_HOME:-$HOME/.codex}/packages/standalone/current/bin/codex"
+if [[ ! -x $codex_bin || ! $codex_bin -ef $standalone ]]; then
+    ui_error "官方独立版安装校验失败：$codex_bin"
+    exit 1
+fi
+"$codex_bin" --version
+# Retire only the old Kael npm launcher after the standalone install succeeds.
+legacy_codex=$(realpath -m "$data/lib/node_modules/@openai/codex")
+if [[ -L $data/bin/codex && $(realpath -m "$data/bin/codex") == "$legacy_codex"/* ]]; then
+    unlink "$data/bin/codex"
 fi
 
 build_index=0

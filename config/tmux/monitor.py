@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import json
 import math
 import os
+import runpy
 from queue import Queue, Empty
 from threading import Event, Thread
 import curses
@@ -13,6 +14,17 @@ import subprocess
 import sys
 import time
 import unicodedata
+
+shortcuts = runpy.run_path(str(Path(__file__).with_name('shortcuts.py')))
+try:
+    settings = shortcuts['load']()
+except (ValueError,OSError):
+    settings = {}
+
+
+def cap(key):
+    return shortcuts['label'](settings.get('monitor:'+key,key))
+
 
 try:
     import psutil
@@ -638,15 +650,15 @@ class Dashboard:
         for i, row in enumerate(visible_rows):
             for x, text, colour in row:
                 put(start + i, x + 1, text, colour)
-        footer = 'q 关闭  ↑↓ 翻阅'
+        footer = f"{cap('q')} 关闭  {cap('Up')}{cap('Down')} 翻阅"
         if self.cpu and width >= 43:
-            footer += '  s 排序'
+            footer += f"  {cap('s')} 排序"
         if self.cpu and width >= 48:
-            footer += '  Tab ' + ('收起核心' if self.show_cores else '展开核心')
+            footer += f"  {cap('Tab')} " + ('收起核心' if self.show_cores else '展开核心')
         if width >= 68:
             footer += '  — 不可用'
         if len(self.data) > 1 and width >= 50:
-            footer += '  ←→ 切换显卡'
+            footer += f"  {cap('Left')}{cap('Right')} 切换显卡"
         count = f'{self.offset + 1}–{min(self.offset + page, len(rows))}/{len(rows)}'
         put(h - 1, 1, clipped(footer, width - len(count) - 1), DIM)
         put(h - 1, width - len(count) + 1, count, MINT)
@@ -711,6 +723,10 @@ def monitor(win, kind):
                 dirty = animated
             win.timeout(33 if animated else 100)
             key = win.getch()
+            if settings and key != -1:
+                key = shortcuts['kael_key'](chr(key) if 0 <= key < 256 else key, settings, 'monitor')
+                if isinstance(key, str):
+                    key = ord(key)
             if key in (27, ord('q'), 3):
                 break
             if key == -1:

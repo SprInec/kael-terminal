@@ -7,7 +7,7 @@ from pathlib import Path
 
 from terminaltexteffects.effects.effect_burn import Burn
 
-target = Path(__file__).resolve().parents[1] / "bin/kael"
+target = Path(__file__).resolve().parents[1] / "bin/kael_ui.py"
 module = runpy.run_path(str(target))
 logo = module["LOGO"]
 bits = ((1, 8), (2, 16), (4, 32), (64, 128))

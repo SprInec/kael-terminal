@@ -6,8 +6,16 @@ typeset -g _kael_config="${XDG_CONFIG_HOME:-$HOME/.config}"
 typeset -g _kael_data="${XDG_DATA_HOME:-$HOME/.local/share}"
 
 typeset -U path PATH
-path=("$_kael_data/kael-terminal/bin" "$HOME/.local/bin" "$HOME/bin" $path)
 [[ ! -r "$HOME/.cargo/env" ]] || source "$HOME/.cargo/env"
+path=("$_kael_data/kael-terminal/bin" "$HOME/.local/bin" "$HOME/bin" $path)
+# Bypass the legacy Tabby preview wrapper only for the official standalone install.
+if [[ -x "$HOME/.local/bin/codex" && "$HOME/.local/bin/codex" -ef \
+      "${CODEX_HOME:-$HOME/.codex}/packages/standalone/current/bin/codex" ]]; then
+  if [[ ${functions_source[codex]-} == "$HOME/.local/share/codex-tabby/shell.sh" ]]; then
+    unfunction codex
+  fi
+  hash codex="$HOME/.local/bin/codex"
+fi
 export EDITOR="${EDITOR:-vim}"
 
 HISTFILE="$HOME/.zsh_history"
@@ -169,6 +177,23 @@ fi
 
 [[ ! -r "$_kael_config/kael-terminal/local.zsh" ]] ||
   source "$_kael_config/kael-terminal/local.zsh"
+
+# Cache the available widgets before applying personal bindings.
+_kael_keys_init() {
+  local dir=${XDG_CACHE_HOME:-$HOME/.cache}/kael-terminal map
+  if command mkdir -p -m 700 -- "$dir"; then
+    {
+      for map in emacs menuselect viins vicmd; do
+        print -r -- "$map"
+        bindkey -M "$map"
+      done
+    } >| "$dir/zsh-keys.$$" && command mv -f -- "$dir/zsh-keys.$$" "$dir/zsh-keys"
+  fi
+  [[ ! -r "$_kael_config/kael-terminal/keys.zsh" ]] ||
+    source "$_kael_config/kael-terminal/keys.zsh"
+}
+_kael_keys_init
+unfunction _kael_keys_init
 
 # Load after other plugins that install or modify line-editor widgets.
 [[ ! -r /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh ]] ||

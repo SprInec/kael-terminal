@@ -1,11 +1,23 @@
 """Show a searchable action list, then dispatch after the modal pane closes."""
 import os
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unicodedata
+
+keys = runpy.run_path(str(Path(__file__).with_name('shortcuts.py')))
+try:
+    settings = keys['load']()
+except (ValueError, OSError):
+    settings = {}
+
+
+def mapped(key):
+    return settings.get('prefix:' + key, key)
+
 
 # Labels, search terms and actions are separate. Never run the search text.
 BINDINGS = [
@@ -36,6 +48,7 @@ TOOLS = [
     ('任务', 'Tudo 待办与笔记', 'todo notes', 'tudo'),
     ('监控', 'CPU 核心状态', 'cores temperature', 'cpu'),
     ('监控', 'GPU 训练监控', 'vram training', 'gpu'),
+    ('设置', '快捷键设置', 'shortcuts keymap', 'keys'),
     ('帮助', 'Kael 命令手册', 'kael commands help', 'kael'),
 ]
 
@@ -68,6 +81,7 @@ HELP = {
     'sshub': '选择 SSH 主机，连接终端或传输文件',
     'btop': '查看系统负载、磁盘和网络活动',
     'tudo': '浏览待办列表和 Markdown 笔记',
+    'keys': '配置 tmux、Kael、Tabby、Zsh、Neovim 和 Yazi 快捷键',
     'kael': '按分类浏览命令、参数、快捷键和使用示例',
 }
 
@@ -97,11 +111,13 @@ def entries(width):
 
     for index, (group, title, terms, action) in sorted(enumerate(actions), key=rank):
         tool = index >= len(BINDINGS)
-        hint = 'Alt+Space' if action == 'M-Space' else action
+        hint = keys['label'](mapped(action))
         detail = HELP[action]
         tone = ACCENT_RGB
         if group == '监控':
             hint = '浮窗'
+        elif action == 'keys':
+            hint = '配置'
         elif tool:
             group, hint = '工具', '新窗口'
             detail = '当前目录 · 新窗口   ' + detail
@@ -118,6 +134,22 @@ def entries(width):
         yield f'{index}\t{label}\t{detail}'
 
 
+def panel(key):
+    return settings.get('panel:'+key,key)
+
+
+def panel_bindings():
+    commands = ['change-query(^工具)', 'change-query(^监控)', 'change-query(^窗格)',
+                'clear-query', 'clear-query', 'down', 'up', 'accept', 'abort']
+    def fzf_key(name):
+        return {'BTab':'shift-tab','Escape':'esc','PPage':'pgup','NPage':'pgdn'}.get(
+            name, name.replace('C-', 'ctrl-').replace('M-', 'alt-').lower())
+    mapped_keys = {fzf_key(panel(k)):cmd for k,cmd in zip(keys['PANEL'],commands) if panel(k)}
+    for k in keys['PANEL']:
+        mapped_keys.setdefault(fzf_key(k),'ignore')
+    return ','.join(f'{k}:{v}' for k,v in mapped_keys.items())
+
+
 def pick(output):
     width, height = shutil.get_terminal_size()
     wide = width >= 66
@@ -127,8 +159,7 @@ def pick(output):
             f'--border-label= ◈  {title} ', '--border-label-pos=3', '--no-multi',
             '--prompt=  ⌕  ', '--pointer=▸', '--gutter= ', '--highlight-line', '--info=inline-right',
             '--ghost=搜索命令或工具…' if wide else '--ghost=搜索…',
-            '--bind=tab:down,shift-tab:up,ctrl-u:clear-query,alt-1:change-query(^工具),'
-            'alt-2:change-query(^监控),alt-3:change-query(^窗格),alt-0:clear-query',
+            '--bind='+panel_bindings(),
             f'--color=bg:-1,bg+:#34462a,fg:#dce5d3,fg+:#f4ffe9,hl:{ACCENT},hl+:{ACCENT},'
             f'border:{ACCENT},label:{ACCENT},prompt:{ACCENT},pointer:{ACCENT},header:#bdcdb0,'
             f'info:{ACCENT},separator:#48533e,footer:#b0c1a0,ghost:#819475,'
@@ -140,13 +171,17 @@ def pick(output):
                                   for event in ('focus', 'result', 'zero'))]
     if height >= 9:
         footer = '↑↓ / Tab 选择    Enter 执行    Ctrl+U 清空    Esc 关闭' if wide else 'Enter 执行  Esc 关闭'
+        if settings:
+            footer = '   '.join(keys['label'](panel(k))+' '+text for k,text in
+                               [('Tab','下移'),('BTab','上移'),('Enter','执行'),('C-u','清空'),('Escape','关闭')]
+                               if panel(k))
         args += ['--footer=' + footer, '--footer-border=top']
     if height >= 12 and width >= 44:
         # A fixed printf command. fzf shell-quotes field 3 and never executes the query.
         args += ["--preview=printf '  %s' {3}", '--preview-window=down,1,border-none,noinfo']
     if wide and height >= 15:
         tabs = [('1', '工具'), ('2', '监控'), ('3', '窗格'), ('0', '全部')]
-        args += ['--header=' + '   '.join(colour(' Alt+' + key + ' ', ACCENT_RGB)
+        args += ['--header=' + '   '.join(colour(' ' + keys['label'](panel('M-'+key)) + ' ', ACCENT_RGB)
                                           + ' ' + label for key, label in tabs)]
     env = dict(os.environ, FZF_DEFAULT_OPTS='', FZF_DEFAULT_OPTS_FILE='', SHELL='/bin/sh')
     result = subprocess.run(args, input='\n'.join(entries(width)), stdout=subprocess.PIPE, text=True, env=env)
@@ -187,9 +222,17 @@ def show(client, pane, width, height):
         prefix = tmux('show-options', '-Av', '-t', pane, 'prefix')
         if not prefix or prefix == 'None':
             return notify('当前会话未设置 Prefix')
-        tmux('send-keys', '-K', '-c', client, prefix, BINDINGS[index][3])
+        key = mapped(BINDINGS[index][3])
+        if not key:
+            return notify('该操作已解绑，可在快捷键设置中恢复')
+        tmux('send-keys', '-K', '-c', client, prefix, key)
     else:
         tool = TOOLS[index - len(BINDINGS)][3]
+        if tool == 'keys':
+            tmux('display-popup', '-E', '-c', client, '-t', pane, '-w', '90%', '-h', '90%',
+                 '-b', 'rounded', '-S', 'fg=#b1e969', sys.executable,
+                 str(Path(__file__).with_name('shortcuts.py')), '--popup')
+            return
         if tool in ('cpu', 'gpu'):
             tmux('display-popup', '-E', '-c', client, '-t', pane, '-w', '80%', '-h', '75%',
                  '-b', 'rounded', '-S', 'fg=#85e6bd', '-T', f' {tool.upper()} ',

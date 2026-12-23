@@ -22,7 +22,7 @@ A terminal workspace for Ubuntu and Debian. Navigate projects with Zsh and Stars
 | --- | --- |
 | OS and architecture | Ubuntu or Debian with APT, on `x86_64` or `aarch64` |
 | Installer | Git, Bash, and Python 3.10 or later. Run as your regular user. The script calls `sudo` for system package installation |
-| Network | Full installation needs access to APT repositories, GitHub, Node.js downloads, npm, and the Cargo registry. Automatic Rust installation also needs `static.rust-lang.org` |
+| Network | Full installation needs access to APT repositories, OpenAI, GitHub, Node.js downloads, npm, and the Cargo registry. Automatic Rust installation also needs `static.rust-lang.org` |
 | Desktop environment | The default installer sets up Tabby and fonts. Quit running terminals before deployment |
 | Rust toolchain | Bootstrap reuses Rust and Cargo 1.90.0+ from PATH or `${CARGO_HOME:-$HOME/.cargo}/bin` for Gitoui and SSHub. Otherwise it verifies the installer and installs 1.97.1 under `opt/rust` in the Kael data directory, leaving your default toolchain unchanged |
 | Optional components | Install Neovim and the Tree-sitter CLI separately. Conda integration uses an existing `~/anaconda3` installation |
@@ -59,7 +59,11 @@ If `apt-get update` exits with code 100, for example when a third-party reposito
 
 ### Terminal preview
 
-In an interactive terminal, `./bootstrap.sh`, `./install.sh`, `./update.sh` and `./uninstall.sh` open the plan by default. **Tab** cycles categories, **↑/↓** or **j/k** moves, **PgUp/PgDn** changes pages and **Enter** opens details. Press **x** to request execution, **y** to confirm the entire plan, **n** to return or **q** to cancel. Filters only affect the view. Execution returns to the terminal for progress, logs, results and interactive prompts such as sudo.
+In an interactive terminal, `./bootstrap.sh`, `./install.sh`, `./update.sh` and `./uninstall.sh` open the plan by default. **Tab** cycles categories, **↑/↓** or **j/k** moves, **PgUp/PgDn** changes pages and **Enter** opens details. Press **x** to request execution, **y** to confirm the entire plan, **n** to return or **q** to cancel. Filters only affect the view.
+
+After confirmation, the live view shows the current stage, progress, elapsed time and recent output. Long lines wrap as you resize the window. Enter your password directly at sudo prompts. The terminal returns automatically with a summary, backup location (when applicable) and log path. Failures include the exit code and recent errors.
+
+Each interactive run creates a private log in `${XDG_STATE_HOME:-$HOME/.local/state}/kael-terminal/logs/`. Uninstall leaves these logs in place. Check them for local paths and third-party output before sharing. Previews and `--no-tui` do not create these logs.
 
 Use `--tui` for read-only browsing, `--dry-run` for a text preview and `--no-tui` to execute directly. Update previews fetch upstream information and wait for confirmation before merging. Use `./update.sh --local --tui` to stay offline.
 
@@ -86,7 +90,7 @@ These versions come from the repository's download manifest and build scripts. S
 | Source | Components |
 | --- | --- |
 | Pinned downloads | Starship 1.26.0, Yazi and `ya` 26.9.1, ouch 0.8.3, Tudo 1.1.0, zoxide 0.10.0, fzf 0.75.0, eza 0.23.5, dust 1.2.6, btop 1.4.8, Atuin 18.24.3, bat 0.26.1, Glow 3.0.0, Node.js 22.23.5 with npm |
-| npm | Codex CLI 0.171.0 |
+| Standalone CLI | Bootstrap and incremental updates use the [official Codex installer](https://chatgpt.com/codex/install.sh) to get the latest release. Uninstalling KaelTerminal keeps Codex |
 | Local build | tmux from the bundled independent-borders source and Kael patch; Gitoui 0.5.5 and SSHub 0.22.3 from pinned sources and local patches |
 | Desktop components | Tabby 1.0.238; Tabby has five pinned npm plugins and two local plugins, and Tabby uses the bundled fonts |
 
@@ -115,6 +119,16 @@ kael --json | jq '.[].examples[]'
 kael --help-for 'git log'
 kael --help-for 'codex exec'
 ```
+
+### Custom shortcuts
+
+Run `kael --keys`, press `F2` in the handbook, or search for `keymap` in the tmux palette. Existing installations can run `./install.sh --only shortcuts`. Tabby editing uses PyYAML. Python 3.10 also needs tomli for Yazi.
+
+Use `Tab` to cycle through tables or press `6`–`9` for Tabby, Zsh, Neovim and Yazi. Press `0` to review changes. Search with `/`, confirm with `Enter`, then press `Enter` to record or `e` to type a key. Native examples include `Ctrl-Shift-K`, `^X^K`, `<leader>gg` and `g g`, respectively. Use `d` to unbind, `r` to reset one action, `R` to reset all, `s` to save and `q` to leave.
+
+Saving updates the active tmux server, including its prefix, direct keys and copy tables. Other servers load the changes on startup. Restart the affected applications. Quit Tabby before editing to avoid overwriting settings on exit. Zsh and Neovim refresh their inventories at startup. Neovim lists global mappings registered at that point. Yazi combines the installed executable’s keymap preset with local mappings.
+
+The handbook, `--list` and `--json` read `${XDG_CONFIG_HOME:-~/.config}/kael-terminal/shortcuts.json`. The editor keeps a `.before-kael-keys` backup before changing an existing native configuration file. The examples below use defaults.
 
 ## Shell and navigation
 
@@ -513,7 +527,7 @@ Try “List this repository's installation entry points and explain how desktop 
 | Codex configuration | Deploys to `${CODEX_HOME:-$HOME/.codex}/config.toml`. The sidebar defaults to 49% width. It selects the Ada theme, `gpt-6.2-sol`, and `xhigh` reasoning. Model availability depends on the signed-in account |
 | Ada status line provider | The background follows the terminal. A Python MCP provider displays model and reasoning details, available weekly quota and context, and Git changes. A gold gradient and bold digits highlight the model version. Tabby Canvas draws rounded meters with bright tips and rolls changed digits over 300 ms. Reduced motion updates the digits instantly |
 | Tabby Canvas interface | With the dark Ada theme, the composer, menus and options use the terminal background. Previous prompts use a black background at 20% opacity. In-session approval panels use 15%. A thin line runs below the composer. Selected rows use translucent blue and active tabs have an underline. Restart Tabby after updating the plugin |
-| Launcher | Run the official `@openai/codex` CLI directly. After updating, reopen the terminal or run `exec zsh -l` and check `type -a codex` |
+| Launcher | KaelTerminal’s Zsh prefers `~/.local/bin/codex`. Reopen the terminal or run `exec zsh -l`, then check `command -v codex` and `codex --version` |
 
 [Codex configuration and status line](config/codex/)
 
@@ -546,7 +560,7 @@ The official binary does not include the repository's Kael theme or cursor patch
 | --- | --- | --- |
 | btop | Run `btop`, press `Esc` for the menu, and `q` to quit | Monitor CPU, memory, network, disks, and processes. Kael enables the mouse, process tree, synchronized updates, and a two-second refresh interval |
 | dust | `dust -d 2 .` | Rank disk usage in the current directory and locate large paths |
-| Node.js / npm | `node --version`, `npm --version` | JavaScript runtime and package manager. Bootstrap installs Codex with npm and restores Tabby plugin dependencies with `npm ci` |
+| Node.js / npm | `node --version`, `npm --version` | JavaScript runtime and package manager. Bootstrap restores Tabby plugin dependencies with `npm ci` |
 | Python | `python3 --version` | Runs deployment, status line, and glyph scripts |
 | Conda | `conda env list`, `conda activate base`, `conda deactivate` | Manage an existing Anaconda setup. Zsh initializes it if `~/anaconda3/bin/conda` is available |
 | Fontconfig | `fc-match 'Kael Starship Prompt Icons'`, `fc-cache -f` | Check what font will be used and refresh the font cache |

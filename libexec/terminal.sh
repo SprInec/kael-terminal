@@ -49,6 +49,10 @@ ui_done() { printf '\n  %s[OK]%s  %s\n' "$ui_green" "$ui_end" "$1"; }
 
 # Public OSC 9;4 interface. Only write to the pane hosting this terminal.
 ui_progress() {
+    if [ "${KAEL_LIVE:-}" = 1 ]; then
+        [ "$1" = clear ] || printf '\036%s\n' "$1"
+        return 0
+    fi
     if [ "${KAEL_CONFIRMED:-}" = 1 ] && [ "$ui_tty" = 1 ]; then
         case $1 in
             [0-9]|[1-9][0-9]|100) ui_percent=$1 ;;
@@ -77,4 +81,15 @@ ui_review() {
         42) export KAEL_NO_TUI=1 KAEL_CONFIRMED=1 ;;
         *) exit "$ui_result" ;;
     esac
+}
+
+# Keep the original stdin and controlling terminal available for authentication.
+ui_execute() {
+    [ "${KAEL_CONFIRMED:-}" = 1 ] && [ "${KAEL_LIVE:-}" != 1 ] &&
+        [ "$ui_tty" = 1 ] && [ -t 0 ] && [ -t 2 ] || return 0
+    for ui_python in python3 /usr/bin/python3; do
+        if "$ui_python" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+            exec "$ui_python" -B "$root/libexec/terminal_ui.py" "$@"
+        fi
+    done
 }

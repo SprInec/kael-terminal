@@ -22,7 +22,7 @@
 | --- | --- |
 | 系统与架构 | 使用 APT 的 Ubuntu 或 Debian，`x86_64` 或 `aarch64` |
 | 安装入口 | Git、Bash 和 Python 3.10 或更新版本。用日常账户运行，脚本会在安装系统软件包时调用 `sudo` |
-| 网络 | 完整安装需要访问 APT 软件源、GitHub、Node.js 下载站、npm 和 Cargo 软件包源。自动安装 Rust 时还需访问 `static.rust-lang.org` |
+| 网络 | 完整安装需要访问 APT 软件源、OpenAI、GitHub、Node.js 下载站、npm 和 Cargo 软件包源。自动安装 Rust 时还需访问 `static.rust-lang.org` |
 | 桌面环境 | 默认安装 Tabby 和字体。部署前退出正在运行的终端 |
 | Rust 工具链 | 无需预装。构建 Gitoui 和 SSHub 时优先复用 PATH 或 `${CARGO_HOME:-$HOME/.cargo}/bin` 中的 Rust 和 Cargo 1.90.0+。否则自动校验并安装 1.97.1 到 Kael 数据目录的 `opt/rust`，不更改用户的默认工具链 |
 | 可选组件 | 自行安装 Neovim 和 Tree-sitter CLI。已有 `~/anaconda3` 时可使用 Conda |
@@ -59,7 +59,11 @@ exec zsh -l
 
 ### 终端预览
 
-在交互终端运行 `./bootstrap.sh`、`./install.sh`、`./update.sh` 或 `./uninstall.sh` 时，默认先打开计划清单。按 **Tab** 切换分类，**↑/↓** 或 **j/k** 移动，**PgUp/PgDn** 翻页，**Enter** 查看详情。按 **x** 请求执行，**y** 确认整个计划，**n** 返回，**q** 取消。筛选只改变显示范围。确认后切回终端显示进度、日志和结果，以便操作 sudo 等交互提示。
+在交互终端运行 `./bootstrap.sh`、`./install.sh`、`./update.sh` 或 `./uninstall.sh` 时，默认先打开计划清单。按 **Tab** 切换分类，**↑/↓** 或 **j/k** 移动，**PgUp/PgDn** 翻页，**Enter** 查看详情。按 **x** 请求执行，**y** 确认整个计划，**n** 返回，**q** 取消。筛选只改变显示范围。
+
+确认后，执行界面会显示当前阶段、进度、用时和最近的日志。窗口缩窄时，长行会自动换行。遇到 sudo 提示时可直接输入密码。执行结束后自动返回终端，保留结果摘要、备份位置（如有）和日志路径。失败时还会显示退出码及最近的错误信息。
+
+交互执行的日志按次保存在 `${XDG_STATE_HOME:-$HOME/.local/state}/kael-terminal/logs/`，仅当前用户可读写，卸载时保留。日志可能包含本机路径和第三方工具的输出，分享前请检查内容。预览和 `--no-tui` 不生成这类日志。
 
 `--tui` 保留只读浏览，`--dry-run` 打印文本预览，`--no-tui` 跳过确认直接执行。更新预览会获取上游信息，确认后才快进。完全离线可用 `./update.sh --local --tui`。
 
@@ -86,7 +90,7 @@ exec zsh -l
 | 来源 | 组件 |
 | --- | --- |
 | 固定下载包 | Starship 1.26.0、Yazi 和 `ya` 26.9.1、ouch 0.8.3、Tudo 1.1.0、zoxide 0.10.0、fzf 0.75.0、eza 0.23.5、dust 1.2.6、btop 1.4.8、Atuin 18.24.3、bat 0.26.1、Glow 3.0.0、Node.js 22.23.5（含 npm） |
-| npm | Codex CLI 0.171.0 |
+| 官方独立版 | Bootstrap 和增量更新使用 [Codex 官方安装脚本](https://chatgpt.com/codex/install.sh) 获取最新版。卸载 KaelTerminal 时保留独立版 |
 | 本地构建 | tmux 使用随仓库分发的独立边框源码快照和 Kael 补丁；Gitoui 0.5.5 和 SSHub 0.22.3 使用固定源码与本地补丁 |
 | 桌面组件 | Tabby 1.0.238；Tabby 有 5 个锁定版本的 npm 插件和 2 个本地插件，使用配套字体 |
 
@@ -115,6 +119,22 @@ kael --json | jq '.[].examples[]'
 kael --help-for 'git log'
 kael --help-for 'codex exec'
 ```
+
+### 自定义快捷键
+
+运行 `kael --keys`，或在手册首页按 `F2`。在 tmux 命令面板中搜索“快捷键设置”也能打开。已有安装可用 `./install.sh --only shortcuts` 单独更新。Tabby 配置读写需要 PyYAML，Python 3.10 读取 Yazi 配置需要 tomli。
+
+| 操作 | 按键 |
+| --- | --- |
+| 选择范围 | `Tab` / `Shift+Tab` 循环切换。数字 `6` 至 `9` 依次打开 Tabby、Zsh、Neovim、Yazi，`0` 查看已修改项 |
+| 搜索和修改 | `/` 搜索操作、键名或命令，`Enter` 结束搜索。选中操作后再按 `Enter` 录制，或按 `e` 手输，`Esc` 取消 |
+| 保存和恢复 | `d` 解绑，`r` 恢复当前项，`R` 确认恢复全部。按 `s` 保存，`q` 退出。交换冲突按键时先解绑其中一个 |
+
+例如给“新建窗口”改键，先搜索操作名，按两次 `Enter`，再按 `F6` 和 `s`。在当前 tmux 服务中按前缀再按 `F6` 就能新建窗口。可编辑前缀、直达键和实际加载的键盘表，包括复制模式。其他服务在下次启动时读取改动。Tabby 可能先截获组合键，tmux 直达键也可能覆盖应用内按键。
+
+应用内按键请按原生格式输入，如 Tabby 的 `Ctrl-Shift-K`、Zsh 的 `^X^K`、Neovim 的 `<leader>gg`、Yazi 的 `g g`。重新打开对应应用后生效。Zsh 与 Neovim 启动后更新操作列表，Neovim 显示启动阶段注册的全局映射。Yazi 读取本机版本内置的预设与插件键表。保存前建议退出 Tabby，避免它在退出时回写旧值。
+
+个人改动保存在 `${XDG_CONFIG_HOME:-~/.config}/kael-terminal/shortcuts.json`。手册、`--list` 和 `--json` 会同步显示改键。首次修改现有的 Tabby、Yazi 或生成的 Zsh 按键文件时，会在旁边保留 `.before-kael-keys` 备份。下文列出默认按键。
 
 ## Shell 与目录导航
 
@@ -513,7 +533,7 @@ codex
 | Codex 配置 | 部署到 `${CODEX_HOME:-$HOME/.codex}/config.toml`。侧栏默认占 49% 宽度。随仓库提供 Ada 主题、`gpt-6.2-sol` 和 `xhigh` 推理设置，模型可用性取决于登录账户 |
 | Ada 状态栏提供器 | 沿用终端背景，Python MCP 提供器显示当前模型、推理强度、可用的周额度和上下文余量，以及 Git 改动。模型名采用香槟金渐变，版本数字加粗。Tabby Canvas 按百分比绘制带亮色端点的圆角进度条，变化的数字在 300 毫秒内滚动。系统开启减少动态效果时直接更新数字 |
 | Tabby Canvas 界面 | Ada 深色主题下，输入框、菜单和选项沿用终端背景。历史提问使用 20% 不透明度的黑色背景，会话中的权限请求面板使用 15%。输入框仅保留下边线，选中行使用半透明蓝色，当前标签带下划线。更新插件后需重启 Tabby |
-| 启动方式 | 直接运行官方 `@openai/codex`，不再通过 Zsh 函数切换版本。升级后重开终端或执行 `exec zsh -l`，用 `type -a codex` 检查命令路径 |
+| 启动方式 | KaelTerminal 的 Zsh 默认优先使用 `~/.local/bin/codex`。安装后重开终端或执行 `exec zsh -l`，用 `command -v codex` 和 `codex --version` 检查路径与版本 |
 
 [Codex 配置与状态栏](config/codex/)
 
@@ -546,7 +566,7 @@ tudo
 | --- | --- | --- |
 | btop | `btop`，按 `Esc` 打开菜单，按 `q` 退出 | 查看 CPU、内存、网络、磁盘与进程。配置启用鼠标、进程树和同步刷新，默认每 2 秒更新 |
 | dust | `dust -d 2 .` | 按空间占用查看当前目录，逐层定位占用较大的路径 |
-| Node.js / npm | `node --version`、`npm --version` | JavaScript 运行时和包管理器。Bootstrap 用 npm 安装 Codex，以 `npm ci` 还原 Tabby 插件依赖 |
+| Node.js / npm | `node --version`、`npm --version` | JavaScript 运行时和包管理器。Bootstrap 以 `npm ci` 还原 Tabby 插件依赖 |
 | Python | `python3 --version` | 运行配置部署、状态栏和图标脚本 |
 | Conda | `conda env list`、`conda activate base`、`conda deactivate` | 管理已有 Anaconda 环境。Zsh 在 `~/anaconda3/bin/conda` 存在时加载初始化 |
 | Fontconfig | `fc-match 'Kael Starship Prompt Icons'`、`fc-cache -f` | 检查终端所用字体并刷新缓存 |

@@ -1,30 +1,39 @@
 #!/usr/bin/env python3
-"""Offline, read-only command browser for kael-terminal."""
+"""Offline command browser and key editor for kael-terminal."""
 import argparse
 import curses
 import json
 import locale
 import os
 import re
+import runpy
 import subprocess
 import sys
-import time
-import unicodedata
 from dataclasses import asdict, dataclass
 from functools import lru_cache
-from itertools import groupby
 from pathlib import Path
+
+# The handbook can also be loaded via runpy by the offline tools.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from kael_ui import (ACCENT, ACTIVE, DIM, INK, LABEL, RULE, SOFT, Display, draw_logo, fit, width,
+                         LOGO, BURN_SECONDS, BURN_TICKS, COLORS, COOL_START, FIRE_START, GLOW_START,
+                         GRADIENT, IGNITION, SWEEP_DURATIONS, SWEEP_PERIOD, burn_cell)
+finally:
+    sys.path.pop(0)
 
 # Header: name | purpose | synopsis. Each example and note gets its own line.
 CATALOG = r"""
 [Kael]
-kael|浏览终端命令、选项和快捷键|kael [--list 或 --json] [--] [关键词…]  /  kael --help-for "工具 [子命令]"
+kael|浏览终端命令、选项和快捷键|kael [--keys 或 --list 或 --json] [--] [关键词…]  /  kael --help-for "工具 [子命令]"
 $ kael gitoui
+$ kael --keys
 $ kael
 $ kael --list 进度
 $ kael --json | jq '.[].name'
 $ kael --list -- --headless
 $ kael --help-for 'git log'
+- F2 或 --keys 打开快捷键设置，修改后自动同步到手册
 - / 按名称、参数或中文用途搜索
 - Tab / Shift+Tab 切换分类
 - 空格折叠或展开，→ 展开或进入，← 折叠或返回父项
@@ -1405,6 +1414,32 @@ class Entry:
     examples: list[str]
 
 
+KEY_SCRIPT = Path(__file__).resolve().parents[1] / 'config/tmux/shortcuts.py'
+if not KEY_SCRIPT.is_file():
+    KEY_SCRIPT = Path(os.getenv('XDG_CONFIG_HOME') or Path.home() / '.config') / 'tmux/shortcuts.py'
+keys = runpy.run_path(str(KEY_SCRIPT)) if KEY_SCRIPT.is_file() else None
+try:
+    SETTINGS = keys['load']() if keys else {}
+except (ValueError, OSError) as error:
+    print(f"快捷键配置不可用，显示默认值 · {error}", file=sys.stderr)
+    SETTINGS = {}
+
+
+def binding(key, table='prefix'):
+    value = SETTINGS.get(table+':'+key, key)
+    return keys['label'](value) if keys else value
+
+
+def guide(text):
+    if not SETTINGS:
+        return text
+    aliases = {'Ctrl+U':'C-u', 'Shift+Tab':'BTab', 'PgUp':'PPage', 'PgDn':'NPage',
+               '空格':'Space', '↑':'Up', '↓':'Down', '←':'Left', '→':'Right', '↵':'Enter'}
+    return re.sub(r'F2|Ctrl\+U|Shift\+Tab|PgUp|PgDn|空格|Tab|Enter|Home|End|[↑↓←→↵]|(?<![a-zA-Z])[jkhntNpq](?![a-zA-Z])|^/|(?<= )/(?= 搜索| 查找)|[\[\]]',
+                  lambda m: binding(aliases.get(m[0],m[0]), 'kael')
+                  if 'kael:'+aliases.get(m[0],m[0]) in SETTINGS else m[0], text)
+
+
 SHORTCUTS = (
     ("窗格", (("%", "左右分屏"), ('"', "上下分屏"), ("↑↓←→", "切换窗格"),
              ("z", "缩放 / 还原"), ("Shift+F", "浮动 / 平铺"), ("x", "确认关闭窗格"))),
@@ -1415,6 +1450,55 @@ SHORTCUTS = (
 )
 
 
+if keys:
+    names = {'Shift+F':'F', 'Shift+O':'O', 'Alt+Space':'M-Space'}
+    def cap(k):
+        if k == '↑↓←→':
+            return ''.join(binding(a) for a in ('Up','Down','Left','Right'))
+        key = names.get(k,k)
+        return binding(key) if 'prefix:'+key in SETTINGS else k
+
+    SHORTCUTS = tuple((section, tuple((cap(k),a) for k,a in items)) for section,items in SHORTCUTS)
+    SHORTCUTS += (('直达 · 无需前缀', tuple((binding(k,'root'),a) for k,a in keys['ROOT'].items())),)
+    for scope in ('panel', 'monitor'):
+        if any(n.startswith(scope+':') for n in SETTINGS):
+            SHORTCUTS += ((keys['GROUPS'][scope], tuple((binding(k,scope),a)
+                           for k,a in keys['KNOWN'][scope].items())),)
+    extra = [(keys['label'](v), n) for n,v in SETTINGS.items()
+             if n.split(':')[0] not in keys['APPS'] and n.split(':',1)[1] not in keys['KNOWN'].get(n.split(':',1)[0],{})]
+    if extra:
+        SHORTCUTS += (('其他改键 · 表与原键', extra),)
+
+
+def application_notes(name, notes):
+    app = 'yazi' if name == 'y' else name
+    changes = {n.split(':', 1)[1]: v or '未绑定' for n, v in SETTINGS.items()
+               if n.startswith(app + ':')}
+    if not changes:
+        return notes
+    if app == 'nvim':
+        def leader(match):
+            lhs = '<leader>' + match[1].replace(' ', '').replace('Space', '<Space>')
+            return changes.get('n:' + lhs, match[0])
+        notes = [re.sub(r'Space (Space|[a-zA-Z](?: [a-zA-Z])?)', leader, n) for n in notes]
+    elif app == 'tabby':
+        for action, value in changes.items():
+            if action.startswith('settings:'):
+                notes = [n.replace('Ctrl+,',value) for n in notes]
+    elif app == 'yazi':
+        names = {'Space':'<Space>', 'Enter':'<Enter>', 'F1':'<F1>', '←':'<Left>', '→':'<Right>'}
+        notes = [re.sub(r'(?<![a-zA-Z])(?:Space|Enter|F1|[qQsSyxpajkrOt.←→\[\]])(?![a-zA-Z])',
+                        lambda m: changes.get('mgr:' + names.get(m[0],m[0]),m[0]),n) for n in notes]
+    elif app == 'zsh':
+        notes[1] = notes[1].replace('Tab',changes.get('emacs:^I','Tab'),1)
+        menu = {'Ctrl+F':'^F','Ctrl+U':'^U','Ctrl+Y':'^Y','Ctrl+R':'^R','Ctrl+Space':'^@','Ctrl+/':'^_'}
+        for i in (2,3):
+            for text,key in menu.items():
+                notes[i] = notes[i].replace(text,changes.get('menu:'+key,text))
+        notes[-1] = re.sub(r'Ctrl\+([RTAE])',lambda m: changes.get('emacs:^'+m[1],m[0]),notes[-1])
+    return [f'自定义 · {key} → {v}' for key,v in changes.items()] + notes
+
+
 def catalog():
     for block in CATALOG.strip().split("\n\n"):
         lines = block.splitlines()
@@ -1423,7 +1507,25 @@ def catalog():
         name, purpose, usage = lines.pop(0).split("|", 2)
         examples = [row[2:] for row in lines if row.startswith("$ ")]
         notes = [row[2:] for row in lines if row.startswith("- ")]
+        if SETTINGS and name in ('nvim','yazi','y','zsh','tabby'):
+            notes = application_notes(name, notes)
+        if name == "kael" and SETTINGS:
+            notes = [guide(n) if not n.startswith('--') else n for n in notes]
+        prefix = binding('C-b', 'leader')
+        if name == "tmux new-window":
+            notes[1] = f"{prefix} 再按 {binding('c')} 新建，{binding('n')} / {binding('p')} 切换"
+        if name == "tmux split-window":
+            for i,mod in enumerate(('C-', 'M-'),1):
+                notes[i] = ' / '.join(binding(mod+k,'root') for k in 'wsad') + ' 向上、下、左、右' + ('分屏' if i == 1 else '切换焦点')
+            notes[3] = binding('C-q','root') + ' 直接关闭当前窗格，未保存的内容可能丢失'
+            notes[4] = f"{prefix} 再按 {binding('%')} 或 {binding(chr(34))} 分屏，{cap('↑↓←→') if keys else '方向键'} 切换"
+            notes[5] = f"{binding('z')} 放大，{binding('F')} 切换浮动"
         if name == "tmux 快捷键":
+            if keys:
+                notes[0] = "面板内  " + "  ".join(binding(k, 'panel') + ' ' + v
+                                                 for k,v in keys['PANEL'].items())
+            usage = usage.replace('Ctrl+B', prefix) + ' · kael --keys 设置'
+
             notes.extend(f"{section} · {key}  {action}" for section, keys in SHORTCUTS
                          for key, action in keys)
         yield Entry(group, name, purpose, usage, examples[0], notes, examples)
@@ -1481,22 +1583,6 @@ def command_tree(matches, expanded):
         yield from visit("", "")
 
 
-def width(text):
-    return sum(0 if unicodedata.combining(c) else
-               2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
-
-
-def fit(text, size):
-    if width(text) <= size:
-        return text
-    used = 0
-    for i, char in enumerate(text):
-        used += width(char)
-        if used >= size:
-            return text[:i] + "…"
-    return text
-
-
 def wrap(text, size):
     while width(text[:size + 1]) > size:
         cut = len(fit(text[:size + 1], size + 1)) - 1
@@ -1507,158 +1593,6 @@ def wrap(text, size):
     yield text
 
 
-# Forward-leaning 10×8 glyphs with a stencil cut across the E.
-LOGO = (
-    "⢀⣿⣧⡾⠋ ⢀⣴⠟⣿⡇ ⢀⣚⣛⣛⠋ ⢀⣿⠇  ",
-    "⣼⡟⢿⣆  ⣾⠟⠛⣿⡇ ⣼⣿⣭⣥⠄ ⣼⣿⣤⣤⡤",
-)
-ACCENT, SOFT, LABEL, DIM, ACTIVE, INK, RULE = range(1, 8)
-LEAF, JADE, EMERALD, FOREST, EMBER, ORANGE, GOLD, CORE = range(8, 16)
-STOPS = (ACCENT, LEAF, JADE, EMERALD, FOREST)
-BURN_SECONDS = 2.8
-SWEEP_DURATIONS = (1.15, 1.75)
-SWEEP_PERIOD = 3.6
-# Generated by libexec/build-kael-burn.py. Each non-negative value is
-# the TTE tick when a single Braille dot ignites. -1 denotes empty space.
-BURN_RAMP = (
-    'ffffff', 'fffeee', 'fffddd', 'fffccc', 'fffbbb', 'fffaaa', 'fff999', 'fff888',
-    'fff777', 'fff666', 'fff75d', 'fee855', 'fdd94d', 'fcca45', 'fbbb3d', 'faac35',
-    'f99d2d', 'f88e25', 'f77f1d', 'f67015', 'fe650d', 'f25a11', 'e64f15', 'da4419',
-    'ce391d', 'c22e21', 'b62325', 'aa1829', '9e0d2d', '920231', '8A003C', '840036',
-    '7e0030', '78002a', '720024', '6c001e', '660018', '600012', '5a000c', '540006',
-    '510100',
-)
-IGNITION = (
-    (-1, -1, 240, 238, 235, -1, -1, 218, 199, 198, -1, -1, -1, -1, -1, -1, 164, 159, 155, 154, 146, -1, -1, -1, -1, -1, -1, 94, 96, 95, 91, 80, 85, 70, -1, -1, -1, -1, 53, 51, 51, -1, -1, -1, -1, -1),
-    (-1, -1, 237, 236, 231, -1, 219, 210, 206, -1, -1, -1, -1, -1, -1, 171, 164, 160, 155, 145, 142, -1, -1, -1, -1, -1, 102, 92, 92, 89, 87, 78, 74, -1, -1, -1, -1, -1, 50, 44, 49, -1, -1, -1, -1, -1),
-    (-1, -1, 239, 234, 229, 225, 212, 211, -1, -1, -1, -1, -1, -1, 170, 165, 161, -1, 156, 151, 132, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 39, 38, 43, -1, -1, -1, -1, -1),
-    (-1, 239, 230, 222, 225, 214, 211, -1, -1, -1, -1, -1, -1, 168, 167, 160, -1, -1, 141, 133, 131, -1, -1, -1, -1, 110, 107, 100, 90, 88, 84, 86, -1, -1, -1, -1, -1, 43, 26, 18, -1, -1, -1, -1, -1, -1),
-    (-1, 231, 228, 221, 218, 213, -1, -1, -1, -1, -1, -1, -1, 165, 153, 146, 141, 139, 135, 132, 131, -1, -1, -1, -1, 106, 104, 103, 101, 72, 73, -1, -1, -1, -1, -1, -1, 34, 23, 15, -1, -1, -1, -1, -1, -1),
-    (-1, 232, 227, 216, 215, 207, 200, -1, -1, -1, -1, -1, 169, 163, 150, 150, 148, 143, 140, 139, 128, -1, -1, -1, -1, 106, 103, 99, -1, -1, -1, -1, -1, -1, -1, -1, -1, 31, 29, 12, -1, -1, -1, -1, -1, -1),
-    (236, 227, 224, -1, 210, 208, 202, -1, -1, -1, -1, -1, 173, 161, 153, -1, -1, -1, 144, 134, 130, -1, -1, -1, 108, 102, 100, 93, 81, 60, 57, 61, 67, -1, -1, -1, 30, 31, 22, 9, 0, 1, 4, 6, 12, 13),
-    (237, 234, 226, -1, -1, 216, 204, 203, -1, -1, -1, -1, 176, 174, -1, -1, -1, -1, 142, 137, 136, -1, -1, -1, 108, 101, 95, 91, 89, 75, 56, 52, -1, -1, -1, -1, 26, 24, 22, 20, 10, 2, 7, 7, 10, -1),
-)
-SMOKE = {
-    50: '                   ⠄',
-    51: '                   ⠄ ⡠',
-    52: '                   ⠡ ⠄⠄',
-    53: '                   ⡡⠐ ⠁',
-    54: '                  ⢀⠌⡈ ⠁',
-    55: '                  ⣤⠪⠄⡀',
-    56: '                 ⠠⠼⠤⠒⠄',
-    57: '                 ⠐⠊⠌⠈⠑',
-    58: '                  ⠁⠉  ⠁',
-    59: '                ⢀  ⠁',
-    60: '                ⠄',
-    61: '                ⢂',
-    62: '               ⢈⠠',
-    63: '             ⡀ ⠠⡐',
-    64: '             ⠄ ⢐⠄⠁',
-    65: '             ⢂⢀⡨⠰',
-    66: '            ⠈⠠⠄⠔⠨',
-    67: '             ⠒⡀⡂⠉',
-    68: '             ⠉⠄⠌⠈',
-    69: '             ⠐⠄⠐',
-    70: '             ⠈⠁⠈',
-    71: '              ⠁⡀',
-    72: '              ⠠⠤',
-    73: '           ⢀⢀ ⠠⠐',
-    74: '           ⠠⠠ ⠈⠈',
-    75: '           ⢐⠐  ⠁',
-    76: '           ⠡⢈',
-    77: '           ⠂⠠',
-    78: '          ⢀⡁⠐',
-    79: '          ⠠⠤⠈',
-    80: '         ⢀⠐⠔',
-    81: '         ⡀⠄⠉⠁',
-    82: '        ⠠⠄⡂⠈',
-    83: '       ⢀⢠⣆⠌',
-    84: '      ⢀⢄⡨⠥⠆',
-    85: '      ⠠⢢⠕⠒⠊',
-    86: '      ⠊⠰⠃⠉⠈',
-    87: '      ⢁⠘⠈',
-    88: '      ⠠⢈',
-    89: '      ⠐⠠',
-    90: '      ⠈⠐',
-    91: '     ⣀  ⠁',
-    92: '    ⠄⠤⡀',
-    93: '    ⠄⠰⢄',
-    94: '   ⢀⠁⠈⠢',
-    95: '   ⢠⠁ ⠑',
-    96: '   ⢰  ⠈',
-    97: '   ⡑⠄',
-    98: '  ⠠⠌⠂',
-    99: '  ⠐⢄⠈',
-    100: '  ⠁⡥',
-    101: ' ⢀⠄⠷',
-    102: '⢀⢤⡄⠕⠁',
-    103: '⠰⣐⠥⠈',
-    104: '⠘⠥⠓⠈',
-    105: '⠅⢆⠉',
-    106: '⠄⠡',
-    107: '⡀⠁⠂',
-    108: '⠄ ⠁',
-    109: '⠂',
-    110: '⠁',
-}
-
-
-DOT_BITS = ((1, 8), (2, 16), (4, 32), (64, 128))
-FIRE_TICKS = len(BURN_RAMP) * 4
-COOL_STEPS = 15
-BURN_TICKS = max(max(row) for row in IGNITION) + FIRE_TICKS + 4 * COOL_STEPS
-
-
-def burn_cell(x, y, tick, band):
-    # A terminal cell has one foreground. Its hottest dot supplies the color,
-    # but the eight dots break up and reappear independently.
-    mask = 0
-    hottest = BURN_TICKS
-    for dy, pair in enumerate(DOT_BITS):
-        for dx, bit in enumerate(pair):
-            start = IGNITION[4*y + dy][2*x + dx]
-            if start < 0:
-                continue
-            age = tick - start
-            if age >= 0:
-                hottest = min(hottest, age)
-            # Stagger the short dark interval as each ember disintegrates.
-            ash = FIRE_TICKS - 12 - (start * 7 % 34)
-            if not (start >= 8 and -7 <= age < 0 or ash <= age < ash + 12):
-                mask |= bit
-    if hottest == BURN_TICKS:
-        color = UNLIT
-    elif hottest < FIRE_TICKS:
-        color = FIRE_START + hottest // 4
-    elif hottest < FIRE_TICKS + 4 * (COOL_STEPS - 1):
-        color = COOL_START + band * COOL_STEPS + (hottest - FIRE_TICKS) // 4
-    else:
-        color = GRADIENT[band]
-    return (chr(0x2800 + mask) if mask else " ", color)
-
-
-def sweep_phase(elapsed):
-    cycle, phase = divmod(elapsed - BURN_SECONDS, SWEEP_PERIOD)
-    mode = int(cycle) % len(SWEEP_DURATIONS)
-    return mode, phase / SWEEP_DURATIONS[mode]
-
-
-def sweep_color(band, mode, progress):
-    if progress >= 1:
-        return GRADIENT[band]
-    # A sharp gold-white glint alternates with a broader returning mint glow.
-    pos = len(GRADIENT) - 1 - band if mode else band
-    radius = 5 if mode else 3
-    trail = radius * 2
-    center = progress * (len(GRADIENT) - 1 + radius + trail) - radius
-    distance = (pos - center) / (trail if pos < center else radius)
-    strength = max(0, 1 - distance * distance)
-    level = round(strength ** 2 * GLOW_STEPS)
-    if level == 0:
-        return GRADIENT[band]
-    return GLOW_START + (mode * len(GRADIENT) + band) * GLOW_STEPS + level - 1
-
-
 def draw_header(put, h, w, group, count, elapsed=None):
     if h < 20 or w < 62:
         put(0, 1, "KAEL", ACCENT)
@@ -1667,31 +1601,7 @@ def draw_header(put, h, w, group, count, elapsed=None):
             put(0, w - 6, f"{count:>4}", SOFT)
         return 1
 
-    burning = elapsed is not None and elapsed < BURN_SECONDS
-    if burning:
-        tick = int(elapsed * BURN_TICKS / BURN_SECONDS)
-        if smoke := SMOKE.get(tick // 4):
-            put(0, 2, smoke, DIM)
-    else:
-        mode, progress = sweep_phase(elapsed) if elapsed is not None else (0, 1)
-    for y, line in enumerate(LOGO):
-        pixels = []
-        for x, char in enumerate(line):
-            band = x + 2 * y
-            if burning:
-                pixels.append(burn_cell(x, y, tick, band))
-            else:
-                pixels.append((char, sweep_color(band, mode, progress)))
-        pos = 2
-        for color, cells in groupby(pixels, key=lambda cell: cell[1]):
-            run = "".join(char for char, _ in cells)
-            if run.strip():
-                put(y + 1, pos, run.rstrip(), color)
-            pos += len(run)
-
-    divider = 2 + len(LOGO[0]) + 3
-    for y in (1, 2):
-        put(y, divider, "│", RULE)
+    divider = draw_logo(put, elapsed)
     put(1, divider + 4, "命令手册", INK)
     put(2, divider + 4, "TERMINAL GUIDE", SOFT)
     if w >= 64:
@@ -1699,114 +1609,6 @@ def draw_header(put, h, w, group, count, elapsed=None):
             put(1, x + 1, f"{value:02}", ACCENT)
             put(2, x, label, SOFT)
     return len(LOGO) + 2
-
-
-# Match the tmux palette. Tabby's Canvas plugin composites #384627 as
-# 24% grass green over a 20% black shade, leaving the text fully opaque.
-COLORS = ("dce5d3", "b1e969", "b0c1a0", "b1e969", "91a083", "f4ffe9", "dcefc9", "48533e",
-          "82df83", "43d6a0", "27b67d", "16945b", "a92239", "fe650d", "fff75d", "ffffff")
-
-
-def blend(first, last, fraction):
-    return bytes(round(a + (b - a) * fraction)
-                 for a, b in zip(bytes.fromhex(first), bytes.fromhex(last))).hex()
-
-
-def ramp(stops, steps):
-    for i in range(steps):
-        pos = i * (len(stops) - 1) / (steps - 1)
-        left = min(int(pos), len(stops) - 2)
-        yield blend(stops[left], stops[left + 1], pos - left)
-
-
-# Two extra shades offset the lower row diagonally. Precompute all transitions
-# so the animation loop only looks up colors, including on indexed terminals.
-GRADIENT = range(len(COLORS), len(COLORS) + len(LOGO[0]) + 2)
-COLORS += tuple(ramp([COLORS[i] for i in STOPS], len(GRADIENT)))
-UNLIT = len(COLORS)
-COLORS += ("837373",)
-FIRE_START = len(COLORS)
-COLORS += BURN_RAMP
-COOL_START = len(COLORS)
-COLORS += tuple(c for band in GRADIENT for c in ramp(
-    (BURN_RAMP[-1], "b55722", blend("ffdc82", COLORS[band], 0.35), COLORS[band]), COOL_STEPS))
-GLOW_START = len(COLORS)
-GLOW_STEPS = 10
-GLOW_TINTS = ("fffed9", "abffdd")
-COLORS += tuple(blend(COLORS[band], tint, level / GLOW_STEPS)
-                for tint in GLOW_TINTS for band in GRADIENT for level in range(1, GLOW_STEPS + 1))
-HIGHLIGHT = "384627"
-
-
-@lru_cache(maxsize=None)
-def rgb_sgr(hex_color):
-    return ";".join(map(str, bytes.fromhex(hex_color)))
-
-
-def direct_color():
-    env = os.environ
-    return "NO_COLOR" not in env and (
-        env.get("COLORTERM", "").lower() in ("truecolor", "24bit")
-        or env.get("TERM_PROGRAM", "").lower() == "tabby"
-        or env.get("TABBY_CONFIG_DIRECTORY")
-        or "/kael-borders" in env.get("TMUX", "")
-        or env.get("TERM", "").endswith("-direct"))
-
-
-@lru_cache(maxsize=None)
-def cube_color(rgb):
-    levels = (0, 95, 135, 175, 215, 255)
-    r, g, b = [min(range(6), key=lambda i: abs(levels[i] - v)) for v in bytes.fromhex(rgb)]
-    return 16 + 36 * r + 6 * g + b
-
-
-def palette():
-    styles = [0, curses.A_BOLD, 0, curses.A_BOLD, curses.A_DIM,
-              curses.A_REVERSE | curses.A_BOLD, curses.A_BOLD, curses.A_DIM]
-    if "NO_COLOR" not in os.environ and curses.has_colors() and curses.COLOR_PAIRS > 8:
-        curses.use_default_colors()
-        colors = (188, 149, 151, 149, 108, 255, 194, 239) if curses.COLORS >= 256 else (7, 2, 7, 2, 7, 0, 7, 2)
-        if curses.COLORS >= 256 and curses.COLOR_PAIRS >= 225:
-            colors += (114, 79, 36, 29, 124, 202, 227, 231)
-            colors += tuple(map(cube_color, COLORS[len(colors):]))
-        # Multiple true-color shades share the same indexed color pair.
-        pairs = {}
-        styles = []
-        for i, fg in enumerate(colors):
-            bg = (22 if curses.COLORS >= 256 else 2) if i == ACTIVE else -1
-            if (fg, bg) not in pairs:
-                pair = len(pairs) + 1
-                curses.init_pair(pair, fg, bg)
-                pairs[fg, bg] = curses.color_pair(pair)
-            styles.append(pairs[fg, bg])
-    if len(styles) < len(COLORS):
-        styles.extend(styles[i] for i in (INK, ACCENT, ACCENT, SOFT, DIM, SOFT, ACCENT, INK))
-        styles.extend(styles[ACCENT] for _ in GRADIENT)
-        styles.append(styles[DIM])
-        shades = (CORE, GOLD, ORANGE, EMBER, DIM)
-        styles.extend(styles[shades[i // 10]] for i in range(len(BURN_RAMP)))
-        styles.extend(styles[c] for c in GRADIENT for _ in range(COOL_STEPS))
-        styles.extend([styles[INK]] * (len(COLORS) - len(styles)))
-    return styles
-
-
-def paint_rgb(screen, frame, previous):
-    # Keep curses for keyboard and resize handling. Direct RGB is not
-    # available in all terminfo databases, so emit only changed rows.
-    if previous is None:
-        screen.clear()
-        screen.refresh()
-    output = []
-    for y, runs in enumerate(frame):
-        if previous is not None and runs == previous[y]:
-            continue
-        output.append(f"\033[{y + 1};1H\033[0m\033[K")
-        for x, text, color in runs:
-            bg = ";48;2;" + rgb_sgr(HIGHLIGHT) if color == ACTIVE else ""
-            output.append(f"\033[{x + 1}G\033[0;38;2;{rgb_sgr(COLORS[color])}{bg}m{text}")
-    if output:
-        sys.stdout.write("".join(output) + "\033[0m")
-        sys.stdout.flush()
 
 
 # Only these fixed help invocations can run. Search text and examples are
@@ -1923,13 +1725,14 @@ def put_detail(put, y, x, line, color):
 
 def details(entry, size, example=0, preview=False):
     hint = f"示例   {len(entry.examples)} 条   Enter 展开" if preview else f"示例   {example+1}/{len(entry.examples)}   [ ] 切换"
+    hint = guide(hint)
     rows = [(entry.name, ACCENT), (entry.purpose, 0), ("", 0), ("用法", LABEL),
             (entry.usage, INK), ("", 0), (hint, LABEL)]
     if entry.name == "tmux 快捷键":
         rows = [(entry.name, ACCENT), (entry.usage, LABEL), *shortcut_rows(size),
                 ("", 0), (entry.notes[0], SOFT), ("", 0), (hint, LABEL)]
     elif entry.name == "tmux" and preview:
-        rows.insert(2, ("空格展开目录 · 首项为快捷键速查", SOFT))
+        rows.insert(2, (guide("空格展开目录 · 首项为快捷键速查"), SOFT))
     for i, sample in enumerate(entry.examples[:2] if preview else entry.examples):
         rows.append((("▸ " if i == example else "  ") + sample, ACCENT if i == example else INK))
     if entry.name != "tmux 快捷键":
@@ -1968,70 +1771,6 @@ def navigation(current=None, total=0):
         value = "clear" if current is None else f"menu;{current if total else 0}/{total}"
         sys.stdout.write(f"\033]777;kael-nav;{value}\007")
         sys.stdout.flush()
-
-
-class Display:
-    """Use curses for input and draw true-color terminals one dirty row at a time."""
-    def __init__(self, screen):
-        self.screen = screen
-        self.rgb = direct_color()
-        self.styles = None if self.rgb else palette()
-        self.previous = None
-        self.size = None
-
-    def begin(self):
-        size = self.screen.getmaxyx()
-        if size != self.size:
-            self.previous = None
-        self.size = size
-        if self.rgb:
-            self.frame = [[] for _ in range(size[0])]
-        else:
-            self.screen.erase()
-        return size
-
-    def put(self, y, x, text, color=0, limit=None):
-        h, w = self.size
-        room = min(w - x - 1, w if limit is None else limit)
-        if room < 1 or x < 0 or not 0 <= y < h:
-            return
-        text = fit(text, room)
-        if self.rgb:
-            self.frame[y].append((x, text, color))
-            return
-        try:
-            self.screen.addstr(y, x, text, self.styles[color])
-        except curses.error:
-            pass  # SIGWINCH during a draw
-
-    def redraw_top(self, rows):
-        # Keep the body and the previous frame intact while animating the header.
-        if self.rgb:
-            self.frame = [[] for _ in range(rows)] + self.frame[rows:]
-        else:
-            # Smoke can drift into the spaces between glyphs.
-            for y in range(len(LOGO) + 1):
-                self.put(y, 2, " " * len(LOGO[0]))
-
-    def read(self, timeout=None):
-        if self.rgb:
-            paint_rgb(self.screen, self.frame, self.previous)
-            self.previous = self.frame
-        else:
-            self.screen.refresh()
-        if timeout is not None:
-            self.screen.timeout(timeout)
-            try:
-                key = self.screen.get_wch()
-            except curses.error:
-                return None  # Frame deadline, no input.
-            finally:
-                self.screen.timeout(-1)
-        else:
-            key = self.screen.get_wch()
-        if key == curses.KEY_RESIZE:
-            self.previous = None
-        return key
 
 
 def movement(key, rows):
@@ -2134,8 +1873,10 @@ def read_entry(display, entry, native=False):
         put(h-2, 1, "─" * max(0, w - 2), RULE)
         footer = ("Enter 确认   Esc 取消   Ctrl+U 清空" if editing else
                   "/ 查找   n/N 跳转   PgUp/PgDn 翻页   Enter 返回   q 退出")
-        put(h-1, 1, footer if w > 55 else "/ 查找  n/N 跳转  ↵ 返回  q 退出", SOFT)
+        put(h-1, 1, footer if editing else guide(footer if w > 55 else "/ 查找  n/N 跳转  ↵ 返回  q 退出"), SOFT)
         key = display.read()
+        if not editing and SETTINGS:
+            key = keys['kael_key'](key, SETTINGS)
         if key == "\x15":
             needle, match, scroll = "", 0, 0
         elif editing:
@@ -2188,9 +1929,6 @@ def browse(screen, query):
     group = index = 0
     expanded = set()
     editing = False
-    motion = ("NO_COLOR" not in os.environ and not os.getenv("KAEL_NO_MOTION")
-              and (display.rgb or curses.has_colors()))
-    started = time.monotonic()
     while True:
         h, w = display.begin()
         matches = list(command_tree(search(query, group), expanded))
@@ -2198,9 +1936,7 @@ def browse(screen, query):
         entry, _, parent, count = matches[index] if matches else (None, "", "", 0)
         navigation(index + 1, len(matches))
 
-        elapsed = time.monotonic() - started if motion else None
-        header_rows = draw_header(put, h, w, group, len(matches), elapsed)
-        top = header_rows
+        top = display.header(lambda elapsed: draw_header(put, h, w, group, len(matches), elapsed))
         tabs_width = sum(width(name) + 2 for name in GROUPS)
         if w >= tabs_width + 2:
             gap = min(3, (w - tabs_width - 2) // (len(GROUPS) - 1))
@@ -2248,27 +1984,12 @@ def browse(screen, query):
                       if w >= 64 else "←→ 树  ↵ 详情  / 搜索  Tab 分类  q 退出")
         elif not editing and w < 63:
             footer = "/ 搜索  Tab 分类  ↵ 详情  h 帮助  q 退出"
-        put(h - 1, 1, footer, SOFT)
-        if motion and header_rows > 1:
-            while True:
-                # Sleep until the next pass when the gradient is stationary.
-                mode, progress = sweep_phase(elapsed)
-                if elapsed < BURN_SECONDS:
-                    delay = 24
-                elif progress < 1:
-                    delay = 33
-                else:
-                    delay = int(1000 * (SWEEP_PERIOD - progress * SWEEP_DURATIONS[mode]))
-                key = display.read(max(1, delay))
-                if key is not None:
-                    break
-                elapsed = time.monotonic() - started
-                display.redraw_top(header_rows)
-                draw_header(put, h, w, group, len(matches), elapsed)
-        else:
-            key = display.read()
-        if motion and time.monotonic() - started < BURN_SECONDS:
-            started = time.monotonic() - BURN_SECONDS
+        if not editing and w >= 62:
+            footer = "F2 改键  " + footer
+        put(h - 1, 1, footer if editing else guide(footer), SOFT)
+        key = display.read_animated()
+        if not editing and SETTINGS:
+            key = keys['kael_key'](key, SETTINGS)
         if key == "\x15":
             query, group, index = "", 0, 0
         elif editing:
@@ -2285,6 +2006,8 @@ def browse(screen, query):
             query, group, index = "", 0, 0
         elif key == "/":
             editing = True
+        elif key == curses.KEY_F2 and keys:
+            return OPEN_KEYS
         elif key == "p" and entry:
             return entry.example
         elif (key in ENTER or key == "h") and entry:
@@ -2310,6 +2033,9 @@ def browse(screen, query):
             index += movement(key, rows)
 
 
+OPEN_KEYS = object()
+
+
 def main():
     parser = argparse.ArgumentParser(prog="kael", description="Kael Terminal · 离线命令手册")
     parser.add_argument("query", nargs="*", help="命令名、用途或关键词")
@@ -2317,7 +2043,14 @@ def main():
     mode.add_argument("--list", action="store_true", help="以纯文本列出匹配项")
     mode.add_argument("--json", action="store_true", help="以 JSON 导出匹配项")
     mode.add_argument("--help-for", metavar="主题", help="读取本机帮助，如 'git log' 或 'codex exec'")
+    mode.add_argument("--keys", action="store_true", help="配置 Kael、tmux、Tabby、Zsh、Neovim 和 Yazi 快捷键")
     args = parser.parse_args()
+    if args.keys:
+        if not keys:
+            parser.error("请先部署 tmux/shortcuts.py")
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.error("快捷键设置需要交互终端")
+        os.execv(sys.executable, [sys.executable, str(KEY_SCRIPT)])
     if not sys.stdout.isatty():
         # A pager or head may close its end of the pipe before the last page.
         import signal
@@ -2344,6 +2077,9 @@ def main():
         except curses.error:
             pass  # Unknown terminfo: use the same plain output as a pipe.
         else:
+            if example is OPEN_KEYS:
+                subprocess.run([sys.executable, str(KEY_SCRIPT)])
+                os.execv(sys.executable, [sys.executable, __file__, *sys.argv[1:]])
             if example:
                 print(example)
             return

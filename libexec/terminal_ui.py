@@ -1,9 +1,17 @@
-"""Streaming status lines and an optional, read-only terminal plan browser."""
-from collections import Counter
+"""Terminal plan browser, live execution view and plain-text fallback."""
+from collections import Counter, deque
+import codecs
 import os
 from pathlib import Path
+import re
+import select
 import shutil
+import signal
+import subprocess
 import sys
+import tempfile
+import termios
+import time
 import unicodedata
 
 
@@ -58,8 +66,7 @@ class Console:
         self.kept = []
         self.pane = (self.tty and os.getenv("TMUX") and os.getenv("TMUX_PANE")
                      and os.getenv("KAEL_PROGRESS") != "off")
-        self.live = self.tty and os.getenv("KAEL_CONFIRMED") == "1"
-        self.meter = False
+        self.live = os.getenv("KAEL_LIVE") == "1"
         self.base = 0
         self.last = None
 
@@ -71,22 +78,18 @@ class Console:
             self.last = value
             if self.pane:
                 print(f"\033]9;4;1;{value}\007", end="", flush=True)
-            if self.live and percent >= 10:
-                fill = value // 5
-                bar = self.paint("#" * fill, "1;32") + "-" * (20 - fill)
-                print(f"\r  {bar} {value:3}%", end="", flush=True)
-                self.meter = True
+            if self.live:
+                print(f"\036{value}", flush=True)
 
-    def end_meter(self):
-        if self.meter:
-            print(flush=True)
-            self.meter = False
+    def step(self, percent, action, index, total, path):
+        self.progress(percent)
+        if self.live:
+            print(f"[FILE] {action}  {index + 1}/{total}  {short(clean(path))}", flush=True)
 
     def finish(self, success):
         if self.last is not None:
             if success:
                 self.progress(100)
-            self.end_meter()
             if self.pane:
                 print("\033]9;4;0;0\007", end="", flush=True)
             self.last = None
@@ -107,11 +110,9 @@ class Console:
                 print("  " + self.paint("-" * (min(self.width, 87) - 2)))
 
     def status(self, tag, message, code="1;36"):
-        self.end_meter()
         print(f"  {self.paint('[' + tag + ']', code)}  {message}", flush=True)
 
     def plan(self, rows, preview):
-        self.end_meter()
         rows = self.kept + list(rows)
         self.kept = []
         if self.browse and preview and self.tty and sys.stdin.isatty():
@@ -119,17 +120,21 @@ class Console:
                      if " " in item]
             if os.getenv("KAEL_PLAN_GIT"):
                 extra.insert(0, ("Git", os.environ["KAEL_PLAN_GIT"]))
+                if diff := os.getenv("KAEL_PLAN_DIFF"):
+                    with open(diff, encoding="utf-8", errors="replace") as stats:
+                        extra[1:1] = [("Git", line.strip()) for line in stats]
             if self.viewer(extra + rows):
                 return
-            if self.review:
-                if extra or rows:
-                    self.status("INFO", "交互界面不可用。请用 --no-tui 直接执行，或调整窗口后重试。")
-                # A failed or resized viewer must never authorize changes.
+            rows = extra + rows
+            if self.review and rows:
+                self.status("INFO", "交互界面不可用。请用 --no-tui 直接执行，或调整窗口后重试。")
         if not rows:
             return
         counts = Counter(action for action, _ in rows)
         self.status("PLAN", "  /  ".join(f"{action} {n}" for action, n in counts.items()))
         for action, path in rows:
+            if self.live and action != "保留本地修改":
+                continue
             if not self.tty:
                 print(action, path)
                 continue
@@ -358,3 +363,181 @@ def draw_plan(screen, c, ui, rows):
         elif key in ("g", c.KEY_HOME, "G", c.KEY_END):
             cursor = 0 if key in ("g", c.KEY_HOME) else max(0, len(items) - 1)
             detail = False
+
+
+def log_text(line):
+    return clean(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).expandtabs(4))
+
+
+# Children share a pipe for ordered stdout/stderr. Only this process paints the
+# terminal. Leave stdin, echo and the foreground process group alone for sudo.
+class Execution:
+    def __init__(self, ui, log):
+        self.ui, self.log = ui, log
+        self.stage = "准备执行"
+        self.file = ""
+        self.lines = deque(maxlen=150)
+        self.summary = deque(maxlen=8)
+        self.errors = deque(maxlen=4)
+        self.started = time.monotonic()
+        self.count = 0
+
+    def accept(self, line):
+        if re.fullmatch(r"\036([0-9]{1,2}|100)", line):
+            self.ui.progress(int(line[1:]))
+            return
+        line = log_text(line).rstrip()
+        if not line:
+            return
+        if self.log:
+            try:
+                self.log.write(line + "\n")
+            except OSError:
+                self.log = None
+        self.count += 1
+        line = line.lstrip()
+        self.lines.append(line[-4096:])
+        match = re.match(r"\[([A-Z!]+)\]\s+(.*)", line)
+        if match:
+            tag, message = match.groups()
+            if tag in ("RUN", "GIT", "SYNC", "APT", "ENV", "RUST", "TOOLS", "CLI", "BUILD", "TABBY", "HOST"):
+                self.stage = message
+                self.file = ""
+            elif tag == "FILE":
+                self.file = message
+            elif tag in ("PLAN", "SAVE", "OK", "!"):
+                self.summary.append(line)
+            elif tag in ("ERR", "STOP"):
+                self.errors.append(line)
+
+    def draw(self, pending):
+        w, h = shutil.get_terminal_size()
+        width = max(4, min(116, w - 5))
+        paint = self.ui.paint
+        percent = self.ui.last or 0
+        elapsed = int(time.monotonic() - self.started)
+        clock = f"{elapsed // 60:02}:{elapsed % 60:02}"
+        bar = max(1, width - 14)
+        fill = bar * percent // 100
+        frame = ["\033[H"]
+
+        def row(text, color=""):
+            text = next(wrap(text, width))
+            frame.append("\033[2K  " + (paint(text, color) if color else text) + "\r\n")
+
+        if h >= 16 and w >= 76:
+            row(LOGO[0] + "    " + self.ui.title, "1;36")
+            row(LOGO[1] + "    正在执行", "1;32")
+            row("")
+        elif h >= 10:
+            row(f"/// KAEL  /  {self.ui.title}", "1;36")
+        if h >= 6:
+            row(self.stage + ("  /  " + self.file if self.file else ""), "1")
+            if width < 16:
+                row(f"{percent}%", "1;32")
+            else:
+                frame.append("\033[2K  " + paint("━" * fill, "1;32") + paint("─" * (bar - fill), "2")
+                             + f" {percent:3}%   {clock}\r\n")
+        if h >= 10:
+            label = f"实时日志  /  {self.count} 行" if self.log else "实时日志  /  无法保存"
+            row(label + "  " + "─" * max(0, width - cells(label) - 2), "36" if self.log else "33")
+        available = max(0, h - len(frame))
+        tail = []
+        for line in reversed(self.lines):
+            style = ("1;31" if line.startswith(("[ERR]", "E:", "error:")) else
+                     "33" if line.startswith(("[!]", "W:", "warning:")) else
+                     "32" if line.startswith("[OK]") else "36" if line.startswith("[") else "")
+            tail.extend((part, style) for part in reversed(list(wrap(line, width))))
+            if len(tail) >= available:
+                break
+        for part, color in reversed(tail[:available]):
+            row(part, color)
+        frame.append("\033[J" + paint(compact(log_text(pending), width), "1;33"))
+        print("".join(frame), end="", flush=True)
+
+    def stream(self, pipe):
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        pending = ""
+        last_draw = 0
+        dirty = True
+        size = None
+        while True:
+            # Skip idle repaints so a prompt written directly to /dev/tty stays visible.
+            now = time.monotonic()
+            current = shutil.get_terminal_size()
+            if current != size or (dirty and now - last_draw >= .08):
+                # Never paint over a password prompt with terminal echo disabled.
+                if not sys.stdin.isatty() or termios.tcgetattr(0)[3] & termios.ECHO:
+                    self.draw(pending)
+                size, last_draw, dirty = current, now, False
+            if not select.select([pipe], [], [], .08 if dirty else .3)[0]:
+                continue
+            data = os.read(pipe.fileno(), 65536)
+            parts = re.split(r"[\r\n]", pending + decoder.decode(data, final=not data))
+            pending = parts.pop()
+            for line in parts:
+                self.accept(line)
+            if not data or len(pending) > 65536:
+                self.accept(pending)
+                pending = ""
+            if not data:
+                return
+            dirty = True
+
+    def report(self, code):
+        for line in self.summary:
+            if code and line.startswith("[OK]"):
+                continue
+            tag, _, message = line.partition("]")
+            self.ui.status(tag[1:], message.strip(), {"[!": "33", "[OK": "1;32"}.get(tag, "36"))
+        if code:
+            self.ui.status("STOP", f"{self.stage}  /  退出码 {code}", "1;31")
+            for line in dict.fromkeys([*list(self.lines)[-5:], *self.errors]):
+                line = line.strip()
+                if self.log and cells(line) > self.ui.width * 2:
+                    line = next(wrap(line, self.ui.width - 4)) + compact(line, self.ui.width - 4)
+                print("    " + line)
+        elif not any(line.startswith("[OK]") for line in self.summary) and self.lines:
+            print("  " + self.lines[-1])
+        if code == 0:
+            self.ui.status("DONE", f"100%  /  用时 {time.monotonic() - self.started:.1f} 秒", "1;32")
+        self.ui.status("LOG", clean(self.log.name) if self.log else "无法保存日志", "2" if self.log else "33")
+
+
+def execute(title, command):
+    ui = Console()
+    ui.title = ui.title or title
+    directory = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state") / "kael-terminal/logs"
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        log = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
+                                          prefix=time.strftime("%Y%m%d-%H%M%S-"), suffix=".log", delete=False)
+    except OSError:
+        log = None
+    view = Execution(ui, log)
+    env = dict(os.environ, KAEL_LIVE="1", PYTHONUNBUFFERED="1")
+    code = 1
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as child:
+        def forward(signum, _frame):
+            child.send_signal(signum)
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, forward)
+        try:
+            print("\033[?1049h\033[2J", end="")
+            view.stream(child.stdout)
+            code = child.wait()
+        finally:
+            print("\033[0m\033[?1049l", end="", flush=True)
+            ui.finish(code == 0)
+            if log:
+                try:
+                    log.close()
+                except OSError:
+                    view.log = None
+    code = code if code >= 0 else 128 - code
+    view.report(code)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(execute(sys.argv[1], sys.argv[2:]))
