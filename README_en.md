@@ -126,6 +126,8 @@ Run `kael --keys`, press `F2` in the handbook, or search for `keymap` in the tmu
 
 Use `Tab` to cycle through tables or press `6`–`9` for Tabby, Zsh, Neovim and Yazi. Press `0` to review changes. Search with `/`, confirm with `Enter`, then press `Enter` to record or `e` to type a key. Native examples include `Ctrl-Shift-K`, `^X^K`, `<leader>gg` and `g g`, respectively. Use `d` to unbind, `r` to reset one action, `R` to reset all, `s` to save and `q` to leave.
 
+The 直达 group includes unbound slots for tmux prefix actions without direct keys. Press `D` (Shift+d) to open the group, search for `新建窗口`, press `Enter` twice, then `F6` and `s` to create windows with either `F6` or the original prefix plus `c`. Press `2` to edit the prefix table separately.
+
 Saving updates the active tmux server, including its prefix, direct keys and copy tables. Other servers load the changes on startup. Restart the affected applications. Quit Tabby before editing to avoid overwriting settings on exit. Zsh and Neovim refresh their inventories at startup. Neovim lists global mappings registered at that point. Yazi combines the installed executable’s keymap preset with local mappings.
 
 The handbook, `--list` and `--json` read `${XDG_CONFIG_HOME:-~/.config}/kael-terminal/shortcuts.json`. The editor keeps a `.before-kael-keys` backup before changing an existing native configuration file. The examples below use defaults.
@@ -282,6 +284,36 @@ When tmux detects transfer progress, the border fills clockwise in blue. The unf
 
 The bottom status line takes its accent from the active pane's base border. It shows the session, windows, prefix state, and current path, and reads local Git status, CPU, memory, disk, hostname, and time. The layout contracts in narrow terminals and shows a Codex or Claude icon when it recognizes the foreground process.
 
+**Codex projects and sessions**　Click the Codex icon, use `Ctrl+B` followed by `Shift+A`, or search the palette for `Codex sessions`. The icon matches CPU and GPU. The number beside it counts foreground Codex panes on this server. `◆` signals pending confirmation, `▶` estimates running tasks including background work, and `✓` and `!` count threads with unread completions and failures or interruptions. Hover for 350 ms to preview activity. Canvas animates the icons and digits directly. Running tasks breathe softly, pending confirmations pulse faster, and new results brighten once.
+
+Click a dashboard count to filter, then click again or press `Esc` to clear. Today’s completions count distinct threads with a completed turn on the local calendar day. Percentages in hover previews estimate context usage.
+
+Wide layouts show projects, threads and details together. Drag column dividers to resize and scroll each column independently. Hover over a project for its path or over an ID for its copy affordance. Click to select, scroll to browse and double-click to open. Clicking a thread ID copies its full value to tmux and requests clipboard sync on terminals supporting OSC 52.
+
+| Action | Default keys |
+| --- | --- |
+| Projects | `←` enters projects, `↑↓` selects, `→` returns to threads. `Space` collapses the project column and `o` changes its sort order |
+| Groups | Click group headings or press `c` to fold the current group. Recent projects include up to six non-favorites ranked by visits and thread activity |
+| Density | `b` switches between compact and two-line rows and saves the preference. Initially the layout adapts to available height |
+| Focus | `z` opens a full-width transcript. Scroll with arrows or page keys and return with `z` or `Esc` |
+| Favorites | `v` or `p` pins a project or thread. Favorite projects include all their threads. `r` sets a local alias, blank resets it |
+| Views | `Tab` cycles through all, live, locally archived, favorites, completed, notices and notification history. `g` groups by date |
+| Search | `/` filters metadata. `s` followed by a query and Enter searches user and assistant messages in the background. `Esc` cancels or clears |
+| Details | `d` expands or closes details. Scroll to read recent messages, model, effort, per-turn and cumulative time, context estimate and token usage |
+| Open | `Enter` jumps to a pane, opens details for a background task, or runs `codex resume` in the original directory. `n` starts a new thread, `f` forks an identified thread with `codex fork` |
+| Notifications | `i` toggles the inbox. `Shift+H` toggles history. Opening a thread marks its result read. `Shift+R` marks the selected entry read, `u` marks all read, `m` mutes or restores result alerts. Pending confirmations remain visible |
+| Manage | `a` archives or restores offline threads. `q` quits. In `kael --keys`, press `Shift+X` to edit panel bindings, or `2` or `D` for prefix and direct bindings |
+
+Right-click the status icon for workspace and notification shortcuts. Right-click a project, thread or notification, or press `F9`, to open its action menu. Copy a path, ID or resume command, open a terminal in the project directory, or organize threads. Use the mouse or arrow keys and Enter. Esc dismisses the menu.
+
+The Canvas context meter uses a continuous square-ended gradient with warmer colors at 80% and 95%. Other renderers keep a two-tone line. Restart Tabby to load updated Canvas code. System reduced motion or `kaelEffects.statusMotion=false` disables status and workspace Canvas animations.
+
+The browser reads local indexes, thread history and session logs under `$CODEX_HOME` (default `~/.codex`). Monitoring covers the current tmux server and recorded CLI and exec turns sharing that directory. Visible prompts indicate approvals. Delayed records and unmatched panes can affect counts. Unmatched panes show window and pane numbers. Context estimates use the most recent token usage and model context window. Missing values show `—`.
+
+From the first sample, the inbox groups unread results by thread for 24 hours. History retains individual outcomes and detected approvals for 30 days, even after reading or muting. Approval prompts are recorded once per identified turn. Historical details use the original local turn messages when available. Notifications and preferences stay in `${XDG_STATE_HOME:-~/.local/state}/kael-terminal/codex-sessions.sqlite`. Search runs on demand without persisting message copies. Details may show private text. Disable hover previews with `kael-tmux set -g @kael-window-preview off`. Set `KAEL_REDUCED_MOTION=1` to disable the wordmark sweep. Restart Tabby after plugin updates to load the fading divider.
+
+For an existing installation, run `./install.sh --only codex-sessions` and rebuild with `vendor/tmux/build.sh "${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/tmux"`. Hover requires a newly started server. Load click and keyboard access on an older server with `kael-tmux source-file "${XDG_CONFIG_HOME:-$HOME/.config}/tmux/status.conf"`.
+
 In Tabby Canvas, window labels expand and contract over 235 ms. The active tab follows the same Powerline contour as the session and Prefix badges. Small, tapered chevrons between inactive tabs fade as the highlight passes. A soft diagonal sheen occasionally crosses the full active label behind its text and icons. The session badge and icons interpolate to the active pane palette over 300 ms. The status line uses the terminal background except for the session, active window and Prefix segments. Tapered separators divide the resource fields. Changed digits in CPU, GPU, memory and disk usage roll upward on increases and downward on decreases, keeping the percent sign stationary.
 
 The active window highlight stretches and slides for 320 ms. The Prefix badge expands and retracts in 165 ms. CPU and GPU pixel graphs update about once a second. One-, two- and three-digit percentages leave room for 20, 18 and 16 samples respectively, with one separating space and a fixed right edge. The GPU percentage uses the busiest device. No GPU reading means no GPU segment. Narrow terminals hide graphs first. Other renderers use Braille dot patterns.
@@ -293,6 +325,8 @@ The breadcrumb trail highlights the repository root in the pane accent and shows
 Hover over CPU or GPU for 350 ms to see a grass-green preview of load history, capacity, temperature and power. Move away to dismiss. Load samples, core readings and memory bars use a blue-to-green-to-red percentage scale. Temperature uses its own 30–90°C colour scale for comparison. On multi-NVIDIA systems, the preview shows the busiest device alongside the status bar history. Use `kael-tmux set -g @kael-window-preview off` to disable window, directory, Git and resource previews.
 
 The CPU preview shows a numbered bar and percentage for each logical CPU, rotating pages every three seconds if needed. The detail panel uses the same heat scale for individual history samples and memory shares. Process CPU usage is relative to one core. The bar and colour saturate at 100%, while the numeric reading can exceed it. The panel keeps live readings at the top and adds a separate history for each logical CPU when space permits. In the CPU view, press `Tab` to collapse the cores and `s` to sort by CPU or resident memory. In the GPU view, use `←` and `→` to switch devices. Set `KAEL_REDUCED_MOTION=1` to disable the monitor sweep and value highlights.
+
+**Moving and resizing popups**　In Git, CPU, GPU and Codex panels, drag the middle of the top border with the left mouse button to move the popup. Drag either side or the bottom to resize one dimension, or a corner to resize both. Press `Esc` to close Gitoui opened from the status bar.
 
 Click a CPU or GPU graph or percentage, or search for `CPU` or `GPU` in the palette. The CPU view shows per-core load, memory, peak sensor temperature and processes using the system Python package `python3-psutil`, with package power from Linux powercap. The GPU view shows VRAM, temperature, power and visible NVIDIA compute or AMD DRM processes by device. The status graph prefers NVIDIA and falls back to AMD. Local readings refresh about once a second. A dash indicates unavailable data. Scroll with arrows or Page Up / Page Down and close with `q` or `Esc`.
 

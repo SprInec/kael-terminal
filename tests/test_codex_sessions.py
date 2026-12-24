@@ -1,0 +1,350 @@
+import os
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'config/tmux'))
+try:
+    import codex_sessions as browser
+    import status
+finally:
+    sys.path.pop(0)
+
+
+UID = '01234567-1234-1234-1234-0123456789ab'
+
+
+class SessionsTest(unittest.TestCase):
+    def test_index_is_read_only_and_filters_background_jobs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            self.assertEqual(browser.history(home), [])
+            (home / 'state_9.sqlite').touch()
+            db = sqlite3.connect(home / 'state_10.sqlite')
+            db.execute('create table threads(id, cwd, title, updated_at, archived, source, name)')
+            for source, archived in [('cli', 0), ('vscode', 0), ('cli', 1), ('exec', 0), ('subagent', 0)]:
+                db.execute('insert into threads values(?,?,?,?,?,?,?)',
+                           (UID, temp, '标题', 1, archived, source, '别名' if source == 'cli' else None))
+            db.commit()
+            db.close()
+            self.assertCountEqual([r.title for r in browser.history(home)], ['别名', '标题'])
+            with patch.object(browser, 'STATE', home / 'local'):
+                browser.preferences(browser.Thread(UID, temp, '', alias='new', pinned=True))
+                self.assertEqual(browser.preferences()[UID], ('new', 1, 0))
+                self.assertCountEqual([r.title for r in browser.history(home)], ['别名', '标题'])
+
+    def test_foreground_window_and_live_state(self):
+        output = '$0:@1.%1 101 node\n$1:@1.%1 101 node\n$0:@2.%2 102 bash\n'
+        with patch.object(status.subprocess, 'check_output', return_value=output), \
+                patch.object(status, 'foreground_processes', return_value=[102]), \
+                patch.object(status, 'cli_at_pid', return_value='codex'):
+            self.assertEqual(status.codex_panes(), {'%1': ('$0:@1.%1', 102)})
+        with patch.object(browser, 'codex_panes', return_value={'%1': ('$0:@1.%1', 102)}), \
+                patch.object(browser, 'writer_id', return_value={UID}), \
+                patch.object(browser, 'tmux', return_value='Working (esc to interrupt)') as call:
+            result = browser.snapshot([browser.Thread(UID, '/tmp', 'hello')], {})
+            self.assertEqual(len(result), 1)
+            self.assertEqual(result[0].status, '执行中')
+            browser.open_thread(result[0], '/tmp', 'client', '$0')
+            call.assert_called_with('switch-client', '-c', 'client', '-t', '$0:@1.%1')
+        self.assertEqual(browser.activity('Enter to confirm'), '待确认')
+
+    def test_hover_limits_and_escaping(self):
+        rows = [browser.Thread(UID, '/tmp', '#[bold]|\x1b' + '中文' * 60),
+                browser.Thread(UID, '/tmp', 'hidden', archived=True)]
+        for columns in (22, 45, 100):
+            lines = browser.preview(rows, columns, 10)
+            self.assertLessEqual(len(lines), 7)
+            for line in lines:
+                self.assertNotRegex(line, r'\||#\[bold\]|\x1b|hidden')
+                self.assertLessEqual(status.width(re.sub(r'#\[[^]]*\]', '', line)), min(columns - 6, 60))
+
+    def test_id_click_bounds_and_full_value(self):
+        for columns in (22, 44, 90):
+            hits, labels = {}, []
+            end = browser.draw_id(lambda y, x, label, colour: labels.append(label),
+                                  hits, 6, columns, UID, 1, False)
+            self.assertLessEqual(end, columns - 2)
+            self.assertEqual(hits['copy', 6, end - 1], UID)
+            self.assertNotIn(('copy', 6, end), hits)
+            self.assertNotIn(('copy', 6, 1), hits)
+            if columns >= 44:
+                self.assertIn(UID, labels[0])
+
+    def test_safe_resume_arguments(self):
+        with tempfile.TemporaryDirectory(prefix='foo # $(id) ') as cwd, \
+                patch.object(browser.shutil, 'which', return_value='/bin/codex'), \
+                patch.object(browser, 'tmux') as call:
+            row = browser.Thread(UID, cwd, 'title')
+            browser.open_thread(row, cwd, 'client', '$0')
+            call.assert_called_once_with('new-window', '-t', '$0:', '-c', cwd.replace('#', '##'),
+                                         '-n', 'Codex', 'codex', '-C', cwd, 'resume', UID)
+            row.id = '--last'
+            self.assertRaises(ValueError, browser.open_thread, row, cwd, 'client', '$0')
+        self.assertFalse(os.path.exists(cwd))
+
+    def test_live_indicators_and_priority(self):
+        panes = {'%1': None, '%2': None, '%3': None}
+        with patch.object(status, 'codex_panes', return_value=panes), \
+                patch.object(status.subprocess, 'check_output', side_effect=[
+                    'esc to interrupt', 'Enter to confirm', 'ready']):
+            self.assertEqual(status.codex_counts(), (3, 1, 1))
+        for room, expected in [(3, '󸂀 3'), (6, '󸂀 3 ◆1'), (9, '󸂀 3 ◆1 ▶1')]:
+            text, styles = status.codex_field(3, 1, 1, room, '#aaaaaa')
+            self.assertEqual(text, expected)
+            self.assertIn('range=control|4', styles)
+        rows = [browser.Thread(UID, '/tmp', state, status=state, target='%1')
+                for state in ('在线', '执行中', '待确认')]
+        for cols in (22, 32, 42, 80, 180):
+            for height in (6, 8, 12, 40):
+                lines = browser.preview(rows, cols, height)
+                self.assertLessEqual(len(lines), height - 3)
+                for line in lines:
+                    self.assertLessEqual(status.width(re.sub(r'#\[[^]]*\]', '', line)), min(60, cols - 6))
+        preview = browser.preview(rows, 80, 30)
+        self.assertIn('◆ 待确认', preview[2])
+        self.assertIn('▶ 执行中', preview[3])
+        self.assertIn('● 在线', preview[4])
+
+    def test_badge_width_and_click_target(self):
+        with patch.object(status, 'telemetry', return_value=([10], [20])), \
+                patch.object(status, 'git_status', return_value=('topic', '=2', '')):
+            for columns in range(38, 231):
+                rendered = status.render('/tmp', columns, '/', 'kael', online=3)
+                plain = re.sub(r'#\[[^]]*\]', '', rendered)
+                self.assertIn('=2', plain)
+                self.assertLessEqual(status.width(plain), columns - 18 - max(12, columns // 5))
+                if columns >= 80:
+                    self.assertIn('󸂀 3', plain)
+                    self.assertNotIn('Codex', plain)
+                    self.assertIn('range=control|4', rendered)
+
+
+class WorkspaceTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        self.state = self.home / 'kael'
+        self.db = sqlite3.connect(self.home / 'thread_history_1.sqlite')
+        self.addCleanup(self.db.close)
+        self.db.executescript('''
+            create table thread_turns(thread_id,turn_id,status,started_at,completed_at,duration_ms,rollout_ordinal);
+            create table thread_items(thread_id,item_type,item_json,rollout_ordinal);
+        ''')
+        index = sqlite3.connect(self.home / 'state_5.sqlite')
+        index.execute('create table threads(id, source, archived, updated_at, originator)')
+        index.execute("insert into threads values(?, 'exec', 0, 500, 'codex_exec')", (UID,))
+        index.commit()
+        index.close()
+        self.row = browser.Thread(UID, '/tmp', 'Test')
+
+    def test_background_notices_are_deduplicated_and_readable(self):
+        data = browser.data
+        self.db.execute("insert into thread_turns values(?, 'a','inProgress',500,null,null,1)", (UID,))
+        self.db.commit()
+        with patch.object(data.time, 'time', return_value=505), patch.object(browser, 'codex_panes', return_value={}):
+            def check():
+                return data.poll(self.home, self.state)
+
+            tasks = check()
+            self.assertEqual(tasks.active, {UID: 500})
+            row, = browser.snapshot([self.row], {}, tasks)
+            self.assertTrue(row.background)
+            self.assertEqual(row.status, '执行中')
+            self.db.execute("update thread_turns set status='completed',completed_at=506,duration_ms=6000")
+            self.db.commit()
+            self.assertEqual(check().notices, {UID: ('completed', 506)})
+            data.mark_read(self.home, self.state, UID)
+            self.assertEqual(check().notices, {})
+            self.db.execute("insert into thread_turns values(?, 'b','failed',507,508,1000,2)", (UID,))
+            self.db.commit()
+            data.settings(self.state, 'mute', '1')
+            tasks = check()
+            self.assertTrue(tasks.muted)
+            row, = browser.snapshot([self.row], {}, tasks, data.outcomes(self.home))
+            self.assertEqual(row.status, '失败')
+            self.assertEqual(browser.Workspace().filter([row], 5, ''), [row])
+            data.mark_read(self.home, self.state)
+            self.assertEqual(check().notices, {})
+
+    def test_event_timeline_keeps_read_results_and_distinct_turns(self):
+        data = browser.data
+        self.db.execute('alter table thread_items add column turn_id')
+        self.db.execute('insert into thread_items values(?,?,?,?,?)',
+                        (UID, 'agentMessage', '{"type":"agentMessage","text":"first reply"}', 1, 'a'))
+        self.db.commit()
+        with patch.object(data.time, 'time', return_value=1000):
+            for _ in range(2):
+                data.note_approval(self.home, self.state, UID, 'a')
+            with data.local(self.state) as db:
+                for turn, stamp, kind in [('a', 1001, 'completed'), ('b', 1002, 'failed')]:
+                    db.execute('insert into notices values(?,?,?,?,?,1)', (str(self.home), UID, turn, kind, stamp))
+            data.mark_read(self.home, self.state, UID, 'a')
+            workspace = browser.Workspace()
+            workspace.events = data.notice_history(self.home, self.state)
+            rows = workspace.filter([self.row], 6, '')
+            self.assertEqual([r.outcome for r in rows], ['失败', '已完成', '待确认'])
+            self.assertEqual([r.notice for r in rows], ['失败', '', ''])
+            self.assertEqual(len({r.identity for r in rows}), 3)
+            self.assertEqual(data.event_messages(self.home, rows[1]), {'assistant': 'first reply'})
+            self.assertEqual(data.event_messages(self.home, rows[0]), {})
+            self.assertEqual(data.notice_history(self.home, self.home / 'another'), [])
+        with patch.object(data.time, 'time', return_value=1000 + 86400 * 10):
+            events = data.notice_history(self.home, self.state)
+            self.assertEqual(len(events), 3)
+            self.assertFalse(any(r[-1] for r in events))
+        with patch.object(data.time, 'time', return_value=1000 + 86400 * 31):
+            self.assertEqual(data.notice_history(self.home, self.state), [])
+
+    def test_match_and_fallback_never_render_internal_address(self):
+        with patch.object(browser, 'codex_panes', return_value={'%12': ('$0:@0.%12', 123)}), \
+                patch.object(browser, 'writer_id', return_value=set()), \
+                patch.object(browser, 'resumed_id', return_value=''), \
+                patch.object(browser, 'HOME', self.home), \
+                patch.object(browser.os, 'readlink', return_value='/tmp'), \
+                patch.object(browser, 'tmux', side_effect=lambda cmd, *args: '0 2' if cmd == 'display-message' else 'esc to interrupt'):
+            tasks = browser.data.Activity(active={UID: 123})
+            row, = browser.snapshot([self.row], {}, tasks)
+            self.assertEqual(row.id, UID)
+            self.assertEqual(row.location, '窗口 0  ·  窗格 2')
+            other = browser.Thread('other', '/tmp', 'Other')
+            tasks.active['other'] = 123
+            rows = browser.snapshot([self.row, other], {}, tasks)
+            fallback = next(r for r in rows if r.target)
+            self.assertEqual(fallback.label, row.location)
+            self.assertNotIn('$0:', ''.join(browser.preview(rows, 90, 24)))
+
+    def test_idle_writer_matching_requires_a_unique_held_lock(self):
+        import fcntl
+        locks = self.home / 'thread-writer-locks'
+        locks.mkdir()
+        other = browser.Thread(UID[:-1] + 'c', '/tmp', 'Other')
+        rows = {r.id: r for r in (other, self.row)}
+        with (locks / (UID + '.lock')).open('w') as first, (locks / (other.id + '.lock')).open('w') as second, \
+                patch.object(browser, 'HOME', self.home), patch.object(browser, 'resumed_id', return_value=''):
+            def match():
+                return browser.match_thread(rows, '/tmp', '', 12, browser.data.Activity(), '在线')
+            self.assertIsNone(match())
+            fcntl.flock(first, fcntl.LOCK_EX)
+            self.assertEqual(match(), self.row)
+            fcntl.flock(second, fcntl.LOCK_EX)
+            self.assertIsNone(match())
+
+    def test_preview_search_and_metrics(self):
+        import json
+        import time
+        data = browser.data
+        entries = [{'type': 'userMessage', 'content': [{'text': '分析最新任务'}]},
+                   {'type': 'agentMessage', 'text': 'Result NEEDLE'},
+                   {'type': 'commandExecution', 'text': 'hidden'}]
+        for i, item in enumerate(entries):
+            self.db.execute('insert into thread_items values(?,?,?,?)', (UID, item['type'], json.dumps(item), i))
+        self.db.commit()
+        folder = self.home / 'sessions'
+        folder.mkdir()
+        path = folder / 'fixture.jsonl'
+        self.row.rollout = str(path)
+        path.write_text(json.dumps({'type': 'event_msg', 'payload': {'type': 'token_count', 'info': {
+            'last_token_usage': {'total_tokens': 2500}, 'model_context_window': 10000,
+            'total_token_usage': {'input_tokens': 123, 'output_tokens': 45, 'cached_input_tokens': 10}
+        }}}) + '\n')
+        info = data.details(self.home, self.row)
+        self.assertEqual(info['user'], '分析最新任务')
+        self.assertEqual(info['assistant'], 'Result NEEDLE')
+        self.assertEqual(info['used'] / info['size'], .25)
+        self.assertEqual(info['cached_input_tokens'], 10)
+        for query, expected in [('needle', True), ('任务', True), ('hidden', False)]:
+            scan = data.Search(self.home, [self.row], query)
+            until = time.monotonic() + 2
+            while not scan.done and time.monotonic() < until:
+                time.sleep(.01)
+            self.assertTrue(scan.done)
+            self.assertFalse(scan.error)
+            self.assertEqual(UID in scan.hits, expected)
+
+    def test_project_and_fork(self):
+        ui = browser.Workspace()
+        ui.projects = browser.data.projects(self.state, ('/tmp', '项目别名', True))
+        self.assertEqual(ui.folders([self.row], '/work')[1], '/tmp')
+        self.assertEqual(ui.filter([self.row], 3, '别名'), [self.row])
+        with patch.object(browser.shutil, 'which', return_value='codex'), patch.object(browser, 'tmux') as call:
+            self.row.target = '$1:@2.%3'
+            browser.open_thread(self.row, '/tmp', 'client', '$1', fork=True)
+            self.assertEqual(call.call_args.args[-2:], ('fork', UID))
+
+    def test_shared_icon_colour(self):
+        with patch.object(status, 'telemetry', return_value=([10], [20])), \
+                patch.object(status, 'git_status', return_value=('topic', '', '')):
+            rendered = status.render('/tmp', 237, '/', online=3, busy=2, waiting=1, done=4, failed=1)
+            colors = [re.search(r'#\[fg=(#[0-9a-f]+),[^]]*\]' + icon, rendered)[1]
+                      for icon in ('󸂀', '', '󰢮')]
+            self.assertEqual(len(set(colors)), 1)
+            self.assertIn('◆1 !1 ✓4 ▶2', re.sub(r'#\[[^]]*\]', '', rendered))
+
+
+class LayoutTest(unittest.TestCase):
+    def test_grouping_and_counts_track_distinct_threads(self):
+        ws = browser.Workspace()
+        rows = [browser.Thread(str(i), f'/work/{i}', str(i), updated=100-i) for i in range(10)]
+        ws.projects = {'/work/7': ('置顶', True)}
+        ws.visits = {'/work/9': 500}
+        folders = ws.folders(rows, '/work/0')
+        self.assertEqual(folders[:3], ['', '/work/7', '/work/9'])
+        self.assertEqual([len(group) for name, group in ws.groups], [1, 6, 3])
+        self.assertEqual(len(set(folders)), len(folders))
+        ws.folded.add('最近访问')
+        self.assertNotIn('/work/9', ws.folders(rows, '/work/0'))
+        rows[1].completed = int(browser.time.time())
+        rows[1].status = '失败'
+        rows[2].status = '执行中'
+        rows[2].background = True
+        rows[3].status = '待确认'
+        rows[3].target = '$0:@1.%3'
+        for stat, count in [('今日完成', 1), ('在线', 2), ('执行中', 1), ('待确认', 1)]:
+            ws.stats_filter = stat
+            self.assertEqual(len(ws.filter(rows, 0, '')), count)
+
+    def test_hover_width_with_long_elapsed_and_full_paths(self):
+        rows = [browser.Thread(UID, '/work/中文路径', '项目名称', started=1, status='待确认', target='%1')]
+        for columns in range(22, 85):
+            for height in (6, 12, 26):
+                for line in browser.preview(rows, columns, height):
+                    plain = re.sub(r'#\[[^]]*\]', '', line)
+                    self.assertLessEqual(status.width(plain), min(60, columns - 6))
+
+    def test_context_and_elapsed_values_in_preview(self):
+        with patch.object(browser.data, 'usage', return_value={'used': 12345, 'size': 20000}), \
+                patch.object(browser.time, 'time', return_value=1000):
+            work = browser.Thread(UID, '/work/项目', '分析日志', target='%3', status='执行中',
+                                  started=792, rollout='test')
+            done = browser.Thread('abc', '/work/项目', '完成检查', completed=820)
+            for cols in range(22, 78):
+                lines = browser.preview([work, done], cols, 28)
+                plain = [re.sub(r'#\[[^]]*\]', '', line) for line in lines]
+                for line in plain:
+                    self.assertLessEqual(status.width(line), min(cols - 6, 60))
+            joined = '\n'.join(plain)
+            for expected in ['03:28', '分析日志', '上下文', '61.7%', '最近完成', '3 分钟前', '右键操作']:
+                self.assertIn(expected, joined)
+
+    def test_relative_times_compact_usage_and_drag_bounds(self):
+        for val, expected in [(321, '321'), (12345, '12.3K'), (3000000, '3M'), (10200000000, '10.2B')]:
+            self.assertEqual(browser.number(val), expected)
+        self.assertEqual(browser.relative_time(100, 130), '刚刚')
+        self.assertEqual(browser.relative_time(100, 400), '5 分钟前')
+        ws = browser.Workspace()
+        for col in (72, 120, 156, 200):
+            for ratio in (.05, .5, .95):
+                ws.split = dict(left=ratio, right=ratio)
+                a, b = ws.sizes(col, 31)
+                self.assertGreaterEqual(b - a, 46)
+                self.assertGreaterEqual(a, 20)
+                if col >= 120:
+                    self.assertGreaterEqual(col - b, 38)
+        ws.focus_mode = True
+        self.assertEqual(ws.sizes(200, 31), (0, 0))

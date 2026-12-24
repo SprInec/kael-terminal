@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import termios
@@ -351,10 +352,6 @@ def preview_rows(kind, path, columns, rows):
         except OSError:
             return [paint('路径已不可用', '#e6a091')]
         linked = path.is_symlink()
-        try:
-            resolved = path.resolve(strict=False)
-        except OSError:
-            resolved = path
         path_root = root or (Path.home() if path.is_relative_to(Path.home()) else Path('/'))
         relative = path.relative_to(path_root)
         breadcrumb = [path_root.name or '/'] + list(relative.parts)
@@ -620,7 +617,74 @@ def right_colours(accent):
     return tuple(themed)
 
 
-def render(path_string, columns, disk, session='', accent=''):
+def codex_panes():
+    """One foreground job per pane, including npm launchers and linked windows."""
+    result = {}
+    rows = subprocess.check_output(
+        ['tmux', 'list-panes', '-a', '-F',
+         '#{session_id}:#{window_id}.#{pane_id} #{pane_pid} #{pane_current_command}'],
+        text=True, stderr=subprocess.DEVNULL, timeout=1)
+    for row in rows.splitlines():
+        fields = row.split(maxsplit=2)
+        if len(fields) != 3 or fields[2] not in ('codex', 'codex.exe', 'node', 'nodejs', 'bun'):
+            continue
+        target, pid, _ = fields
+        if not re.fullmatch(r'\$\d+:@\d+\.%\d+', target) or not pid.isdecimal():
+            continue
+        try:
+            for process in foreground_processes(pid):
+                if cli_at_pid(process) == 'codex':
+                    result.setdefault(target.split('.')[1], (target, process))
+                    break
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            continue
+    return result
+
+
+def activity(screen):
+    footer = screen.casefold()
+    if 'enter to confirm' in footer or 'would you like to run' in footer or '按回车确认' in footer:
+        return '待确认'
+    if 'esc to interrupt' in footer or 'esc 中断' in footer:
+        return '执行中'
+    return '在线'
+
+
+def codex_counts():
+    panes = codex_panes()
+    busy = waiting = 0
+    # Slow or disappearing panes must not hold up the entire status bar.
+    deadline = time.monotonic() + .2
+    for pane in panes:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            screen = subprocess.check_output(['tmux', 'capture-pane', '-pt', pane],
+                                             text=True, stderr=subprocess.DEVNULL, timeout=remaining)
+            state = activity(' '.join(screen.splitlines()[-14:]))
+            busy += state == '执行中'
+            waiting += state == '待确认'
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+    return len(panes), busy, waiting
+
+
+def codex_field(online, busy, waiting, room, muted, done=0, failed=0):
+    mint, green, gold = '#85e6bd', '#b1e969', '#e4bd76'
+    tone = gold if waiting else green if busy else mint if online and online != '—' else muted
+    spans = [('󸂀 ', muted, False), (str(online), tone, True)]
+    # Keep the count next to the brand. Prioritize approvals when space is tight.
+    remaining = room - sum(width(text) for text, *_ in spans)
+    for count, mark, colour in ((waiting, '◆', gold), (failed, '!', '#ff746c'), (done, '✓', mint), (busy, '▶', green)):
+        label = f' {mark}{count}'
+        if count and width(label) <= remaining:
+            spans.append((label, colour, True))
+            remaining -= width(label)
+    return field(4, spans)
+
+
+def render(path_string, columns, disk, session='', accent='', online=None, busy=0, waiting=0, done=0, failed=0):
     path = Path(path_string).resolve()
     root = git_root(path)
     branch, suffix, provider = git_status(path)
@@ -683,6 +747,11 @@ def render(path_string, columns, disk, session='', accent=''):
     if root and root != path:
         desired_path = min(32, desired_path + width(root.name) + (3 if path.parent == root else 7))
     project_room = max(32, desired_git + desired_path + 3) if branch != '-' else 32
+    if online is not None:
+        room = budget - 20 - width(clock_part[0]) - 6
+        badge = codex_field(online, busy, waiting, room, muted, done, failed)
+        if width(badge[0]) <= room:
+            optional.insert(0, ('codex', badge))
     plain = optional
     if columns >= 120:
         charts = {'cpu': ('', cpu_history), 'gpu': ('󰢮', gpu_history)}
@@ -757,6 +826,26 @@ if __name__ == '__main__':
                 print(f'{pane_pid}:{command}:{brand}')
     else:
         try:
-            print(render(sys.argv[1], max(1, int(sys.argv[2] or '80')), *sys.argv[3:]))
+            try:
+                online, busy, waiting = codex_counts()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                online, busy, waiting = '—', 0, 0
+            done = failed = 0
+            try:
+                import codex_data
+                home = Path(os.getenv('CODEX_HOME') or Path.home() / '.codex')
+                state = Path(os.getenv('XDG_STATE_HOME') or Path.home() / '.local/state') / 'kael-terminal'
+                tasks = codex_data.poll(home, state)
+                if waiting and tasks.turns:
+                    import codex_sessions
+                    codex_sessions.snapshot(codex_sessions.history(home, True), {}, tasks)
+                busy = max(busy, len(tasks.active) - waiting)
+                if not tasks.muted:
+                    done = sum(kind == 'completed' for kind, _ in tasks.notices.values())
+                    failed = len(tasks.notices) - done
+            except (ImportError, OSError, ValueError, sqlite3.Error):
+                pass
+            print(render(sys.argv[1], max(1, int(sys.argv[2] or '80')), *sys.argv[3:],
+                         online=online, busy=busy, waiting=waiting, done=done, failed=failed))
         except Exception:
             print(' status unavailable ')

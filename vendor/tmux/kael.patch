@@ -1282,7 +1282,7 @@
  
  	struct grid_cell cached_gc;
  	struct grid_cell cached_active_gc;
-@@ -2283,6 +2304,22 @@
+@@ -2283,6 +2304,23 @@
  	struct redraw_scene	*redraw_scene;
  
  	struct event		 repeat_timer;
@@ -1292,7 +1292,8 @@
 +#define PREVIEW_GPU (UINT_MAX - 1)
 +#define PREVIEW_PATH (UINT_MAX - 2)
 +#define PREVIEW_GIT (UINT_MAX - 3)
-+#define PREVIEW_FIRST_RESOURCE PREVIEW_GIT
++#define PREVIEW_CODEX (UINT_MAX - 4)
++#define PREVIEW_FIRST_RESOURCE PREVIEW_CODEX
 +	char			*resource_text;
 +	u_int			 resource_generation;
 +	u_int			 resource_lines;
@@ -1305,7 +1306,7 @@
  
  	struct event		 click_timer;
  	int			 click_loc;
-@@ -3869,6 +3906,8 @@
+@@ -3869,6 +3907,8 @@
  enum pane_lines	 window_get_pane_lines(struct window *);
  int		 window_get_pane_status(struct window *);
  int		 window_border_type_is_separate(struct window *);
@@ -1314,7 +1315,7 @@
  int		 window_pane_get_pane_status(struct window_pane *);
  struct style_range *window_pane_status_get_range(struct window_pane *, u_int,
  		     u_int);
-@@ -3878,6 +3917,21 @@
+@@ -3878,6 +3918,21 @@
  		     int, int);
  
  /* window-border.c */
@@ -2302,7 +2303,7 @@ index 3e9d56d..192e4e0 100644
  	struct client		*c;
  	struct window		*w;
  	struct redraw_line	*lines;
-@@ -1087,7 +1091,150 @@ redraw_build_cells(struct redraw_build_ctx *bctx)
+@@ -1087,7 +1091,151 @@ redraw_build_cells(struct redraw_build_ctx *bctx)
  	TAILQ_FOREACH_REVERSE(wp, &w->z_index, window_panes_zindex, zentry)
  		redraw_mark_pane(bctx, wp);
  	redraw_mark_two_pane_colours(bctx);
@@ -2386,6 +2387,7 @@ index 3e9d56d..192e4e0 100644
 +	if (scene->preview >= PREVIEW_FIRST_RESOURCE)
 +		label = xstrdup(scene->preview == PREVIEW_PATH ? " 路径  ·  目录概览 " :
 +		    scene->preview == PREVIEW_GIT ? " Git  ·  仓库概览 " :
++		    scene->preview == PREVIEW_CODEX ? " Codex  ·  会话概览 " :
 +		    scene->preview == PREVIEW_CPU ?
 +		    " CPU  ·  核心概览 " : " GPU  ·  训练概览 ");
 +	else if (wl != NULL) {
@@ -2454,7 +2456,7 @@ index 3e9d56d..192e4e0 100644
  }
  
  /*
-@@ -1119,6 +1263,8 @@ redraw_make_scene(struct client *c)
+@@ -1119,6 +1264,8 @@ redraw_make_scene(struct client *c)
  	redraw_build_cells(&bctx);
  
  	scene = xcalloc(1, sizeof *scene);
@@ -2463,7 +2465,7 @@ index 3e9d56d..192e4e0 100644
  	scene->c = c;
  	scene->w = w;
  	scene->lines = xcalloc(bctx.sy, sizeof *scene->lines);
-@@ -1182,6 +1328,10 @@ redraw_free_scene(struct redraw_scene *scene)
+@@ -1182,6 +1329,10 @@ redraw_free_scene(struct redraw_scene *scene)
  			}
  		}
  	}
@@ -2474,7 +2476,7 @@ index 3e9d56d..192e4e0 100644
  	free(scene->lines);
  	free(scene);
  }
-@@ -1371,6 +1521,12 @@ redraw_get_scene(struct client *c)
+@@ -1371,6 +1522,12 @@ redraw_get_scene(struct client *c)
  	redraw_get_window_offset(c, &ox, &oy, &sx, &sy);
  	if (scene == NULL)
  		reason = "missing";
@@ -2487,7 +2489,7 @@ index 3e9d56d..192e4e0 100644
  	else if (scene->w != w)
  		reason = "window changed";
  	else if (scene->generation != w->redraw_scene_generation)
-@@ -1716,7 +1872,8 @@ redraw_draw_menu_span(struct redraw_draw_ctx *dctx,
+@@ -1716,7 +1873,8 @@ redraw_draw_menu_span(struct redraw_draw_ctx *dctx,
  {
  	struct redraw_scene	*scene = dctx->scene;
  	struct tty		*tty = &scene->c->tty;
@@ -2540,7 +2542,7 @@ diff --git a/server-client.c b/server-client.c
 index 462cd4e..0c8cbbf 100644
 --- a/server-client.c
 +++ b/server-client.c
-@@ -111,6 +111,131 @@ server_client_check_nested(struct client *c)
+@@ -111,6 +111,132 @@ server_client_check_nested(struct client *c)
  	return (0);
  }
  
@@ -2565,6 +2567,7 @@ index 462cd4e..0c8cbbf 100644
 +
 +	option = c->preview_visible == PREVIEW_PATH ? "@kael-path-preview" :
 +	    c->preview_visible == PREVIEW_GIT ? "@kael-git-preview" :
++	    c->preview_visible == PREVIEW_CODEX ? "@kael-codex-preview" :
 +	    c->preview_visible == PREVIEW_CPU ?
 +	    "@kael-cpu-preview" : "@kael-gpu-preview";
 +	if (options_get(oo, option) == NULL)
@@ -2672,7 +2675,7 @@ index 462cd4e..0c8cbbf 100644
  /* Set client key table. */
  void
  server_client_set_key_table(struct client *c, const char *name)
-@@ -118,6 +236,7 @@ server_client_set_key_table(struct client *c, const char *name)
+@@ -118,6 +237,7 @@ server_client_set_key_table(struct client *c, const char *name)
  	if (name == NULL)
  		name = server_client_get_key_table(c);
  
@@ -2680,7 +2683,7 @@ index 462cd4e..0c8cbbf 100644
  	key_bindings_unref_table(c->keytable);
  	c->keytable = key_bindings_get_table(name, 1);
  	c->keytable->references++;
-@@ -196,6 +315,8 @@ server_client_create(int fd)
+@@ -196,6 +316,8 @@ server_client_create(int fd)
  	c->keytable = key_bindings_get_table("root", 1);
  	c->keytable->references++;
  
@@ -2689,7 +2692,7 @@ index 462cd4e..0c8cbbf 100644
  	evtimer_set(&c->repeat_timer, server_client_repeat_timer, c);
  	evtimer_set(&c->click_timer, server_client_click_timer, c);
  	evtimer_set(&c->exit_timer, server_client_exit_timer, c);
-@@ -428,6 +549,10 @@ server_client_lost(struct client *c)
+@@ -428,6 +550,10 @@ server_client_lost(struct client *c)
  	free(c->exit_session);
  	free(c->exit_message);
  
@@ -2700,14 +2703,14 @@ index 462cd4e..0c8cbbf 100644
  	evtimer_del(&c->repeat_timer);
  	evtimer_del(&c->click_timer);
  	evtimer_del(&c->exit_timer);
-@@ -976,6 +1101,18 @@ have_event:
+@@ -976,6 +1102,18 @@ have_event:
  
  	if (server_client_check_mouse_status(c, m, type, x, y, &loc) != 0)
  		return (KEYC_UNKNOWN);
 +	if (type == KEYC_TYPE_MOUSEMOVE && w->modal == NULL &&
 +	    server_client_previews_enabled(s->options) && m->statusat >= 0 &&
 +	    y == (u_int)m->statusat && loc >= KEYC_MOUSE_LOCATION_CONTROL0 &&
-+	    loc <= KEYC_MOUSE_LOCATION_CONTROL3)
++	    loc <= KEYC_MOUSE_LOCATION_CONTROL4)
 +		server_client_preview(c, PREVIEW_CPU -
 +		    (loc - KEYC_MOUSE_LOCATION_CONTROL0), x);
 +	else if (type == KEYC_TYPE_MOUSEMOVE && m->w != -1 &&
@@ -2719,7 +2722,7 @@ index 462cd4e..0c8cbbf 100644
  	if (w->modal != NULL && loc != KEYC_MOUSE_LOCATION_NOWHERE)
  		return (KEYC_UNKNOWN);
  
-@@ -1425,6 +1562,9 @@ server_client_key_callback(struct cmdq_item *item, void *data)
+@@ -1425,6 +1563,9 @@ server_client_key_callback(struct cmdq_item *item, void *data)
  		fatal("gettimeofday failed");
  	session_update_activity(s, &c->activity_time);
  
@@ -2729,7 +2732,7 @@ index 462cd4e..0c8cbbf 100644
  	/* Check for mouse keys. */
  	m->valid = 0;
  	if (key == KEYC_MOUSE || key == KEYC_DOUBLECLICK) {
-@@ -1507,6 +1647,11 @@ table_changed:
+@@ -1507,6 +1648,11 @@ table_changed:
  	    key0 == (prefix2 & (KEYC_MASK_KEY|KEYC_MASK_MODIFIERS))) &&
  	    strcmp(table->name, "prefix") != 0) {
  		server_client_set_key_table(c, "prefix");
@@ -2741,7 +2744,7 @@ index 462cd4e..0c8cbbf 100644
  		server_status_client(c);
  		goto out;
  	}
-@@ -1579,6 +1724,7 @@ try_again:
+@@ -1579,6 +1725,7 @@ try_again:
  		 */
  		repeat = server_client_repeat_time(c, bd);
  		if (repeat != 0) {
@@ -2749,7 +2752,7 @@ index 462cd4e..0c8cbbf 100644
  			c->flags |= CLIENT_REPEAT;
  			c->last_key = bd->key;
  
-@@ -1609,7 +1755,11 @@ try_again:
+@@ -1609,7 +1756,12 @@ try_again:
  	 * Binding movement keys is useless since we only turn them on when the
  	 * application requests, so don't let them exit the prefix table.
  	 */
@@ -2758,11 +2761,12 @@ index 462cd4e..0c8cbbf 100644
 +	    key == KEYC_MOUSEMOVE_CONTROL1 ||
 +	    key == KEYC_MOUSEMOVE_CONTROL2 ||
 +	    key == KEYC_MOUSEMOVE_CONTROL3 ||
++	    key == KEYC_MOUSEMOVE_CONTROL4 ||
 +	    key == KEYC_MOUSEMOVE_PANE ||
  	    key == KEYC_MOUSEMOVE_STATUS ||
  	    key == KEYC_MOUSEMOVE_STATUS_LEFT ||
  	    key == KEYC_MOUSEMOVE_STATUS_RIGHT ||
-@@ -2264,7 +2414,8 @@ server_client_reset_state(struct client *c)
+@@ -2264,7 +2416,8 @@ server_client_reset_state(struct client *c)
  					mode |= MODE_MOUSE_ALL;
  			}
  		}
@@ -2772,7 +2776,7 @@ index 462cd4e..0c8cbbf 100644
  		    w->sb == PANE_SCROLLBARS_MODAL ||
  		    w->sb == PANE_SCROLLBARS_AUTOHIDE)
  			mode |= MODE_MOUSE_ALL;
-@@ -2276,6 +2427,9 @@ server_client_reset_state(struct client *c)
+@@ -2276,6 +2429,9 @@ server_client_reset_state(struct client *c)
  	if (prompt)
  		mode &= ~MODE_BRACKETPASTE;
  
@@ -2782,7 +2786,7 @@ index 462cd4e..0c8cbbf 100644
  	/* Set the terminal mode and reset attributes. */
  	tty_update_mode(tty, mode, s);
  	tty_reset(tty);
-@@ -2478,6 +2632,14 @@ server_client_check_redraw(struct client *c)
+@@ -2478,6 +2634,14 @@ server_client_check_redraw(struct client *c)
  
  	if (c->flags & (CLIENT_CONTROL|CLIENT_SUSPENDED))
  		return;
@@ -2799,3 +2803,118 @@ index 462cd4e..0c8cbbf 100644
  		    (c->flags & CLIENT_REDRAWWINDOW) ? " window" : "",
 diff --git a/tmux.h b/tmux.h
 index 0333894..b266e6d 100644
+--- a/cmd-display-menu.c
++++ b/cmd-display-menu.c
+@@ -462,6 +462,7 @@
+ 	const char		*border_style = args_get(args, 'S');
+ 	char			*cause = NULL, *title = NULL;
+ 	enum pane_lines		 lines = PANE_LINES_SINGLE;
++	int			 close_on_esc = 0;
+ 	u_int			 px, py, sx, sy, count = args_count(args);
+ 	struct args_value	*av;
+ 	long long		 ll;
+@@ -550,6 +551,8 @@
+ 	sc.environ = environ_create();
+ 	av = args_first_value(args, 'e');
+ 	while (av != NULL) {
++		if (strcmp(av->string, "KAEL_POPUP_ESC=1") == 0)
++			close_on_esc = 1;
+ 		environ_put(sc.environ, av->string, 0);
+ 		av = args_next_value(av);
+ 	}
+@@ -564,6 +567,8 @@
+ 	}
+ 	window_pop_zoom(w);
+ 	new_wp->flags |= PANE_CAPTUREALLKEYS;
++	if (close_on_esc)
++		new_wp->flags |= PANE_CLOSEONESC;
+ 	if (!args_has(args, 'E'))
+ 		new_wp->flags |= PANE_CLOSEONCANCEL;
+ 
+--- a/cmd-resize-pane.c
++++ b/cmd-resize-pane.c
+@@ -32,8 +32,6 @@
+ 
+ static enum cmd_retval	cmd_resize_pane_mouse_update(struct cmd *,
+ 			    struct cmdq_item *);
+-static void		cmd_resize_pane_mouse_resize_move_floating(
+-			    struct client *, struct mouse_event *);
+ static void		cmd_resize_pane_mouse_resize_tiled(struct client *,
+ 			    struct mouse_event *);
+ 
+@@ -220,8 +218,8 @@
+ 	window_redraw_active_switch(w, wp);
+ 	window_set_active_pane(w, wp, 1);
+ 
+-	c->tty.mouse_drag_update = cmd_resize_pane_mouse_resize_move_floating;
+-	cmd_resize_pane_mouse_resize_move_floating(c, &event->m);
++	c->tty.mouse_drag_update = cmd_resize_pane_drag_floating;
++	cmd_resize_pane_drag_floating(c, &event->m);
+ 	return (CMD_RETURN_NORMAL);
+ }
+ 
+@@ -232,8 +230,8 @@
+  * generally rectangular, to make it easier to grab the corner, the character
+  * next to the corner is also considered the corner.
+  */
+-static void
+-cmd_resize_pane_mouse_resize_move_floating(struct client *c,
++void
++cmd_resize_pane_drag_floating(struct client *c,
+     struct mouse_event *m)
+ {
+ 	struct winlink		*wl;
+--- a/server-client.c
++++ b/server-client.c
+@@ -1918,8 +1918,9 @@
+ 			return (0);
+ 		if (wp != NULL &&
+ 		    wp == wp->window->modal &&
+-		    (wp->flags & PANE_CLOSEONCANCEL) &&
+-		    (event->key == '\033' || event->key == ('c'|KEYC_CTRL))) {
++		    (((wp->flags & (PANE_CLOSEONESC|PANE_CLOSEONCANCEL)) &&
++		    event->key == '\033') || ((wp->flags & PANE_CLOSEONCANCEL) &&
++		    event->key == ('c'|KEYC_CTRL)))) {
+ 			server_kill_pane(wp);
+ 			return (0);
+ 		}
+@@ -1935,6 +1936,19 @@
+ 					return (0);
+ 				m->valid = 1;
+ 				m->key = key;
++				/* Popup borders belong to tmux, not the child. */
++				if (key == KEYC_MOUSEDRAG1_BORDER &&
++				    window_pane_is_floating(wp) &&
++				    window_pane_get_pane_lines(wp) != PANE_LINES_NONE) {
++					c->tty.mouse_drag_update =
++					    cmd_resize_pane_drag_floating;
++					key = KEYC_DRAGGING;
++				}
++				if ((key & KEYC_MASK_KEY) == KEYC_DRAGGING) {
++					tty_sync_start(&c->tty);
++					c->tty.mouse_drag_update(c, m);
++					return (0);
++				}
+ 			}
+ 			window_pane_key(wp, c, s, s->curw, key, m);
+ 			return (0);
+--- a/tmux.h
++++ b/tmux.h
+@@ -1349,6 +1349,7 @@
+ #define PANE_FLOATOVERZOOM 0x200000
+ #define PANE_CLOSEONCANCEL 0x400000
+ #define PANE_UTMP 0x800000
++#define PANE_CLOSEONESC 0x1000000
+ 
+ 	bitstr_t	*sync_dirty;
+ 	u_int		 sync_dirty_size;
+@@ -3291,6 +3292,9 @@
+ void 		 cmdq_print_data(struct cmdq_item *, struct evbuffer *);
+ void printflike(2, 3) cmdq_error(struct cmdq_item *, const char *, ...);
+ 
++/* cmd-resize-pane.c */
++void cmd_resize_pane_drag_floating(struct client *, struct mouse_event *);
++
+ /* cmd-wait-for.c */
+ void	cmd_wait_for_client_lost(struct client *);
+ void	cmd_wait_for_flush(void);

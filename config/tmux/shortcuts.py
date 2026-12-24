@@ -75,6 +75,18 @@ PREFIX = dict(
         '命令面板 左右分屏 上下分屏 缩放/还原 浮动/平铺 确认关闭窗格 轮换布局 新建窗口 下一窗口 上一窗口 重命名窗口 窗口列表 SessionX 暂离会话 重命名会话 复制模式 粘贴 全部快捷键 焦点向上 焦点向下 焦点向左 焦点向右 发送前缀'.split(),
     )
 )
+PREFIX['A'] = 'Codex 项目与会话'
+CODEX = {
+    'Enter': '打开项目或会话', 'n': '新建会话', '/': '搜索会话', 'Tab': '切换会话视图',
+    'p': '置顶或取消', 'r': '本地改名', 'a': '归档或还原', 'q': '关闭会话面板',
+    'Left': '选择项目', 'Right': '选择会话', 'Up': '上一项', 'Down': '下一项',
+    'h': '选择项目', 'l': '选择会话', 'k': '上一项', 'j': '下一项',
+    'PPage': '上一页', 'NPage': '下一页',
+    's': '全文搜索', 'f': '分叉会话', 'v': '收藏项目或会话', 'd': '展开或收起详情',
+    'i': '通知中心', 'u': '全部标为已读', 'm': '通知静音或恢复', 'g': '按日期分组',
+    'b': '紧凑或舒展列表', 'z': '专注阅读', 'c': '折叠或展开项目分组',
+    'o': '项目排序', 'Space': '折叠项目栏', 'H': '通知历史', 'F9': '操作菜单', 'R': '单条通知已读',
+}
 KAEL = {
     'F2': '快捷键设置',
     '/': '搜索',
@@ -119,6 +131,7 @@ GROUPS = {
     **APPS,
     'panel': '命令面板',
     'monitor': '资源监控',
+    'codex': 'Codex 会话',
     'leader': '前缀',
     'root': '直达',
     'prefix': '前缀键表',
@@ -131,6 +144,7 @@ KNOWN = {
     'kael': KAEL,
     'panel': PANEL,
     'monitor': MONITOR,
+    'codex': CODEX,
 }
 SPECIAL = {
     'Up': curses.KEY_UP,
@@ -244,8 +258,23 @@ def snapshot():
     return current, backup
 
 
+# Directional focus already has dedicated Alt bindings in ROOT.
+DIRECT_FOCUS = {'prefix:Up', 'prefix:Down', 'prefix:Left', 'prefix:Right'}
+
+
+def direct_slots(actions):
+    # A slot references the original prefix command, even after a remap.
+    return {
+        'root:' + name: action
+        for name, action in actions.items()
+        if name.startswith('prefix:') and name not in DIRECT_FOCUS
+    }
+
+
 def parts(name):
     table, default = name.split(':', 1)
+    if name.startswith('root:prefix:'):
+        return 'root', ''
     if table in APPS:
         default = apps['original_key'](name)
     return table, default
@@ -253,6 +282,9 @@ def parts(name):
 
 def validate(settings, names):
     used = {}
+    direct_keys = {settings.get('root:' + k, k) for k in ROOT}
+    direct_keys.add(settings.get('leader:C-b', 'C-b'))
+    direct_keys.update(key for n, key in settings.items() if n.startswith('root:prefix:'))
     for name in names:
         table, key = parts(name)
         key = settings.get(name, key)
@@ -273,7 +305,7 @@ def validate(settings, names):
             continue
         if name in settings and not valid_key(key):
             raise ValueError('请使用 C-g、M-a、F3、Left 或单字符等键名')
-        if table in ('kael', 'monitor', 'panel') and name in settings and len(key) > 3 and key not in SPECIAL:
+        if table in ('kael', 'monitor', 'codex', 'panel') and name in settings and len(key) > 3 and key not in SPECIAL:
             raise ValueError('此分组请使用可录制的按键')
         if not key:
             if table == 'leader' or name in ('panel:Escape', 'panel:Enter'):
@@ -287,13 +319,11 @@ def validate(settings, names):
             key == 'M-Space' or len(key) == 1 or key == 'Space' or re.fullmatch('M-[A-Z]', key)
         ):
             raise ValueError('搜索面板请使用组合键或功能键')
-        if table in ('kael', 'monitor') and (key.startswith('M-') or key in ('C-c', 'C-z', 'C-s', 'C-q')):
+        if table in ('kael', 'monitor', 'codex') and (key.startswith('M-') or key in ('C-c', 'C-z', 'C-s', 'C-q')):
             raise ValueError('Kael 请使用单键或功能键')
-        if (
-            table == 'kael'
-            and name in settings
-            and key in (settings.get('leader:C-b', 'C-b'), *(settings.get('root:' + k, k) for k in ROOT))
-        ):
+        if table == 'codex' and key in ('C-i', 'C-j', 'C-m'):
+            raise ValueError('请直接使用 Tab 或 Enter')
+        if table == 'kael' and name in settings and key in direct_keys:
             raise ValueError('此键会被 tmux 拦截，请先修改直达键或前缀')
         if (table, key) in used:
             other = used[table, key]
@@ -303,31 +333,30 @@ def validate(settings, names):
 
 def title(name, actions=None):
     table, default = name.split(':', 1)
+    if name.startswith('root:prefix:'):
+        return PREFIX.get(default.removeprefix('prefix:')) or (actions or {}).get(name, [0, default])[1]
     return KNOWN.get(table, {}).get(default) or (actions or {}).get(name, [0, name])[1]
 
 
 def apply(settings):
     actions, old = snapshot()
+    slots = direct_slots(actions)
     if (
         not old
-        and not any(n in actions or n == 'leader:C-b' for n in settings)
+        and not any(n in actions or n in slots or n == 'leader:C-b' for n in settings)
         and not tmux('show-options', '-gqv', '@kael-key-backup')
     ):
         return
-    validate(settings, [*actions, 'leader:C-b'])
-    changes = {name: key for name, key in settings.items() if name in actions}
-    backup = {}
-    for name, key in changes.items():
-        backup[name] = actions[name]
-        if key:
+    validate(settings, [*actions, *slots, 'leader:C-b'])
+    # Only physical keys belong in the server backup. Remove all old
+    # bindings before assigning destinations so swaps work in either order.
+    backup = {name: actions[name] for name in settings if name in actions}
+    targets = {name: action for name, action in actions.items() if name not in backup}
+    for name, key in settings.items():
+        if key and (name in actions or name in slots):
             dest = name.split(':')[0] + ':' + key
             backup[dest] = actions.get(dest)
-    targets = dict(actions)
-    for name in changes:
-        del targets[name]
-    for name, key in changes.items():
-        if key:
-            targets[name.split(':')[0] + ':' + key] = actions[name]
+            targets[dest] = slots[name] if name in slots else actions[name]
     lines = []
     for name in sorted(old.keys() | backup.keys()):
         table, key = name.split(':', 1)
@@ -357,7 +386,7 @@ def save(settings, original, live, applications):
     files = applications.render(settings, original)
     touched = []
     tmux_changed = any(
-        n.split(':')[0] not in (*APPS, 'panel', 'kael', 'monitor') and settings.get(n) != original.get(n)
+        n.split(':')[0] not in (*APPS, 'panel', 'kael', 'monitor', 'codex') and settings.get(n) != original.get(n)
         for n in settings.keys() | original.keys()
     )
     applied = False
@@ -396,6 +425,7 @@ def inventory(live):
                 actions.update(bindings(tmux(*args)))
             except (OSError, ValueError):
                 pass
+    actions.update(direct_slots(actions))
     return actions
 
 
@@ -445,7 +475,7 @@ def key_header(ui, put, h, w, live, dirty, count, elapsed):
     return len(ui.LOGO) + 2
 
 
-def editor(win, live):
+def load_ui():
     # Use the same renderer in the repository and in deployed tmux popups.
     source_bin = Path(__file__).resolve().parents[2] / 'bin'
     installed_bin = DATA / 'kael-terminal/bin'
@@ -453,16 +483,24 @@ def editor(win, live):
     sys.path.insert(0, str(folder))
     try:
         import kael_ui as ui
+        return ui
     finally:
         sys.path.pop(0)
 
+
+def editor(win, live):
+    ui = load_ui()
     original = load()
     draft = original.copy()
     actions = inventory(live)
     applications = apps['Applications'](draft)
     actions.update(applications.actions)
     tabs = ['全部', *dict.fromkeys([*KNOWN, *APPS, *(n.split(':')[0] for n in actions)]), '已修改']
-    quick = ['全部', 'prefix', 'kael', 'panel', 'monitor', 'tabby', 'zsh', 'nvim', 'yazi', '已修改']
+    quick = {
+        '1': '全部', '2': 'prefix', 'D': 'root', '3': 'kael', '4': 'panel', '5': 'monitor', 'X': 'codex',
+        '6': 'tabby', '7': 'zsh', '8': 'nvim', '9': 'yazi', '0': '已修改',
+    }
+    short_labels = {'prefix': '前缀', 'panel': '面板', 'monitor': '监控', 'codex': 'Codex', '已修改': '改键', 'nvim': 'Nvim'}
     curses.raw()
     curses.set_escdelay(40)
     try:
@@ -497,7 +535,9 @@ def editor(win, live):
             for n in actions
             if (not tab or n.split(':')[0] == group or (group == '已修改' and n in draft))
             and all(
-                word in ' '.join((n, title(n, actions), label(current(n)), actions[n][1])).casefold()
+                word in ' '.join(
+                    (n, GROUPS.get(n.split(':')[0], ''), title(n, actions), label(current(n)), actions[n][1])
+                ).casefold()
                 for word in query.casefold().split()
             )
         ]
@@ -510,30 +550,25 @@ def editor(win, live):
         rows = h - first - 5
         top = max(0, min(index - rows // 2, len(matches) - rows))
         if w >= 82:
-            spacing = min(10, (w - 2) // 10)
-            for i, (shortcut, scope) in enumerate(zip('1234567890', quick)):
+            for i, (shortcut, scope) in enumerate(quick.items()):
+                caption = short_labels.get(scope, GROUPS.get(scope, scope))
                 put(
                     header,
-                    1 + i * spacing,
-                    (
-                        f"{shortcut} {'Nvim' if scope=='nvim' and spacing==8 else GROUPS.get(scope,scope)}"
-                        if scope not in ('prefix', 'panel', 'monitor', '已修改')
-                        else shortcut
-                        + ' '
-                        + {'prefix': '前缀', 'panel': '面板', 'monitor': '监控', '已修改': '改键'}[scope]
-                    ),
+                    1 + i * (w - 2) // len(quick),
+                    f'{shortcut} {caption}',
                     1 if group == scope else 2,
-                    8,
+                    min(7, (w - 2) // len(quick)),
                 )
         put(search_row, 1, f' ‹ {GROUPS.get(group,group)} › ', 3, 16)
         put(
             search_row,
             18,
-            '/ '
+            ('D 直达  ' if w < 82 and not query and mode != 'search' else '')
+            + '/ '
             + (query or ('' if mode == 'search' else '搜索操作或按键'))
             + ('▏' if mode == 'search' else ''),
             1 if query else 2,
-            w - 31,
+            max(7, w - 31),
         )
         put(search_row, w - 11, f'{index+1 if name else 0}/{len(matches)}', 2)
         wide = w >= 68
@@ -675,8 +710,8 @@ def editor(win, live):
             elif key == 'e' and name:
                 typed = ''
                 mode = 'type'
-            elif key in ('1', '2', '3', '4', '5', '6', '7', '8', '9', '0'):
-                tab = tabs.index(quick[int(key) - 1])
+            elif key in quick:
+                tab = tabs.index(quick[key])
                 index = 0
                 query = ''
             elif key in ('\t', curses.KEY_BTAB):

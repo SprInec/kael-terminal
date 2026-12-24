@@ -27,9 +27,9 @@ function render(rows, selected = false, dirty = rows.map((_, y) => y), metrics, 
         viewportY: 10,
         getNullCell: () => ({}),
         getLine: index => ({ getCell(x, cell) {
-            const [color, glyph = ' ', column = 3, fg = 0xcacaca, bold = glyph === '›'] = rows[index - 10];
+            const [color, glyph = ' ', column = 3, fg = 0xcacaca, bold = glyph === '›', end = column + 1] = rows[index - 10];
             return Object.assign(cell, {
-                isInverse: () => false, isBgRGB: () => x === column, getBgColor: () => color,
+                isInverse: () => false, isBgRGB: () => x >= column && x < end, getBgColor: () => color,
                 getChars: () => glyph, isBold: () => bold,
                 isFgRGB: () => true, getFgColor: () => fg,
             });
@@ -452,6 +452,58 @@ test('tmux context menu splits history and composer without exposing solid fragm
     }
 });
 
+test('a pane menu over clipped history keeps both sides tinted on independent repaints', () => {
+    for (const [past, composer] of [[history, input], [0x3c3c3c, 0x323232]]) {
+        const colors = [past, past, past, past, null, composer, composer, composer];
+        let gap = -1;
+        let gapGlyph = ' ';
+        const buffer = { viewportY: 0, getNullCell: () => ({}), getLine: y => ({
+            translateToString: () => '',
+            getCell(x, cell) {
+                const cut = y === 2 && x === gap;
+                const bg = cut ? null : y >= 1 && x >= 18 && x < 36 ? 0x18212a : x < 80 ? colors[y] : null;
+                return Object.assign(cell, {
+                    isBgDefault: () => bg === null,
+                    isInverse: () => false, isBgRGB: () => !!bg, getBgColor: () => bg,
+                    getChars: () => cut ? gapGlyph : x === 0 && y === 6 ? '›' : ' ',
+                    isBold: () => false, isFgRGB: () => true, getFgColor: () => 0x858585,
+                });
+            },
+        }) };
+        const term = { cols: 80, rows: colors.length, buffer: { active: buffer } };
+        function paint(x, y, count, frameAt) {
+            const fills = [];
+            const ctx = { fillStyle: '#' + past.toString(16), save() {}, restore() {},
+                fillRect(...args) { fills.push([this.fillStyle, ...args]); } };
+            const layer = { _ctx: ctx, _fillCells() { fills.push('native'); } };
+            withCodexInput(term, layer, { device: { cell: { width: 8, height: 25 } } },
+                () => layer._fillCells(x, y, count, 1), undefined, undefined, frameAt);
+            return fills;
+        }
+        for (const y of [1, 2, 3]) {
+            assert.deepEqual(paint(0, y, 18), [[tint, 0, y * 25, 144, 25]]);
+            assert.deepEqual(paint(36, y, 44), [[tint, 288, y * 25, 352, 25]]);
+        }
+        assert.deepEqual(paint(0, 0, 80), [[tint, 0, 0, 640, 25]]);
+        // A menu slicing a two-cell glyph leaves a single cleared cell.
+        for (const column of [36, 17]) {
+            gap = column;
+            const leftWidth = gap === 17 ? 17 : 18;
+            const rightStart = gap === 36 ? 37 : 36;
+            assert.deepEqual(paint(0, 2, leftWidth), [[tint, 0, 50, leftWidth * 8, 25]]);
+            assert.deepEqual(paint(rightStart, 2, 80 - rightStart),
+                [[tint, rightStart * 8, 50, (80 - rightStart) * 8, 25]]);
+        }
+        const border = x => x === gap ? { edges: [null, null, { mask: 12 }] } : undefined;
+        assert.deepEqual(paint(0, 2, 17, border), ['native']);
+        gapGlyph = '│';
+        assert.deepEqual(paint(0, 2, 17), ['native']);
+        gap = -1;
+        colors[6] = null;
+        assert.deepEqual(paint(0, 2, 18), ['native']);
+    }
+});
+
 test('only the composer chevron shrinks and shifts right without changing stroke weight', () => {
     for (const scale of [1, 1.25, 2]) {
         const calls = [];
@@ -494,6 +546,78 @@ test('only the composer chevron shrinks and shifts right without changing stroke
     }
 });
 
+test('a lower-left shell leaves the scrollback hint visible to the right of its border', () => {
+    const hint = '↓ Back to bottom · esc';
+    const title = { edges: [null, { mask: 3 }, null] };
+    const side = { edges: [null, null, { mask: 12 }], floating: true };
+    const frames = new Map([[29, new Map([[1, { ...title, floating: true }]])],
+        [35, new Map([[1, side], [52, side]])]]);
+    const lookup = (x, y) => frames.get(y)?.get(x);
+    for (const bg of [history, 0x3c3c3c]) {
+        const rows = Array.from({ length: 43 }, (_, y) => ' '.repeat(237).split(''));
+        rows[29][1] = '╭';
+        rows[29][52] = '╮';
+        rows[35][1] = rows[35][52] = '│';
+        rows[35].splice(107, hint.length, ...hint);
+        const buffer = { viewportY: 0, getNullCell: () => ({}), getLine: y => ({
+            translateToString: (_, start, end) => rows[y].slice(start, end).join('').trimEnd(),
+            getCell(x, cell) {
+                return Object.assign(cell, {
+                    isInverse: () => false, isBgRGB: () => y >= 1 && y <= 27 && x >= 1 && x <= 235,
+                    getBgColor: () => bg, getChars: () => rows[y][x],
+                    isFgRGB: () => true, getFgColor: () => 0x858585,
+                });
+            },
+        }) };
+        const term = { cols: 237, rows: rows.length, buffer: { active: buffer } };
+        function paint(frameAt) {
+            const fills = [];
+            const ctx = { fillStyle: '#' + bg.toString(16), save() {}, restore() {},
+                fillRect(...args) { fills.push([this.fillStyle, ...args]); } };
+            const layer = { _ctx: ctx, _fillCells() { fills.push('native'); } };
+            withCodexInput(term, layer, { device: { cell: { width: 8, height: 25 } } },
+                () => layer._fillCells(1, 9, 235, 1), undefined, new Map(), frameAt);
+            return fills;
+        }
+        const expected = [[tint, 8, 225, 1880, 25]];
+        assert.deepEqual(paint(lookup), expected);
+        assert.deepEqual(paint(undefined), expected);
+        rows[35][52] = ' ';
+        assert.deepEqual(paint(lookup), expected); // Only OSC metadata marks the edge.
+        rows[35][52] = '│';
+        frames.set(32, new Map([[235, title]]));
+        assert.deepEqual(paint(lookup), ['native']);
+        frames.delete(32);
+        rows[35].fill(' ', 107, 107 + hint.length);
+        rows[35].splice(5, hint.length, ...hint);
+        assert.deepEqual(paint(lookup), ['native']);
+        assert.deepEqual(paint(undefined), ['native']);
+    }
+});
+
+test('a later message identifies clipped history above a floating Codex pane', () => {
+    for (const bg of [history, 0x3c3c3c]) {
+        const padding = [bg, ' ', 3, 0x858585, false, 63];
+        const message = [bg, '›', 3, 0x858585, false, 63];
+        const rows = [[0], ...Array(13).fill(padding), [0], [0, '•'], [0],
+            padding, message, padding, [0], [0, '╭'], [input, '›']];
+        const title = { edges: [null, { mask: 3 }, null] };
+        const borders = new Map([[0, title], [21, { ...title, floating: true }]]);
+        const paint = dirty => render(rows, false, dirty, undefined, new Map(),
+            (x, y) => x === 3 ? borders.get(y) : undefined);
+        const dirty = [...Array.from({ length: 13 }, (_, i) => i + 1), 17, 18, 19];
+        assert.deepEqual(paint(dirty), { fills: [], lines: dirty.map(y => [tint, 30, y * 24, 600, 24]) });
+        assert.deepEqual(paint([7]).lines, [[tint, 30, 168, 600, 24]]);
+        borders.set(16, title);
+        assert.deepEqual(paint([7]).fills, [7]);
+        borders.delete(16);
+        rows[18] = [...message.slice(0, 5), 40];
+        assert.deepEqual(paint([7]).fills, [7]);
+        rows[18] = [bg === history ? 0x3c3c3c : history, ...message.slice(1)];
+        assert.deepEqual(paint([7]).fills, [7]);
+    }
+});
+
 test('a float below clipped history hides the composer even outside the dirty row', () => {
     const title = { edges: [null, { mask: 3 }, null] };
     const side = { edges: [null, null, { mask: 12 }] };
@@ -513,6 +637,27 @@ test('a float below clipped history hides the composer even outside the dirty ro
         frames.delete(4);
         frames.get(1).delete(63);
         assert.deepEqual(paint(2).fills, [2]); // An ordinary partial-width fill.
+    }
+});
+
+test('clipped table history uses the exposed composer when a lower-left float covers the prompt', () => {
+    const side = { edges: [null, null, { mask: 12 }] };
+    const title = { edges: [null, { mask: 3 }, null] };
+    for (const [bg, composer] of [[history, input], [0x3c3c3c, 0x323232]]) {
+        const rows = [[0], [bg, ' ', 3, 0x858585], [bg], [0, '╭'], [0], [composer, ' ', 20, 0xcacaca, false, 63]];
+        const frames = new Map([
+            [1, new Map([[2, side], [63, side]])],
+            [3, new Map([[4, { ...title, floating: true }]])],
+            [5, new Map([[19, { ...side, floating: true }], [63, side]])],
+        ]);
+        const paint = dirty => render(rows, false, dirty, undefined, new Map(), (x, y) => frames.get(y)?.get(x));
+        assert.deepEqual(paint([1, 2]).lines, [[tint, 30, 24, 600, 24], [tint, 30, 48, 600, 24]]);
+        assert.deepEqual(paint([1]).fills, []);
+        frames.set(4, new Map([[62, title]]));
+        assert.deepEqual(paint([1]).fills, [1]);
+        frames.delete(4);
+        rows[5] = [composer === input ? 0x323232 : input, ' ', 20, 0xcacaca, false, 63];
+        assert.deepEqual(paint([1]).fills, [1]);
     }
 });
 

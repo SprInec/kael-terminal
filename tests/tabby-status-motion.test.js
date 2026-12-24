@@ -322,3 +322,37 @@ test('tmux icon pairs and triples have equal gaps and stay centered', () => {
     }
     assert.equal(offset, 0);
 });
+
+test('Codex divider fades like CPU without splitting an active Codex tab', () => {
+    const status = fixture(false);
+    const cells = text => Array.from(text, text => ({ text, foreground: 7, background: 1 }));
+    status.cells.splice(status.cells.findIndex(c => c.text === 'l'), 0, ...cells('󸂀 '));
+    const first = status.cells.findIndex(c => c.text === '│');
+    status.cells.splice(first, 0, ...cells('│ 󸂀 3 ◆1 ▶2 '));
+    const parts = statusParts(status);
+    assert.ok(parts.end > status.cells.findIndex(c => c.text === '󸂀'));
+    assert.deepEqual(parts.dividers, status.cells.flatMap((c, i) => c.text === '│' ? [i] : []));
+});
+
+test('Codex breathes on glyphs only and stops after the result sweep', () => {
+    const { drawCodexMotion } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/status-motion');
+    const status = fixture(false);
+    const first = status.cells.findIndex(c => c.text === '│');
+    status.cells.splice(first, 0, ...Array.from('│ 󸂀 3 ◆1 !2 ✓3 ▶2 ', text =>
+        ({ text, foreground: 0x85e6bd, background: 1 })));
+    const parts = statusParts(status);
+    assert.deepEqual(parts.codex.map(item => item.mark), ['󸂀', '◆', '!', '✓', '▶']);
+    for (const item of parts.codex) item.start = 100;
+    const glyphs = [];
+    const ctx = { save() {}, restore() {}, drawImage(image, sx, sy, sw, sh, x, y, w, h) {
+        assert.deepEqual([sx, sy, sw, sh], [x, y, w, h]);
+        glyphs.push({x, w, alpha: this.globalAlpha});
+    }};
+    const state = { parts, ink: {image: {}}, g: { width: 10, height: 30 } };
+    assert.equal(drawCodexMotion(ctx, state, 500), true);
+    assert.equal(glyphs.length, 10);
+    assert.ok(glyphs.every(r => r.x > first * 10 && r.alpha >= 0 && r.alpha <= .5));
+    assert.notEqual(glyphs[2].alpha, glyphs[3].alpha);
+    parts.codex = parts.codex.slice(2, 4);
+    assert.equal(drawCodexMotion(ctx, state, 1250), false);
+});

@@ -1,4 +1,5 @@
 """The terminal uses fitted aliases instead of changing the original text."""
+import ast
 import json
 from pathlib import Path
 import re
@@ -37,6 +38,12 @@ class ListingIcons(unittest.TestCase):
     def test_listing_glyphs_match_reference(self):
         icons = json.loads(ICONS.read_text())
         icons.update(json.loads(BLINK.read_text()))
+        # Codex panels use the same one-cell aliases and optical bounds as Yazi.
+        panel = ast.parse((ROOT / "config/tmux/codex_sessions.py").read_text())
+        marks = next(ast.literal_eval(node.value) for node in panel.body
+                     if isinstance(node, ast.Assign) and node.targets[0].id == "ICONS")
+        self.assertEqual(marks["folder"], icons[""])
+        icons.update({chr(ord(mark) - 0xe4000): mark for mark in marks.values()})
         for weight in ("Regular", "Bold"):
             with TTFont(ROOT / f"fonts/StarshipPromptIcons/StarshipPromptIcons-{weight}.ttf") as font:
                 cmap = font.getBestCmap()

@@ -1445,13 +1445,13 @@ SHORTCUTS = (
              ("z", "缩放 / 还原"), ("Shift+F", "浮动 / 平铺"), ("x", "确认关闭窗格"))),
     ("窗口", (("c", "新建窗口"), ("n", "下一窗口"), ("p", "上一窗口"),
              (",", "重命名窗口"), ("w", "窗口列表"), ("Alt+Space", "切换布局"))),
-    ("会话", (("Shift+O", "搜索会话 · SessionX"), ("d", "暂离会话"), ("$", "重命名会话"))),
+    ("会话", (("Shift+O", "搜索会话 · SessionX"), ("Shift+A", "Codex 项目与会话"), ("d", "暂离会话"), ("$", "重命名会话"))),
     ("工具", (("Space", "命令面板"), ("?", "查看全部绑定"), ("[", "进入复制模式"), ("]", "粘贴"))),
 )
 
 
 if keys:
-    names = {'Shift+F':'F', 'Shift+O':'O', 'Alt+Space':'M-Space'}
+    names = {'Shift+F':'F', 'Shift+O':'O', 'Shift+A':'A', 'Alt+Space':'M-Space'}
     def cap(k):
         if k == '↑↓←→':
             return ''.join(binding(a) for a in ('Up','Down','Left','Right'))
@@ -1459,13 +1459,16 @@ if keys:
         return binding(key) if 'prefix:'+key in SETTINGS else k
 
     SHORTCUTS = tuple((section, tuple((cap(k),a) for k,a in items)) for section,items in SHORTCUTS)
-    SHORTCUTS += (('直达 · 无需前缀', tuple((binding(k,'root'),a) for k,a in keys['ROOT'].items())),)
-    for scope in ('panel', 'monitor'):
+    direct = [(binding(k,'root'),a) for k,a in keys['ROOT'].items()]
+    direct.extend((keys['label'](v), keys['title'](n)) for n,v in SETTINGS.items()
+                  if n.startswith('root:prefix:') and v)
+    SHORTCUTS += (('直达 · 无需前缀', direct),)
+    for scope in ('panel', 'monitor', 'codex'):
         if any(n.startswith(scope+':') for n in SETTINGS):
             SHORTCUTS += ((keys['GROUPS'][scope], tuple((binding(k,scope),a)
                            for k,a in keys['KNOWN'][scope].items())),)
     extra = [(keys['label'](v), n) for n,v in SETTINGS.items()
-             if n.split(':')[0] not in keys['APPS'] and n.split(':',1)[1] not in keys['KNOWN'].get(n.split(':',1)[0],{})]
+             if not n.startswith('root:prefix:') and n.split(':')[0] not in keys['APPS'] and n.split(':',1)[1] not in keys['KNOWN'].get(n.split(':',1)[0],{})]
     if extra:
         SHORTCUTS += (('其他改键 · 表与原键', extra),)
 

@@ -1,7 +1,10 @@
 """Run with python3 tests/tmux-interaction.py /path/to/built/tmux."""
 from pathlib import Path
 import os
+import json
 import runpy
+import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -35,6 +38,8 @@ def wait_for(predicate):
         if rows and predicate(rows):
             return
         time.sleep(.04)
+    if len(sys.argv) == 3:
+        (Path(sys.argv[2]) / 'timeout.txt').write_text('\n'.join(rows))
     raise AssertionError([r.strip(' │') for r in rows if r.strip(' │')][-8:])
 
 
@@ -119,12 +124,15 @@ while True:
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, KAEL_TMUX_BIN=binary, LC_ALL='C.UTF-8', SHELL='/bin/bash')
+    env = dict(os.environ, HOME=tmp, CODEX_HOME=tmp, XDG_STATE_HOME=tmp, XDG_CONFIG_HOME=tmp, KAEL_TMUX_BIN=binary, LC_ALL='C.UTF-8', SHELL='/bin/bash')
     env.pop('TMUX', None)
     env.pop('NO_COLOR', None)  # Exercise the dashboard heat palette.
     env['PATH'] = tmp + os.pathsep + env['PATH']
     (root / 'btop').write_text('#!/bin/sh\npwd > "$HOME/launch-dir"\n')
     (root / 'btop').chmod(0o755)
+    # Keep the child alive through Escape so only tmux can dismiss it.
+    (root / 'gitoui').write_text('#!/bin/sh\necho git-popup-ready\nexec cat\n')
+    (root / 'gitoui').chmod(0o755)
     (root / 'tmux').symlink_to(config)
     base = (config / 'tmux.conf').read_text().replace('@@TMUX_STATUS@@', str(config / 'status.conf'))
     (root / 'base').write_text(base.replace('@@ZSH@@', '/bin/bash').replace('@@TMUX_SESSIONX@@', 'true'))
@@ -274,6 +282,31 @@ with tempfile.TemporaryDirectory() as tmp:
         def mouse(button, column, row=24, final='M'):
             keys('-l', f'\033[<{button};{column};{row}{final}')
 
+        def check_popup_drag():
+            def geometry():
+                return tuple(map(int, run('inner', 'display', '-p',
+                    '#{pane_left} #{pane_top} #{pane_width} #{pane_height}').split()))
+
+            # SGR coordinates start at one, tmux pane offsets at zero.
+            left, top, width, height = geometry()
+            x = left + width // 2
+            mouse(0, x, top)
+            mouse(32, x + 1, top + 1)
+            mouse(32, x + 3, top + 1)
+            mouse(0, x + 3, top + 1, 'm')
+            left, top = left + 3, top + 1
+            wait_for(lambda rows: geometry() == (left, top, width, height))
+            x, y = left + width + 1, top + height + 1
+            mouse(0, x, y)
+            mouse(32, x - 4, y - 2)
+            mouse(0, x - 4, y - 2, 'm')
+            wait_for(lambda rows: geometry() == (left, top, width - 4, height - 2))
+            x, y = x - 4, top + height // 2
+            mouse(0, x, y)
+            mouse(32, x + 2, y)
+            mouse(0, x + 2, y, 'm')
+            wait_for(lambda rows: geometry() == (left, top, width - 2, height - 2))
+
         mouse(35, screen()[-1].index('previous') + 2)
         wait_for(lambda rows: 'preview-marker' in ''.join(rows))
         mouse(35, 30, 5)
@@ -292,6 +325,210 @@ with tempfile.TemporaryDirectory() as tmp:
                 run('inner', 'set', '-u', '@kael-path-preview')
             mouse(35, 30, 5)
             wait_for(lambda rows: heading not in ''.join(rows))
+        pos = screen()[-1].index('') + 2
+        mouse(0, pos)
+        mouse(0, pos, final='m')
+        wait_for(lambda rows: 'git-popup-ready' in ''.join(rows))
+        check_popup_drag()
+        keys('Escape')
+        wait_for(lambda rows: len(run('inner', 'list-panes').splitlines()) == 1)
+        uid = '01234567-1234-1234-1234-0123456789ab'
+        db = sqlite3.connect(root / 'state_5.sqlite')
+        db.execute('create table threads(id, cwd, title, updated_at, archived, source, rollout_path, model, reasoning_effort)')
+        (root / 'sessions').mkdir()
+        rollout = root / 'sessions' / 'test.jsonl'
+        rollout.write_text(json.dumps({'type': 'event_msg', 'payload': {'type': 'token_count', 'info': {
+            'total_token_usage': {'total_tokens': 12345}, 'last_token_usage': {'total_tokens': 100},
+            'model_context_window': 400}}}) + '\n')
+        db.execute("insert into threads values(?,?,?,1234567890,0,'cli',?,'test-model','high')",
+                   (uid, str(config), '检查历史记录与中文标题', str(rollout)))
+        db.commit()
+        db.close()
+        db = sqlite3.connect(root / 'thread_history_1.sqlite')
+        db.execute('create table thread_turns(thread_id, turn_id, status, started_at, completed_at, duration_ms, rollout_ordinal)')
+        db.execute('create table thread_items(thread_id, item_type, item_json, rollout_ordinal)')
+        db.execute("insert into thread_turns values(?, 'turn', 'completed', 1,2,1000,1)", (uid,))
+        for i, item in enumerate([{'type': 'userMessage', 'content': [{'text': 'preview-needle'}]},
+                                  {'type': 'agentMessage', 'text': 'preview-reply'}]):
+            db.execute('insert into thread_items values(?,?,?,?)', (uid, item['type'], json.dumps(item), i))
+        db.commit()
+        db.close()
+        wait_for(lambda rows: '󸂀 0' in rows[-1])
+        pos = screen()[-1].index('󸂀 0') + 2
+        mouse(2, pos)
+        mouse(2, pos, final='m')
+        wait_for(lambda rows: '通知历史' in ''.join(rows) and '通知中心' in ''.join(rows))
+        keys('h')
+        wait_for(lambda rows: '近 30 天暂无通知' in ''.join(rows))
+        db = sqlite3.connect(root / 'thread_history_1.sqlite')
+        now = int(time.time())
+        db.execute("insert into thread_turns values(?, 'second', 'completed', ?,?,1000,2)", (uid, now - 1, now))
+        db.execute("insert into thread_turns values(?, 'third', 'failed', ?,?,1000,3)", (uid, now, now + 1))
+        db.commit()
+        db.close()
+        wait_for(lambda rows: '失败' in ''.join(rows) and '1 / 2' in ''.join(rows))
+        keys('R')
+        wait_for(lambda rows: '已标为已读' in ''.join(rows))
+        keys('u')
+        wait_for(lambda rows: '通知已读' in ''.join(rows) and '1 / 2' in ''.join(rows))
+        keys('q')
+        wait_for(lambda rows: '全部项目' not in ''.join(rows))
+        time.sleep(.35)
+        mouse(35, pos)
+        wait_for(lambda rows: '会话概览' in ''.join(rows) and '待确认' in ''.join(rows))
+        if len(sys.argv) == 3:
+            (Path(sys.argv[2]) / 'codex-hover.ansi').write_text(run('outer', 'capture-pane', '-p', '-e'))
+        mouse(35, 30, 5)
+        wait_for(lambda rows: '会话概览' not in ''.join(rows))
+        mouse(0, pos)
+        mouse(0, pos, final='m')
+        wait_for(lambda rows: '全部项目' in ''.join(rows))
+        wait_for(lambda rows: '检查历史记录' in ''.join(rows) and '⣿' in ''.join(rows))
+        if len(sys.argv) == 3:
+            (Path(sys.argv[2]) / 'codex-detail.ansi').write_text(run('outer', 'capture-pane', '-p', '-e'))
+        wait_for(lambda rows: any(uid in line for line in rows))
+        y, line = next((i, text) for i, text in enumerate(screen(), 1) if uid in text)
+        x = line.index(uid) + 12
+        mouse(0, x, y)
+        mouse(0, x, y, 'm')
+        wait_for(lambda rows: '已复制会话 ID' in ''.join(rows))
+        assert run('inner', 'show-buffer') == uid
+        check_popup_drag()
+        keys('q')
+        wait_for(lambda rows: '全部项目' not in ''.join(rows))
+        run('outer', 'resize-window', '-x', '237', '-y', '43')
+        wait_for(lambda rows: len(rows) == 43)
+        keys('C-b', 'A')
+        wait_for(lambda rows: all(text in ''.join(rows) for text in (
+            '会话详情', 'preview-needle', 'preview-reply', '12.3K', '25.0%', 'test-model')))
+        if len(sys.argv) == 3:
+            (Path(sys.argv[2]) / 'workspace.ansi').write_text(run('outer', 'capture-pane', '-p', '-e'))
+        # Use pane coordinates, independent of wide CJK labels in screen text.
+        px, py, pw = map(int, run('inner', 'display', '-p', '#{pane_left} #{pane_top} #{pane_width}').split())
+        def click_cell(x, y):
+            mouse(0, px + x + 1, py + y + 1)
+            mouse(0, px + x + 1, py + y + 1, 'm')
+        click_cell(pw - 14, 1)
+        wait_for(lambda rows: ''.join(rows).count('今日完成') >= 2)
+        keys('Escape')
+        wait_for(lambda rows: ''.join(rows).count('今日完成') == 1)
+        click_cell(pw - 30, 2)
+        wait_for(lambda rows: '暂无会话' in ''.join(rows))
+        keys('Escape')
+        wait_for(lambda rows: '检查历史记录' in ''.join(rows))
+        click_cell(4, 8)
+        wait_for(lambda rows: '›  最近访问' in ''.join(rows))
+        click_cell(4, 8)
+        wait_for(lambda rows: '⌄  最近访问' in ''.join(rows))
+        # Drag the internal divider independently of the popup's outer frame.
+        x, y = px + 36, py + 10
+        mouse(0, x, y)
+        mouse(32, x + 3, y)
+        mouse(32, x + 6, y)
+        mouse(0, x + 6, y, 'm')
+        wait_for(lambda rows: rows[py + 5].find('┬') == px + 41)
+        y, line = next((i, text) for i, text in enumerate(screen(), 1) if uid in text)
+        mouse(35, line.index(uid) + 5, y)
+        wait_for(lambda rows: '󳃅' in ''.join(rows))
+        mouse(35, px + 10, py + 7)
+        wait_for(lambda rows: '󳃅' not in ''.join(rows))
+        keys('b')
+        wait_for(lambda rows: 'b 紧凑' in ''.join(rows))
+        keys('z')
+        wait_for(lambda rows: '专注阅读' in ''.join(rows) and 'preview-reply' in ''.join(rows))
+        keys('Escape')
+        wait_for(lambda rows: '会话详情' in ''.join(rows))
+        keys('s', 'needle', 'Enter')
+        wait_for(lambda rows: '搜索命中' in ''.join(rows))
+        keys('Escape')
+        wait_for(lambda rows: '搜索命中' not in ''.join(rows))
+        keys('d')
+        wait_for(lambda rows: '返回列表' in ''.join(rows))
+        keys('d', 'Left', 'Down', 'r', 'example', 'Enter', 'v')
+        wait_for(lambda rows: 'example' in ''.join(rows) and '󳀅' in ''.join(rows))
+        keys('v', 'r', 'Enter', 'Up', 'Right', 'g')
+        wait_for(lambda rows: '更早' in ''.join(rows))
+        keys('g', 'i')
+        wait_for(lambda rows: '全部已读' in ''.join(rows))
+        keys('i', 'q')
+        wait_for(lambda rows: '全部项目' not in ''.join(rows))
+        run('outer', 'resize-window', '-x', '205', '-y', '24')
+        wait_for(lambda rows: len(rows) == 24)
+        keys('C-b', 'A')
+        wait_for(lambda rows: len(rows) == 24 and '检查历史记录' in ''.join(rows))
+        y = next(i for i, text in enumerate(screen(), 1) if '检查历史记录' in text)
+        mouse(2, 95, y)
+        mouse(2, 95, y, 'm')
+        wait_for(lambda rows: '复制恢复命令' in ''.join(rows))
+        menu_y = next(i for i, text in enumerate(screen(), 1) if '复制恢复命令' in text)
+        mouse(0, 99, menu_y)
+        mouse(0, 99, menu_y, 'm')
+        wait_for(lambda rows: '已复制恢复命令' in ''.join(rows))
+        assert run('inner', 'show-buffer').endswith('resume ' + uid)
+        mouse(2, 23, y + 2)
+        mouse(2, 23, y + 2, 'm')
+        wait_for(lambda rows: '复制项目路径' in ''.join(rows) and '项目别名' in ''.join(rows))
+        keys('Escape', 'Up', 'Right', 'F9')
+        wait_for(lambda rows: '复制恢复命令' in ''.join(rows))
+        keys('Escape')
+        wait_for(lambda rows: '复制恢复命令' not in ''.join(rows))
+        # Popup tab clicks should work independently of keyboard remapping.
+        y, line = next((i, text) for i, text in enumerate(screen(), 1) if '本地归档' in text)
+        x = line.index('全部') + 1
+        mouse(0, x + 7, y)
+        mouse(0, x + 7, y, 'm')
+        wait_for(lambda rows: '暂无会话' in ''.join(rows))
+        mouse(0, x, y)
+        mouse(0, x, y, 'm')
+        wait_for(lambda rows: '检查历史记录' in ''.join(rows))
+        keys('/', 'no-such-session')
+        wait_for(lambda rows: '没有匹配的会话' in ''.join(rows))
+        keys('Escape')
+        wait_for(lambda rows: '检查历史记录' in ''.join(rows))
+        keys('r', 'demo', 'Enter', 'p')
+        wait_for(lambda rows: 'demo' in ''.join(rows) and '󳀅' in ''.join(rows))
+        keys('a')
+        wait_for(lambda rows: '暂无会话' in ''.join(rows))
+        keys('Tab', 'Tab')
+        wait_for(lambda rows: '本地归档' in ''.join(rows) and 'demo' in ''.join(rows))
+        keys('a', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab')
+        wait_for(lambda rows: 'demo' in ''.join(rows))
+        launcher = root / 'codex'
+        launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/resumed"\n')
+        launcher.chmod(0o755)
+        keys('Enter')
+        wait_for(lambda rows: (root / 'resumed').exists())
+        assert (root / 'resumed').read_text().splitlines() == ['-C', str(config), 'resume', uid]
+        keys('C-b', 'A')
+        wait_for(lambda rows: 'demo' in ''.join(rows))
+        keys('f')
+        wait_for(lambda rows: 'fork' in (root / 'resumed').read_text())
+        assert (root / 'resumed').read_text().splitlines() == ['-C', str(config), 'fork', uid]
+        shutil.copy('/bin/sleep', launcher)
+        target = run('inner', 'new-window', '-dP', '-F', '#{pane_id}', str(launcher), '45')
+        wait_for(lambda rows: '󸂀 1' in rows[-1])
+        (root / 'kael-terminal/shortcuts.json').write_text('{"codex:Tab":"t"}')
+        keys('C-b', 'A')
+        wait_for(lambda rows: '全部项目' in ''.join(rows))
+        wait_for(lambda rows: 't  视图' in ''.join(rows))
+        wait_for(lambda rows: '1 / 2' in ''.join(rows))
+        y = next(i for i, line in enumerate(screen(), 1) if 'demo' in line)
+        mouse(65, 95, y)
+        wait_for(lambda rows: '2 / 2' in ''.join(rows))
+        mouse(0, 95, y)
+        mouse(0, 95, y, 'm')
+        wait_for(lambda rows: '1 / 2' in ''.join(rows))
+        keys('t')
+        wait_for(lambda rows: '窗格 ' in ''.join(rows) and '1 / 1' in ''.join(rows))
+        assert target not in ''.join(screen())
+        for _ in range(2):
+            time.sleep(.09)
+            mouse(0, 95, y)
+            mouse(0, 95, y, 'm')
+        wait_for(lambda rows: run('inner', 'display', '-p', '#{pane_id}') == target)
+        run('inner', 'kill-pane', '-t', target)
+        wait_for(lambda rows: '󸂀 0' in rows[-1])
+        time.sleep(.35)
         for label, text in [('CPU', '逻辑核'), ('GPU', '显存')]:
             if label not in screen()[-1]:
                 continue
@@ -328,6 +565,7 @@ with tempfile.TemporaryDirectory() as tmp:
             if label == 'CPU':
                 keys('Tab')
                 wait_for(lambda rows: '展开核心' in ''.join(rows))
+            check_popup_drag()
             keys('q' if label == 'CPU' else 'Escape')
             wait_for(lambda rows: text not in ''.join(rows))
             time.sleep(.35)

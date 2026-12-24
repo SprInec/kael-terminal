@@ -70,6 +70,7 @@ const menuStyles = new Map(Array.from(menuColors, color => ['#' + color.toString
 surfaces.set('#212121', { color: inactiveComposer, composer: inactiveComposer });
 const menuHint = /Back to bottom|Select Model and Effort|Update Model Permissions|Loading permission profiles|Resume a previous|usage settings.*esc/iu;
 const menuKeys = /(?:enter|select|tabs|copy all|navigate|↑\/↓).*·.*esc (?:back|close|cancel|dismiss|exit)/iu;
+const returnHint = /↓\s*Back to bottom\s*·\s*esc/i;
 
 // Match xterm's glyph atlas baseline. Use a stable sample so that typing
 // or repainting a single padding row never moves the underline.
@@ -353,6 +354,42 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames, frameAt)
         }
         return false;
     }
+    // A lower-left float can hide both the prompt and the first column
+    // of its own title. Follow the unobscured side of the underlying pane
+    // and verify the composer fragment ends against the float.
+    function exposedComposer(x, right, start, composer) {
+        for (let row = start; row < term.rows; row++) {
+            const edge = frameAt(right - 1, row);
+            if (edge?.edges[0] || edge?.edges[1]) break;
+            if (!matches(right - 1, row, composer) || !frameAt(right, row)?.edges[2]) continue;
+            let left = right - 1;
+            while (left > x && matches(left - 1, row, composer)) left--;
+            if (left > x && frameAt(left - 1, row)?.floating) return true;
+        }
+        return false;
+    }
+    // The scrollback hint is centered, so a shell covering the prompt can
+    // leave it visible. Only read the strip beyond the shell's right side.
+    function hintBesideFloat(x, right, start) {
+        for (let row = start; row < term.rows; row++) {
+            const edge = frameAt?.(right - 1, row);
+            if (edge?.edges[0] || edge?.edges[1]) break;
+            const line = buffer.getLine(buffer.viewportY + row);
+            const text = line?.translateToString?.(true, x, right);
+            if (!text || !returnHint.test(text)) continue;
+            // OSC frame positions are cell offsets, not string indices.
+            // The box glyphs also work before the annotations arrive.
+            for (let col = right - 1; col > x; col--) {
+                const side = frameAt?.(col, row);
+                if (side?.edges[2] || (line.getCell(col, cell) && cell.getChars() === '│')) {
+                    if ((!side || side.floating) && returnHint.test(line.translateToString(true, col + 1, right)))
+                        return true;
+                    break;
+                }
+            }
+        }
+        return false;
+    }
     function clippedHistory(x, top, count, color, composer) {
         if (underTabs(x, top, count)) return true;
         // A float can cover the composer while the chevron has scrolled
@@ -374,16 +411,31 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames, frameAt)
             }
             if (!cell.getChars().trim() && cell.isFgRGB() && cell.getFgColor() === foreground) defaultInk = true;
         }
+        if (frameAt && exposedComposer(x, x + count, row, composer)) return true;
         for (; row < term.rows; row++) {
-            if (tiled && defaultInk) {
-                const edge = frameAt(x, row);
-                if (edge?.floating) return true;
-                if (edge?.edges[0] || edge?.edges[1]) break;
-            }
+            const edge = frameAt?.(x, row);
+            if (edge?.floating && tiled && defaultInk) return true;
+            if (edge?.floating) return hintBesideFloat(x, x + count, row);
+            if (edge?.edges[0] || edge?.edges[1]) break;
+            // A later user message survives even when the composer is
+            // covered. Its subdued chevron uses the history palette, and
+            // the clipped block's left margin may be dim on every row.
+            if (matches(x, row, color) && cell.getChars() === '›' &&
+                matches(x + count - 1, row, color)) return true;
             if (prompt(x, row, composer) && defaultInk) return true;
-            if (/[─┌└╭╰]/u.test(cell.getChars())) break;
+            if (/[┌╭]/u.test(cell.getChars())) return hintBesideFloat(x, x + count, row);
+            if (/[─└╰]/u.test(cell.getChars())) break;
+            // The prompt can be subdued while a pane menu is open. Confirm
+            // the padded composer in the same columns as the history.
+            if (cell.getChars() === '›' && matches(x, row, composer) &&
+                matches(x, row - 1, composer) && matches(x, row + 1, composer) &&
+                matches(x + count - 1, row, composer)) {
+                for (let col = x + 1; col < x + count - 1; col++) {
+                    if (matches(col, row, menuBase)) return true;
+                }
+            }
             const text = buffer.getLine(buffer.viewportY + row)?.translateToString?.(true, x, x + count);
-            if (text && /↓\s*Back to bottom\s*·\s*esc/i.test(text)) return true;
+            if (text && returnHint.test(text)) return true;
         }
         return false;
     }
@@ -434,11 +486,39 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames, frameAt)
             : cell.getBgColor() === foreground && cell.getFgColor() === color;
     }
 
+    // tmux clears the exposed half of a wide glyph cut by a menu. Allow
+    // one blank cell at either edge, without painting it or crossing frames.
+    function historyAcrossMenu(col, y, step, color) {
+        const inside = () => col >= 0 && col < term.cols;
+        function seek(bg) {
+            if (!inside()) return false;
+            if (matches(col, y, bg)) return true;
+            if (frameAt?.(col, y) || cell.isInverse() || cell.getChars().trim() ||
+                (cell.isBgDefault ? !cell.isBgDefault() : cell.isBgRGB())) return false;
+            col += step;
+            return inside() && matches(col, y, bg);
+        }
+        if (!seek(menuBase)) return null;
+        do { col += step; } while (inside() && matches(col, y, menuBase));
+        if (!seek(color)) return null;
+        do { col += step; } while (inside() && matches(col, y, color));
+        return col;
+    }
+
     // A menu or selection splits a background run. Look through only its
     // contiguous cells to recover the original prompt column. The fill and
     // rule still use the visible fragment's coordinates.
     function composerColumn(x, y, count, surface) {
         const menu = x > 0 && matches(x - 1, y, menuBase);
+        // Both halves need the same pane bounds, even when only the left
+        // half is dirty. Never extend the actual paint across the menu.
+        if (surface.color !== surface.composer) {
+            const end = x + count;
+            const right = historyAcrossMenu(end, y, 1, surface.color);
+            if (right !== null && inputRow(x, y, right - x, surface)) return x;
+            const before = historyAcrossMenu(x - 1, y, -1, surface.color);
+            if (before !== null && inputRow(before + 1, y, end - before - 1, surface)) return before + 1;
+        }
         if (menu || (x > 0 && selectedText(x - 1, y, surface))) {
             let left = x - 1;
             while (left > 0 && (menu ? matches(left - 1, y, menuBase) :

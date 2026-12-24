@@ -37,3 +37,5 @@ Starship 的提示符因命令失败变红时，分屏边框以珊瑚红整圈�
 `build.sh` 先校验源码快照，再应用补丁并为目标架构编译。可以通过 `KAEL_BUILD_JOBS` 设置并行任务数。
 
 配置了 `@kael-prefix-hint` 时，客户端在进入 prefix 键表 400 毫秒后在工作区右下角绘制只读浮层。切换键表时取消计时，重复按键期间隐藏提示。运行 `python3 tests/tmux-interaction.py /path/to/built/tmux` 可通过嵌套的临时 tmux 服务验证多客户端隔离、滚动输出、快捷键与窗口缩放。
+
+带边框的 `display-popup` 弹窗复用浮动窗格的鼠标操作。左键拖动上边框中部移动，拖动侧边、下边或角落调整大小。弹窗内的鼠标事件仍交给应用。状态栏 Gitoui 使用 `display-popup -E -e KAEL_POPUP_ESC=1`，程序退出或用户按 Esc 时关闭弹窗。其他 `-E` 弹窗仍由应用处理 Esc。重建后需启动新的 tmux 服务才能使用这些功能。

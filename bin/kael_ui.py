@@ -241,6 +241,16 @@ COLORS += tuple(blend(COLORS[band], tint, level / GLOW_STEPS)
                 for tint in GLOW_TINTS for band in GRADIENT for level in range(1, GLOW_STEPS + 1))
 HIGHLIGHT = "384627"
 
+# Workspace roles share the logo palette but keep their own emphasis and
+# selection backgrounds. Appending them leaves the gradient indices stable.
+(MINT, AMBER, CORAL, SECONDARY, TEXT, CAP, MATCH, SELECT_MATCH, RAIL, FAINT,
+ STAT_ON, STAT_BUSY, STAT_WAIT, STAT_DONE, SCROLL, SCROLL_DIM) = range(len(COLORS), len(COLORS) + 16)
+COLORS += ("85e6bd", "e4bd76", "ff746c", "a5bb8b", "dce5d3", "b1e969",
+           "e4bd76", "fff2ad", "b1e969", "364131", "85e6bd", "b1e969", "e4bd76",
+           "43d6a0", "77876a", "48533e")
+BACKGROUNDS = {ACTIVE: HIGHLIGHT, CAP: "242b21", SELECT_MATCH: HIGHLIGHT, RAIL: HIGHLIGHT}
+STRONG = {STAT_ON, STAT_BUSY, STAT_WAIT, STAT_DONE, MATCH, SELECT_MATCH}
+
 
 @lru_cache(maxsize=None)
 def rgb_sgr(hex_color):
@@ -277,7 +287,7 @@ def palette():
         pairs = {}
         styles = []
         for i, fg in enumerate(colors):
-            bg = (22 if curses.COLORS >= 256 else 2) if i == ACTIVE else -1
+            bg = (22 if curses.COLORS >= 256 else 2) if i in BACKGROUNDS else -1
             if (fg, bg) not in pairs:
                 pair = len(pairs) + 1
                 curses.init_pair(pair, fg, bg)
@@ -291,6 +301,8 @@ def palette():
         styles.extend(styles[shades[i // 10]] for i in range(len(BURN_RAMP)))
         styles.extend(styles[c] for c in GRADIENT for _ in range(COOL_STEPS))
         styles.extend([styles[INK]] * (len(COLORS) - len(styles)))
+    for role in STRONG:
+        styles[role] |= curses.A_BOLD
     return styles
 
 
@@ -306,7 +318,9 @@ def paint_rgb(screen, frame, previous):
             continue
         output.append(f"\033[{y + 1};1H\033[0m\033[K")
         for x, text, color in runs:
-            bg = ";48;2;" + rgb_sgr(HIGHLIGHT) if color == ACTIVE else ""
+            bg = ";48;2;" + rgb_sgr(BACKGROUNDS[color]) if color in BACKGROUNDS else ""
+            if color in STRONG:
+                bg += ";1"
             output.append(f"\033[{x + 1}G\033[0;38;2;{rgb_sgr(COLORS[color])}{bg}m{text}")
     if output:
         sys.stdout.write("".join(output) + "\033[0m")

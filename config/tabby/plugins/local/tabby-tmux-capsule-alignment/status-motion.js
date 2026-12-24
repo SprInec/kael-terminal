@@ -6,6 +6,9 @@ const mix = (a, b, t) => a + (b - a) * t;
 const css = n => '#' + n.toString(16).padStart(6, '0');
 const noticeColors = new Set([0xd7c183, 0xe6a091, 0xff746c, 0x85e6bd]);
 const rightIcons = new Set(['', '', '', '󰢮', '', '', '', '', '', '', '│']);
+// The Codex mark can also occur inside the active window. Only treat it
+// as a field boundary after a separator, never while locating the tab strip.
+const dividerIcons = new Set([...rightIcons, '󸂀']);
 const metricIcons = new Set(['', '󰢮', '', '']);
 const bars = '▁▂▃▄▅▆▇█';
 
@@ -148,6 +151,48 @@ function rgbMix(a, b, t) {
     return value;
 }
 
+// Reuse the rasterized icons and digits. Their transparent alpha mask keeps
+// the highlights on the ink, including over translucent terminal profiles.
+function codexMarkers(cells, start) {
+    const col = cells.findIndex((cell, i) => i >= start && cell.text === '󸂀');
+    if (col < 0) return [];
+    const text = cells.slice(col + 1, col + 52).map(c => c.text || ' ').join('');
+    const field = /^ (\d+|—)((?: [◆!✓▶]\d+)*)/.exec(text);
+    if (!field) return [];
+    const items = [{ first: col, length: 2 + field[1].length, mark: '󸂀', count: Number(field[1]) || 0 }];
+    for (const match of field[0].matchAll(/([◆!✓▶])(\d+)/g)) {
+        items.push({ first: col + 1 + match.index, length: match[0].length, mark: match[1], count: Number(match[2]) });
+    }
+    return items;
+}
+
+function drawCodexMotion(ctx, { g, parts, ink }, now) {
+    const active = parts.codex.some(c => c.mark === '▶' || c.mark === '◆');
+    let moving = false;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const item of parts.codex) {
+        const logo = item.mark === '󸂀';
+        const waiting = item.mark === '◆';
+        const loop = waiting || item.mark === '▶' || (logo && active);
+        const elapsed = now - item.start;
+        if (!loop && !(elapsed >= 0 && elapsed < 1050)) continue;
+        moving = true;
+        for (let i = 0; i < item.length; i++) {
+            if (logo && i === 1) continue;
+            const phase = (now - i * 90) * 2 * Math.PI / (waiting ? 1350 : 2500);
+            const wave = (1 - Math.cos(phase)) / 2;
+            const sweep = Math.sin(Math.PI * clamp((elapsed - i * 100) / 720));
+            ctx.globalAlpha = loop ? (logo ? .18 : .36) * (waiting ? wave ** 2 : wave) : .5 * sweep ** 2;
+            const x = (item.first + i) * g.width;
+            const pad = logo && !i ? Math.floor(g.width * .4) : 0;
+            slice(ctx, ink.image, x - pad, x - pad, g.width + 2 * pad, g.height);
+        }
+    }
+    ctx.restore();
+    return moving;
+}
+
 function details(cells, parts) {
     const windows = [], numbers = [], dividers = [];
     for (let i = parts.tabs; i < parts.end; i++) {
@@ -165,7 +210,7 @@ function details(cells, parts) {
     for (let i = parts.end; i < cells.length; i++) {
         const c = cells[i];
         if (c.text === '│' && cells[i-1]?.text === ' ' && cells[i+1]?.text === ' ' &&
-            rightIcons.has(cells[i+2]?.text)) dividers.push(i);
+            dividerIcons.has(cells[i+2]?.text)) dividers.push(i);
         if (!metricIcons.has(c.text)) continue;
         const text = cells.slice(i + 1, i + 22).map(s => s.text || ' ').join('');
         const m = /^ (?:(?:CPU|GPU|MEM|DSK) )?(?:[·\u2800-\u28ff▁▂▃▄▅▆▇█]{8,10} +)?(\d{1,3})%/.exec(text);
@@ -175,7 +220,7 @@ function details(cells, parts) {
         numbers.push({ icon: c.text, start: chart?.col ?? end - m[1].length, digits: m[1], end });
     }
     const accent = cells[0].background;
-    return { windows, numbers, dividers, fields: projectFields(cells, parts.end, dividers),
+    return { windows, numbers, dividers, codex: codexMarkers(cells, parts.end), fields: projectFields(cells, parts.end, dividers),
         session: cells.slice(0, parts.start - 1).map(c => c.text).join(''),
         theme: { accent, bar: parts.barBackground, tab: parts.active?.color ?? parts.barBackground,
             badge: parts.prefix ? cells[parts.start].background : undefined } };
@@ -679,12 +724,13 @@ function attachStatusMotion(term, settings = {}) {
             ctx.fill();
         }
         if (!animated) return;
+        const codexMoving = drawCodexMotion(ctx, state, now);
         if (busy || state.ink.tint || state.moves.length || state.rolls.length || shine > 0 ||
             graphs.some(graph => graph.from && now - graph.start < 440)) {
             frame = win.requestAnimationFrame(draw);
-        } else if (parts.dots.length || parts.active) {
+        } else if (parts.dots.length || codexMoving || parts.active) {
             // Idle bars sleep between glints; notification breathing runs at 20 Hz.
-            timer = win.setTimeout(redraw, parts.dots.length ? 50 : Math.max(16, shineAt - now));
+            timer = win.setTimeout(redraw, parts.dots.length || codexMoving ? 50 : Math.max(16, shineAt - now));
         }
     }
 
@@ -723,6 +769,10 @@ function attachStatusMotion(term, settings = {}) {
         if (!ink) return reset();
         const next = { parts, g, shift, ink, inkStart: now, cells: status.cells, rolls: [], moves: [], limit: parts.end };
         if (animated) {
+            for (const item of parts.codex) {
+                const old = last.codex.find(c => c.mark === item.mark);
+                item.start = item.count > (old?.count || 0) ? now : old?.start;
+            }
             next.moves = projectChanges(previous, parts, now);
             next.tab = previous.tab;
             next.prefix = previous.prefix;
@@ -791,4 +841,4 @@ function attachStatusMotion(term, settings = {}) {
     return { update, reset, dispose() { reset(); resize.dispose(); buffer.dispose(); events.abort(); } };
 }
 
-module.exports = { projectChanges, drawProject, tabBounds, inkOwner, statusParts, liquid, prefixWidth, plot, attachStatusMotion, rgbMix, windowChange, themeAt, reservedColumns };
+module.exports = { drawCodexMotion, projectChanges, drawProject, tabBounds, inkOwner, statusParts, liquid, prefixWidth, plot, attachStatusMotion, rgbMix, windowChange, themeAt, reservedColumns };

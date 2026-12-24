@@ -259,6 +259,8 @@ def config_files(headless, tabby_modules, tudo_official=False):
         "tmux/tmux.conf": HOME / ".tmux.conf",
         "tmux/status.conf": XDG_CONFIG / "tmux/status.conf",
         "tmux/independent-borders.conf": XDG_CONFIG / "tmux/independent-borders.conf",
+        "tmux/codex_data.py": XDG_CONFIG / "tmux/codex_data.py",
+        "tmux/codex_sessions.py": XDG_CONFIG / "tmux/codex_sessions.py",
         "tmux/status.py": XDG_CONFIG / "tmux/status.py",
         "tmux/monitor.py": XDG_CONFIG / "tmux/monitor.py",
         "nvim/after/plugin/kael-keys.lua": XDG_CONFIG / "nvim/after/plugin/kael-keys.lua",
@@ -377,6 +379,12 @@ def apply(args):
                 XDG_CONFIG / "tmux/shortcuts.py", XDG_CONFIG / "tmux/keyapps.py"}
     if args.only == "kael":
         files = [file for file in files if file.target in handbook]
+    elif args.only == "codex-sessions":
+        targets = handbook | {XDG_CONFIG / "tmux" / name for name in
+                              ("status.py", "status.conf", "codex_sessions.py", "codex_data.py", "palette.py")}
+        targets.update(TABBY / "plugins/local/tabby-tmux-capsule-alignment" / name
+                       for name in ("status-motion.js", "monitor-bars.js", "workspace-motion.js", "renderer.js"))
+        files = [file for file in files if file.target in targets]
     elif args.only == "shortcuts":
         targets = {*handbook, HOME / ".tmux.conf",
                    XDG_CONFIG / "kael-terminal/completion-sources.zsh",
@@ -680,7 +688,7 @@ def main():
     parser.add_argument("--force", action="store_true", help="回滚时允许覆盖后来修改过的配置")
     parser.add_argument("--tabby-modules", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tudo-official", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--only", choices=("tmux-sessionx", "completion", "blink-icons", "shortcuts", "kael", "file-drop"),
+    parser.add_argument("--only", choices=("codex-sessions", "tmux-sessionx", "completion", "blink-icons", "shortcuts", "kael", "file-drop"),
                         help="仅部署指定组件及其配置")
     parser.add_argument("--incremental", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--bootstrap", action="store_true", help=argparse.SUPPRESS)

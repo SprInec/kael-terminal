@@ -2,18 +2,19 @@
 // The command palette uses the short title, e.g. "┌── CPU ──┐".
 const panelTitle = /[╭┌]─+\s*(?:CPU|GPU)\s*(?:·\s*(?:核心|训练)(?:概览|监控)|─)/;
 
-function monitorBounds(term, buffer) {
+const codexTitle = /[╭┌]─+\s*Codex\s*·\s*(?:项目与会话|会话概览)/;
+function monitorBounds(term, buffer, title = panelTitle) {
     const line = y => buffer.getLine(buffer.viewportY + y);
     for (let top = 0; top < term.rows - 1; top++) {
         const header = line(top);
-        if (!panelTitle.test(header?.translateToString(true))) continue;
+        if (!title.test(header?.translateToString(true))) continue;
         // Cell indices differ from string offsets when the title contains CJK.
         let left = -1;
         for (let x = 0; x < term.cols; x++) {
             const ch = header.getCell(x)?.getChars();
             if (ch === '╭' || ch === '┌') left = x;
             if (left < 0 || (ch !== '╮' && ch !== '┐')) continue;
-            if (!panelTitle.test(header.translateToString(true, left, x))) continue;
+            if (!title.test(header.translateToString(true, left, x))) continue;
             for (let bottom = top + 1; bottom < term.rows; bottom++) {
                 const corner = line(bottom)?.getCell(left)?.getChars();
                 if (corner === '╰' || corner === '└') return { top, bottom, left, right: x };
@@ -55,15 +56,112 @@ function drawSegment(ctx, x, y, width, height, scale, filled, color) {
     ctx.restore();
 }
 
+// Recognize the whole meter inside a Codex popup, using terminal columns
+// rather than UTF-16 offsets for the label and the two end markers.
+function contextMeter(buffer, bounds, row, col) {
+    const line = buffer.getLine(buffer.viewportY + row);
+    const above = buffer.getLine(buffer.viewportY + row - 1);
+    const char = x => line?.getCell(x)?.getChars();
+    let first = col, last = col;
+    while (first > bounds.left && char(first) === '━') first--;
+    while (last < bounds.right && char(last) === '━') last++;
+    if (char(first) === '╺') {
+        if (last === first) last++;
+        while (last < bounds.right && char(last) === '━') last++;
+    } else if (char(last) === '╸' && first === last) {
+        first--;
+        while (first > bounds.left && char(first) === '━') first--;
+    }
+    if (char(first) !== '╺' || char(last) !== '╸' || last - first < 5) return null;
+    const text = above?.translateToString(true, first, last + 1) || '';
+    const match = /^上下文\s*(?:≈\s*)?(\d+(?:\.\d+)?)%\s*(?:([\d,]+) \/ ([\d,]+))?/.exec(text);
+    // The small hover card puts its percentage after the bar.
+    const inline = !match && /上下文\s*$/.test(line.translateToString(true, bounds.left, first)) &&
+        /^\s*(\d+(?:\.\d+)?)%/.exec(line.translateToString(true, last + 1, bounds.right));
+    if (!match && !inline) return null;
+    const ratio = match?.[2] && !text.includes('…') ?
+        Number(match[2].replaceAll(',', '')) / Number(match[3].replaceAll(',', '')) : Number((match || inline)[1]) / 100;
+    return { first, last, ratio: Math.max(0, Math.min(1, ratio)) };
+}
+
+function drawContextMeter(ctx, meter, row, width, height) {
+    // Use square ends for both rectangles. Snap the horizontal edges
+    // to physical pixels; preserve subpixel coverage at the advancing end.
+    const x = Math.round((meter.first + 0.25) * width);
+    const length = Math.round((meter.last + 0.75) * width) - x;
+    const h = Math.max(2, Math.round(height * 0.26));
+    const y = Math.round((row + 0.5) * height - h / 2);
+    const fill = length * meter.ratio;
+    ctx.save();
+    try {
+        ctx.fillStyle = '#354035';
+        ctx.fillRect(x, y, length, h);
+        if (!fill) return;
+        const ramp = ctx.createLinearGradient(x, y, x + fill, y);
+        const warm = meter.ratio >= 0.8;
+        ramp.addColorStop(0, warm ? '#b1e969' : '#43d6a0');
+        ramp.addColorStop(1, warm ? (meter.ratio >= 0.95 ? '#ff846c' : '#f3ce78') : '#b1e969');
+        ctx.fillStyle = ramp;
+        ctx.fillRect(x, y, fill, h);
+    } finally {
+        ctx.restore();
+    }
+}
+
+// Confine the fading strokes to the workspace. Never replace the frame or
+// rule characters inside a conversation, file name or another application.
+function divider(ctx, col, row, bounds, width, height, glyph) {
+    const x = Math.round((col + 0.5) * width);
+    const y = Math.round((row + 0.5) * height);
+    const weight = Math.max(1, Math.round(height / 26));
+    const vertical = glyph === '│';
+    const metric = vertical && (row === bounds.top + 2 || row === bounds.top + 3);
+    const low = vertical ? (metric ? bounds.top + 2 : bounds.top + 6) * height : (bounds.left + 1) * width;
+    const high = vertical ? (metric ? bounds.top + 4 : bounds.bottom - 5) * height : bounds.right * width;
+    if (high <= low || (vertical && (y < low || y > high))) return false;
+    const gradient = vertical ? ctx.createLinearGradient(x, low, x, high) : ctx.createLinearGradient(low, y, high, y);
+    gradient.addColorStop(0, 'rgba(72,83,62,0)');
+    gradient.addColorStop(metric ? .5 : .12, '#58674c');
+    if (!metric) gradient.addColorStop(.88, '#58674c');
+    gradient.addColorStop(1, 'rgba(72,83,62,0)');
+    ctx.save();
+    ctx.fillStyle = gradient;
+    if (vertical) ctx.fillRect(x - Math.floor(weight/2), row * height, weight, height);
+    else ctx.fillRect(col * width, y - Math.floor(weight/2), width, weight);
+    ctx.restore();
+    return true;
+}
+
 function withMonitorBars(term, layer, dimensions, draw) {
     const buffer = term.buffer.active;
     const { width, height } = dimensions.device.cell;
     if (buffer.type !== 'alternate' || term.hasSelection?.() || width < 4 || height < 6) return draw();
     const native = layer._drawChars;
     const scale = height / dimensions.css.cell.height;
-    let bounds;
+    let bounds, codex;
+    const meters = new Map();
     layer._drawChars = function (cell, col, row) {
         const glyph = cell.getChars();
+        if ((glyph === '│' || glyph === '─') && cell.isFgRGB?.() && cell.getFgColor() === 0x48533e) {
+            if (codex === undefined) codex = monitorBounds(term, buffer, codexTitle);
+            if (codex && col > codex.left + 1 && col < codex.right - 1 &&
+                row > codex.top && row < codex.bottom && divider(layer._ctx, col, row, codex, width, height, glyph)) return;
+        }
+        if ((glyph === '╺' || glyph === '━' || glyph === '╸') &&
+            !cell.isInverse() && !cell.isInvisible()) {
+            if (codex === undefined) codex = monitorBounds(term, buffer, codexTitle);
+            if (codex && col > codex.left && col < codex.right && row > codex.top && row < codex.bottom) {
+                let meter = meters.get(row);
+                if (!meter) {
+                    meter = contextMeter(buffer, codex, row, col);
+                    if (meter) {
+                        meters.set(row, meter);
+                        drawContextMeter(layer._ctx, meter, row, width, height);
+                    }
+                }
+                if (meter && col >= meter.first && col <= meter.last) return;
+            }
+        }
         if ((glyph !== '▰' && glyph !== '▱') || cell.isInverse() || cell.isInvisible()) {
             return native.apply(this, arguments);
         }
@@ -82,4 +180,4 @@ function withMonitorBars(term, layer, dimensions, draw) {
     try { return draw(); } finally { layer._drawChars = native; }
 }
 
-module.exports = { withMonitorBars };
+module.exports = { withMonitorBars, monitorBounds, contextMeter, drawContextMeter, codexTitle };

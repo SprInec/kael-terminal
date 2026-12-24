@@ -11,6 +11,7 @@ const { attachCodexMeters } = require('./codex-meters');
 const { withBlinkMenu } = require('./blink-menu');
 const { withCodexInput, attachCodexRipples } = require('./codex-input');
 const { withGitouiIcons } = require('./gitoui-icons');
+const { attachWorkspaceMotion } = require('./workspace-motion');
 const { withMonitorBars } = require('./monitor-bars');
 const { attachLiquidCursor } = require('./liquid-cursor');
 
@@ -294,6 +295,7 @@ function attachCapsuleAlignment(frontend, settings) {
         const vimDelete = attachVimDelete(terminal, renderer, settings,
             () => paneBorders?.visibleFrames(0, terminal.rows - 1));
         const liquid = attachLiquidCursor(terminal, renderer, settings);
+        const workspace = attachWorkspaceMotion(terminal, settings);
         const codexMeters = attachCodexMeters(terminal, settings);
         const ripples = attachCodexRipples(terminal, settings);
         const original = renderer.renderRows;
@@ -402,15 +404,24 @@ function attachCapsuleAlignment(frontend, settings) {
             if (canvas) return withCanvasCapsules(this, layer, row, capsules, draw);
             return withWebglCapsules(this, rectangles, glyphs, terminal, row, capsules, draw);
         };
-        renderer.renderRows = renderRows;
+        const drawWorkspace = function (first, last) {
+            const layer = this._renderLayers?.[0];
+            if (!workspace || !layer?._drawChars || !this.dimensions?.device?.cell) return renderRows.call(this, first, last);
+            workspace.restore();
+            const result = renderRows.call(this, first, last);
+            workspace.update(layer, this.dimensions, first, last);
+            return result;
+        };
+        renderer.renderRows = drawWorkspace;
         unpatchRenderer = () => {
             vimDelete?.dispose();
             ripples?.dispose();
+            workspace?.dispose();
             codexMeters?.dispose();
             liquid?.dispose();
             unpatchCursor?.();
             topTitleCanvas?.remove();
-            if (renderer.renderRows === renderRows) renderer.renderRows = original;
+            if (renderer.renderRows === drawWorkspace) renderer.renderRows = original;
         };
     }
 

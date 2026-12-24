@@ -37,3 +37,46 @@ test('filled and empty meters share a centerline and leave a gap at each scale',
         }
     }
 });
+
+test('Codex context meter has one square-ended track with pixel-aligned edges and fractional fill', () => {
+    for (const scale of [1, 1.25, 1.5, 2]) {
+        for (const used of [0, 1, 1234, 9999, 10000]) {
+            const width = 8.4 * scale, height = 24.5 * scale;
+            const lines = ['┌── Codex · 项目与会话 ' + '─'.repeat(48) + '┐',
+                '│ 上下文 ≈ ' + Math.round(used / 100) + '%   ' + used + ' / 10,000',
+                '│ ╺' + '━'.repeat(40) + '╸', '└'];
+            const term = { rows: 4, cols: 80, buffer: { active: { viewportY: 0, type: 'alternate',
+                getLine: y => ({ translateToString: (_, a, b) => lines[y]?.slice(a, b),
+                    getCell: x => ({ getChars: () => lines[y]?.[x] }) }) } } };
+            const paths = [], stops = [];
+            let native = 0;
+            const ctx = { save() {}, restore() {},
+                fillRect(...args) { paths.push(args); },
+                createLinearGradient() { return { addColorStop: (_, color) => stops.push(color) }; } };
+            const layer = { _drawChars() { native++; }, _ctx: ctx };
+            const dims = { device: { cell: { width, height } }, css: { cell: { height: 24.5 } } };
+            const draw = () => {
+                for (let i = 2; i <= 43; i++) layer._drawChars({ getChars: () => lines[2][i],
+                    isInverse: () => false, isInvisible: () => false }, i, 2);
+            };
+            withMonitorBars(term, layer, dims, draw);
+            assert.equal(native, 0);
+            assert.equal(paths.length, used ? 2 : 1);
+            const [x, y, length, h] = paths[0];
+            assert.ok([x,y,length,h].every(Number.isInteger));
+            assert.equal(paths[0].length, 4);
+            if (used) {
+                const fill = paths[1];
+                assert.equal(fill[0], x);
+                assert.equal(fill[1], y);
+                assert.equal(fill[2], length * (used / 10000));
+                assert.equal(fill[3], h);
+                assert.equal(fill.length, 4);
+                assert.equal(stops.length, 2);
+            }
+            lines[1] = 'unrelated';
+            withMonitorBars(term, layer, dims, draw);
+            assert.equal(native, 42);
+        }
+    }
+});

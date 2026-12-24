@@ -51,10 +51,24 @@ class Shortcuts(unittest.TestCase):
 
                 frame = wait_for('s 保存'.encode())
                 self.assertIn(b'KEY BINDINGS', frame)
+                self.assertIn('D 直达'.encode(), frame)
                 self.assertIn('⣿'.encode(), frame)
                 self.assertIn(b'48;2;56;70;39', frame)
                 os.write(master, b'j')
                 self.assertIn(b'48;2;56;70;39', wait_for('向上分屏'.encode()))
+                os.write(master, b'D')
+                wait_for('‹ 直达 ›'.encode())
+                os.write(master, '/新建窗口\neF6\ns'.encode())
+                wait_for('已保存'.encode())
+                self.assertEqual(json.loads(self.file.read_text()), {'root:prefix:c': 'F6'})
+                os.write(master, b'rs')
+                wait_for('已保存'.encode())
+                self.assertEqual(json.loads(self.file.read_text()), {})
+                os.write(master, b'X')
+                wait_for('‹ Codex 会话 ›'.encode())
+                os.write(master, '/新建会话\neN\ns'.encode())
+                wait_for('已保存'.encode())
+                self.assertEqual(json.loads(self.file.read_text()), {'codex:n': 'N'})
                 os.write(master, b'q')
                 self.assertEqual(proc.wait(timeout=3), 0)
             finally:
@@ -63,10 +77,10 @@ class Shortcuts(unittest.TestCase):
 
     def test_sync(self):
         self.file.write_text(
-            json.dumps({'leader:C-b': 'C-g', 'root:C-w': 'F3', 'prefix:c': 'v', 'kael:q': 'Q'})
+            json.dumps({'leader:C-b': 'C-g', 'root:C-w': 'F3', 'prefix:c': 'v', 'root:prefix:c': 'F6', 'kael:q': 'Q'})
         )
         result = subprocess.check_output([ROOT / 'bin/kael', '--list', 'tmux'], env=self.env, text=True)
-        for phrase in ('Ctrl+G 再按 v 新建', 'F3  向上分屏', '窗口 · v  新建窗口'):
+        for phrase in ('Ctrl+G 再按 v 新建', 'F3  向上分屏', '窗口 · v  新建窗口', '直达 · 无需前缀 · F6  新建窗口'):
             self.assertIn(phrase, result)
         self.assertEqual(keys['kael_key']('Q', {'kael:q': 'Q'}), 'q')
         self.assertIsNone(keys['kael_key']('q', {'kael:q': 'Q'}))
@@ -172,6 +186,36 @@ _kael_translate_menu_key
         for phrase in ('<F6> 打开 Gitoui', '<F9> 退出并切换目录', 'Alt-K 打开设置', '^K 历史搜索'):
             self.assertIn(phrase, result)
 
+    def test_codex_sessions_keys(self):
+        actions = keys['inventory'](False)
+        for name in ('prefix:A', 'root:prefix:A'):
+            self.assertIn(name, actions)
+            self.assertEqual(keys['title'](name, actions), 'Codex 项目与会话')
+        settings = {'prefix:A': 'F9', 'root:prefix:A': 'F10', 'codex:n': 'N'}
+        keys['validate'](settings, actions)
+        self.assertEqual(keys['kael_key']('N', settings, 'codex'), 'n')
+        self.assertIsNone(keys['kael_key']('n', settings, 'codex'))
+        self.file.write_text(json.dumps(settings))
+        result = subprocess.check_output([ROOT / 'bin/kael', '--list', 'tmux'], env=self.env, text=True)
+        for phrase in ('会话 · F9  Codex 项目与会话', '直达 · 无需前缀 · F10  Codex 项目与会话', 'Codex 会话 · N  新建会话'):
+            self.assertIn(phrase, result)
+        with self.assertRaises(ValueError):
+            keys['validate']({'codex:n': 'p'}, actions)
+
+    def test_direct_slots(self):
+        actions = keys['inventory'](False)
+        name = 'root:prefix:c'
+        self.assertIn(name, actions)
+        self.assertEqual(keys['parts'](name), ('root', ''))
+        self.assertEqual(keys['title'](name, actions), '新建窗口')
+        self.assertNotIn('root:prefix:Up', actions)
+        self.assertEqual(actions['root:prefix:Space'], actions['prefix:Space'])
+        keys['validate']({name: 'F6', 'prefix:c': 'F6'}, actions)
+        for changes in ({name: 'C-b'}, {name: 'C-w'}, {name: 'a'},
+                        {name: 'F6', 'root:prefix:z': 'F6'}, {name: 'F6', 'kael:q': 'F6'}):
+            with self.assertRaises(ValueError):
+                keys['validate'](changes, actions)
+
     def test_validation(self):
         for key in ('C-b', 'C-w', 'a'):
             with self.assertRaises(ValueError):
@@ -203,6 +247,12 @@ _kael_translate_menu_key
                     'leader:C-b': 'C-g',
                     'root:C-w': 'F3',
                     'prefix:c': 'v',
+                    'root:prefix:c': 'F6',
+                    'root:prefix:z': 'F7',
+                    'prefix:z': '',
+                    'root:prefix:1': 'F8',
+                    'prefix:A': 'F9',
+                    'root:prefix:A': 'F10',
                     'prefix:%': 'F4',
                     'copy-mode-vi:j': 'F5',
                 }
@@ -218,10 +268,25 @@ _kael_translate_menu_key
         self.assertIn('new-window', saved['prefix:v'][1])
         self.assertIn('cursor-down', saved['copy-mode-vi:F5'][1])
         self.assertIn('split-window', saved['prefix:F4'][1])
+        self.assertEqual(saved['root:F6'], saved['prefix:v'])
+        self.assertNotIn('prefix:z', saved)
+        self.assertIn('resize-pane', saved['root:F7'][1])
+        self.assertEqual(saved['root:F8'], saved['prefix:1'])
+        self.assertEqual(saved['root:F10'], saved['prefix:F9'])
+        self.assertIn('codex_sessions.py', saved['prefix:F9'][1])
+        self.file.write_text(json.dumps({'root:prefix:c': 'F7'}))
+        apply()
+        changed = keys['bindings'](run('list-keys'))
+        self.assertNotIn('root:F6', changed)
+        self.assertEqual(changed['root:F7'], changed['prefix:c'])
         self.file.write_text('{}')
         apply()
         restored = keys['bindings'](run('list-keys'))
         self.assertNotIn('root:F3', restored)
+        self.assertNotIn('root:F7', restored)
+        self.assertIn('codex_sessions.py', restored['prefix:A'][1])
+        self.assertNotIn('root:F10', restored)
+        self.assertIn('resize-pane', restored['prefix:z'][1])
         self.assertIn('new-window', restored['prefix:c'][1])
         self.assertIn('split-window', restored['prefix:%'][1])
 
