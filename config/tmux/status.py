@@ -332,15 +332,17 @@ def human_size(size):
 
 
 def preview_rows(kind, path, columns, rows):
-    room = max(16, min(60, columns - 6))
+    room = max(16, columns - 6)
+    if kind != 'path':
+        room = min(60, room)
     height = max(3, min(14, rows - 3))
     accent, text, muted = '#b1e969', '#dce5d3', '#a5bb8b'
 
     def literal(value):
         return safe(value).replace('|', '｜')
 
-    def pair(key, value, colour=text):
-        return paint(key + '  ', muted) + paint(trim(literal(value), room - width(key) - 2), colour)
+    def pair(key, value, colour=text, *, tail=False):
+        return paint(key + '  ', muted) + paint(trim(literal(value), room - width(key) - 2, tail=tail), colour)
 
     root = git_root(path)
     if kind == 'path':
@@ -365,10 +367,7 @@ def preview_rows(kind, path, columns, rows):
             head = literal(breadcrumb[0])
             crumb = head + ' › … › ' + trim(leaf, max(1, room - width(head + ' › … › ')))
         result = [paint(trim(crumb, room), accent, True)]
-        fullpath = literal(str(path))
-        if width(fullpath) > room:
-            fullpath = trim(fullpath, room, tail=True)
-        result.append(pair('路径', fullpath))
+        result.append(pair('路径', str(path), tail=True))
         if root:
             result.append(pair('仓库', literal(str(root)), accent))
             branch, _, _ = git_status(path)

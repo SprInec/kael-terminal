@@ -15,15 +15,12 @@
      }
 
      fn corner_radius(&self) -> u16 {
-@@ -441,6 +447,14 @@
+@@ -441,6 +447,11 @@
      }
  }
 
 +pub(crate) fn dim_branch(mut color: image::Rgba<u8>) -> image::Rgba<u8> {
-+    for channel in &mut color.0[..3] {
-+        *channel = ((u16::from(*channel) * 85 + 50) / 100) as u8;
-+    }
-+    color[3] = ((u16::from(color[3]) * 80 + 50) / 100) as u8;
++    color[3] = ((u16::from(color[3]) * 35 + 50) / 100) as u8;
 +    color
 +}
 +
@@ -120,7 +117,7 @@
              for (x, y, p) in plain.enumerate_pixels() {
 -                if x >= 50 || (x as i32 - 25).pow(2) + (y as i32 - 28).pow(2) <= 14 * 14 {
 +                if x >= 50 {
-+                    let expected = if *p == other { image::Rgba([217, 0, 217, 204]) } else { *p };
++                    let expected = if *p == other { image::Rgba([255, 0, 255, 89]) } else { *p };
 +                    assert_eq!(*focused.get_pixel(x, y), expected, "{style:?} at ({x}, {y})");
 +                } else if (x as i32 - 25).pow(2) + (y as i32 - 28).pow(2) <= 14 * 14 {
                      assert_eq!(focused.get_pixel(x, y), p, "{style:?} at ({x}, {y})");
@@ -151,7 +148,7 @@
      // visible has changed.
      graph_render_state: Option<(usize, usize, Rect, u16)>,
 +    text_graph_lane: Option<usize>,
-+    image_graph_lane: Option<usize>,
++    pub(crate) kael_smooth_lanes: bool,
      // Absolute row indices needing fresh placements at an unchanged viewport.
      dirty_graph_rows: FxHashSet<usize>,
      // Horizontal scroll offset (in graph cells) for the lane viewport.
@@ -160,11 +157,11 @@
              hovered_row: None,
              graph_render_state: None,
 +            text_graph_lane: None,
-+            image_graph_lane: None,
++            kael_smooth_lanes: false,
              dirty_graph_rows: FxHashSet::default(),
              graph_scroll_x: 0,
              kael_columns: [Rect::default(); 5],
-@@ -605,19 +609,18 @@
+@@ -605,19 +609,17 @@
      pub(crate) fn kael_accents(
          &mut self,
          selected: Option<usize>,
@@ -190,10 +187,18 @@
 +        } else {
 +            self.text_graph_lane
 +        };
-+        self.image_graph_lane = lane;
          for (idx, c) in self
              .commits
              .iter()
+@@ -1902,6 +1905,8 @@
+         }
+
+         state.ref_hit_areas.clear();
++        state.kael_smooth_lanes = !self.ctx.core_config.graph_renderer().is_ascii()
++            && state.graph_image_manager.graph_style() == crate::graph::GraphStyle::Smooth;
+
+         // Compute once per render, avoids 4 separate mutex lock/unlock cycles
+         let avatars_enabled = self.ctx.avatar_manager.lock().unwrap().is_enabled();
 @@ -2250,12 +2253,22 @@
              let bg = self.ctx.color_theme.bg;
              let bg_style = Style::default().bg(bg);
@@ -232,51 +237,3 @@
              let uncommitted_lane: Option<(usize, usize)> = graph
                  .commits
                  .iter()
-@@ -2494,6 +2505,11 @@
-         } else {
-             None
-         };
-+        let graph = state.graph_image_manager.graph();
-+        let text = self.ctx.core_config.graph_renderer().is_ascii();
-+        let selected_lane = if text { state.text_graph_lane } else { state.image_graph_lane };
-+        let smooth = !text
-+            && state.graph_image_manager.graph_style() == crate::graph::GraphStyle::Smooth;
-         let mut items: Vec<ListItem> = Vec::new();
-         for (i, commit_info) in state
-             .commits
-@@ -2608,6 +2624,19 @@
-                     subject.to_string()
-                 };
-
-+                let mut message_fg = self.ctx.color_theme.list_commit_message_fg;
-+                if let (Some(focus), Color::Rgb(r, g, b)) = (selected_lane, message_fg) {
-+                    let hash = &commit_info.commit.commit_hash;
-+                    let row = if smooth {
-+                        graph.commit_color_map.get(hash).copied()
-+                    } else {
-+                        graph.commit_pos_map.get(hash).map(|&(x, _)| x)
-+                    };
-+                    if row.is_some_and(|lane| lane != focus) {
-+                        let dim = |v: u8| ((u16::from(v) * 4 + 2) / 5) as u8;
-+                        message_fg = Color::Rgb(dim(r), dim(g), dim(b));
-+                    }
-+                }
-                 let sub_spans = if let Some(pos) = state.search_matches[state.offset + i]
-                     .commit_message
-                     .clone()
-@@ -2615,13 +2644,13 @@
-                     highlighted_spans(
-                         commit_message.into(),
-                         pos,
--                        self.ctx.color_theme.list_commit_message_fg,
-+                        message_fg,
-                         Modifier::empty(),
-                         &self.ctx.color_theme,
-                         truncate,
-                     )
-                 } else {
--                    vec![commit_message.fg(self.ctx.color_theme.list_commit_message_fg)]
-+                    vec![commit_message.fg(message_fg)]
-                 };
-
-                 spans.extend(sub_spans)

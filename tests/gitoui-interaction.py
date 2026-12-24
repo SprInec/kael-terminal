@@ -4,6 +4,7 @@ python3 tests/gitoui-interaction.py /path/to/gitoui [ascii|sixel]
 """
 
 import os
+import re
 import shutil
 import subprocess as sp
 import sys
@@ -143,11 +144,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "" in first.splitlines()[2]
         assert "  topic" in first and "󰅣  origin/topic" in first
         assert "  v1.0" in first and " v1.0" in first
+        colors = tm("capture-pane", "-p", "-e").splitlines()
+        topic = next(row for row in colors if "topic|origin" in row)
+        # Inactive branch text uses half of each theme channel, rounded up.
+        assert "38;2;110;115;106m optimize" in topic, topic
+        assert "38;2;83;94;70mRiver" in topic, topic
+        assert re.search(r"38;2;97;108;69m[0-9a-f]{7}", topic), topic
+        assert re.search(r"38;2;73;79;67m\d{2}/\d{2}/\d{4}", topic), topic
+        assert any("38;2;220;229;211m optimize" in row for row in colors)
         if ascii_graph:
-            colors = tm("capture-pane", "-p", "-e").splitlines()
-            topic = next(row for row in colors if "topic|origin" in row)
-            assert "38;2;176;183;169moptimize" in topic, topic
-            assert any("38;2;220;229;211m optimize" in row for row in colors)
             assert "┃" not in topic, topic
             # Tag badges stay visible but never change the graph node.
             assert " v2.0" in first.splitlines()[2] and "◇" in first.splitlines()[2], first

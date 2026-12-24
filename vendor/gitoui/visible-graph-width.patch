@@ -1,0 +1,132 @@
+--- a/src/graph/image.rs
++++ b/src/graph/image.rs
+@@ -46,6 +46,7 @@
+     head_commit_hash: Option<CommitHash>,
+
+     graph: Graph,
++    smooth_lanes: Vec<usize>,
+     cell_width_type: CellWidthType,
+     graph_style: GraphStyle,
+     image_width_mode: GraphImageWidthMode,
+@@ -55,7 +56,36 @@
+     session_nonce: u32,
+ }
+
++// A curve may cross a lane absent from the ASCII edges. Index the same
++// endpoints as the compact image renderer once per topology, not per frame.
++fn smooth_lane_counts(graph: &Graph) -> Vec<usize> {
++    let mut counts = vec![0; graph.commits.len()];
++    for segment in &graph.branch_segments {
++        let first = segment.source_pos_y.min(segment.target_pos_y);
++        let last = segment.source_pos_y.max(segment.target_pos_y);
++        let lanes = segment.source_pos_x.max(segment.target_pos_x) + 1;
++        for count in counts.iter_mut().skip(first).take(last - first + 1) {
++            *count = (*count).max(lanes);
++        }
++    }
++    counts
++}
++
+ impl GraphImageManager {
++    pub fn row_lane_count(&self, hash: &CommitHash) -> Option<usize> {
++        let &(x, y) = self.graph.commit_pos_map.get(hash)?;
++        let mut lanes = x + 1;
++        if let Some(edges) = self.graph.edges.get(y) {
++            for edge in edges {
++                lanes = lanes.max(edge.pos_x + 1);
++            }
++        }
++        if self.graph_style == GraphStyle::Smooth {
++            lanes = lanes.max(self.smooth_lanes.get(y).copied().unwrap_or(0));
++        }
++        Some(lanes)
++    }
++
+     pub fn new(
+         graph: Graph,
+         graph_color_set: &GraphColorSet,
+@@ -75,6 +105,7 @@
+             image_ids: FxHashSet::default(),
+             pending_uploads: Vec::default(),
+             head_commit_hash: None,
++            smooth_lanes: smooth_lane_counts(&graph),
+             graph,
+             cell_width_type,
+             graph_style,
+@@ -93,6 +124,7 @@
+     /// `Graph` here and the foreground view starts displaying lanes /
+     /// colours for commits the initial 500-commit slice never reached.
+     pub fn replace_graph(&mut self, new_graph: Graph) {
++        self.smooth_lanes = smooth_lane_counts(&new_graph);
+         self.graph = new_graph;
+         self.graph_row_bytes.clear();
+         self.prepared_image_map.clear();
+--- a/src/widget/commit_list.rs
++++ b/src/widget/commit_list.rs
+@@ -380,6 +380,7 @@
+     // Width of the graph column the last frame allocated (in cells, minus
+     // the 1-cell pad). Used to clamp `graph_scroll_x` from the input
+     // handler so the user can't scroll past the last visible lane.
++    visible_graph_cells: u16,
+     last_graph_area_cells: u16,
+     // Stable hash of (offset, height, area, visible_emails+prepared flags), does NOT
+     // include `selected`, so hover-driven selection changes don't trigger a full re-render.
+@@ -455,6 +456,7 @@
+             dirty_graph_rows: FxHashSet::default(),
+             graph_scroll_x: 0,
+             kael_columns: [Rect::default(); 5],
++            visible_graph_cells: graph_cell_width,
+             last_graph_area_cells: 0,
+             avatar_stable_key: None,
+             avatar_prev_selected: None,
+@@ -493,7 +495,7 @@
+     /// partially visible. Returns 0 when the native graph already fits the
+     /// allocated column (no overflow → scroll is a no-op).
+     pub fn max_graph_scroll_x(&self) -> u16 {
+-        self.graph_cell_width
++        self.visible_graph_cells
+             .saturating_sub(self.last_graph_area_cells)
+     }
+
+@@ -1954,6 +1956,20 @@
+         };
+
+         self.update_state(commits_area, state);
++        if self.ctx.ui_config.list.graph_enabled {
++            let manager = &state.graph_image_manager;
++            let lane_width = match manager.cell_width_type() {
++                crate::graph::CellWidthType::Double => 2,
++                crate::graph::CellWidthType::Single => 1,
++            } + usize::from(self.ctx.core_config.graph_renderer().is_ascii());
++            let lanes = self.rendering_commit_info_iter(state)
++                .filter_map(|(_, info)| manager.row_lane_count(&info.commit.commit_hash))
++                .max();
++            // Keep the previous width while waiting for background topology.
++            if let Some(lanes) = lanes {
++                state.visible_graph_cells = (lanes * lane_width).min(u16::MAX as usize) as u16;
++            }
++        }
+
+         if let Some(header_area) = header_area {
+             self.render_header(buf, header_area, state, avatars_enabled);
+@@ -2146,17 +2162,10 @@
+             .unwrap_or_else(|| "-".to_string());
+         let dates = [sample_date];
+
+-        // Cap graph column at ~40 % of the panel so a wide multi-branch
+-        // history (rust-lang/rust, linux kernel, …) doesn't squeeze the
+-        // commit-message column to nothing. The graph image still bakes
+-        // every branch lane; what overflows the cap gets truncated at
+-        // render time (cf. `take(max_graph_width)` in `render_graph`).
+-        // Phase 2 will add `<` / `>` to scroll the hidden lanes back
+-        // into view. Floor at 8 cells so the graph always shows
+-        // something useful even on tiny terminals.
+-        let graph_cap = (area_width * 40 / 100).max(8);
++        // Keep the Graph heading legible and reserve one cell after the last lane.
++        let graph_cap = (area_width.saturating_mul(2) / 5).max(8).min(area_width);
+         CommitListColumnWidths {
+-            graph: state.graph_area_cell_width().min(area_width).min(graph_cap),
++            graph: state.visible_graph_cells.saturating_add(1).max(6).min(graph_cap),
+             author: author_column_width(area_width, avatar_width, author_content_width),
+             hash: 9,
+             date: date_column_width(&dates),

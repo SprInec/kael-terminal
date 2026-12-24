@@ -282,6 +282,14 @@ with tempfile.TemporaryDirectory() as tmp:
             wait_for(lambda rows: icon in rows[-1])
             mouse(35, screen()[-1].index(icon) + 2)
             wait_for(lambda rows: heading in ''.join(rows) and detail in ''.join(rows))
+            if heading == '目录概览':
+                # Change width without changing row count or moving the pointer.
+                for count in (36, 12):
+                    value = '宽' * count
+                    run('inner', 'set', '@kael-path-preview',
+                        f'{int(time.time())}|#[bold]{value}|大小')
+                    wait_for(lambda rows: any('│ ' + value + ' │' in row for row in rows))
+                run('inner', 'set', '-u', '@kael-path-preview')
             mouse(35, 30, 5)
             wait_for(lambda rows: heading not in ''.join(rows))
         for label, text in [('CPU', '逻辑核'), ('GPU', '显存')]:

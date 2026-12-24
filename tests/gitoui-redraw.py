@@ -139,7 +139,8 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     master, slave = pty.openpty()
 
-    def resize(width, height=32):
+    # Show enough rows to include all 55 lanes in the visible graph.
+    def resize(width, height=125):
         size = struct.pack("HHHH", height, width, width * 8, height * 25)
         fcntl.ioctl(master, termios.TIOCSWINSZ, size)
 
@@ -159,7 +160,14 @@ with tempfile.TemporaryDirectory() as tmp:
             for action, key in (("right", b"\033[C"), ("left", b"\033[D"),
                                 ("end", b"G"), ("home", b"g")):
                 os.write(master, key)
-                images = collect(master, 0.7).count(b"\033P")
+                data = collect(master, 0.7)
+                images = data.count(b"\033P")
+                if action == "end":
+                    # Only main remains. The heading should move next to Graph,
+                    # even though the other end of the history has 55 branches.
+                    start = 27 if width == 190 else 1
+                    heading = re.search(rb"\033\[2;(\d+)H(?:\033\[[0-9;]*m)* Commit message", data)
+                    assert heading and int(heading[1]) == start + 7, (width, heading)
                 print(f"{width} columns / {action}  {images} image rows")
                 assert images >= 20, (width, action, images)
 

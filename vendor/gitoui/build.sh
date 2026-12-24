@@ -34,7 +34,8 @@ for patch in \
     utf8-dialog-input.patch \
     kael-workspace.patch \
     sixel-cell-size.patch \
-    graph-dimming.patch
+    graph-dimming.patch \
+    visible-graph-width.patch
 do
     patch --directory "$work/source" --strip=1 --batch --forward --fuzz=0 --input "$src/$patch"
 done

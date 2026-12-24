@@ -5,7 +5,8 @@
 | 文件 | 维护内容 |
 | --- | --- |
 | `kael-workspace.patch` | 连接 Gitoui 事件循环、图形缓存、提交列表、Diff、Compare 和冲突编辑器 |
-| `graph-dimming.patch` | 保持选中分支线宽不变，调暗其他分支的线条、节点和提交消息 |
+| `graph-dimming.patch` | 未选中分支的线条和节点保留原色，使用 35% 不透明度。提交信息、标记、作者、SHA 和日期使用原前景色的 50% RGB 强度 |
+| `visible-graph-width.patch` | 按可见节点和连线收紧图列，保留一格间隔，宽图支持横向滚动 |
 | `kael/mod.rs` | 布局、选择、搜索、键盘和鼠标分派、危险操作确认 |
 | `kael/panels.rs` | 引用、详情、命令列表、时间线及统计绘制 |
 | `kael/data.rs` | 提交详情、远端跟踪引用和最近 90 天的数据采集 |

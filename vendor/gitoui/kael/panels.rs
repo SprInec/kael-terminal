@@ -409,6 +409,16 @@ impl Desk {
     }
     fn decorate(&self, f: &mut Frame, s: &State) {
         let [_, _, graph, marker, message] = s.kael_columns;
+        let lane = |info: &CommitInfo| {
+            let hash = &info.commit.commit_hash;
+            if s.kael_smooth_lanes {
+                s.graph().commit_color_map.get(hash).copied()
+            } else {
+                s.graph().commit_pos_map.get(hash).map(|&(x, _)| x)
+            }
+        };
+        let focus = s.commits.get(s.selected_abs).and_then(lane);
+        let text_area = self.center.intersection(f.area());
         let start = self.started.elapsed().as_millis();
         for (i, c) in s.commits.iter().skip(s.offset).take(s.height).enumerate() {
             let y = message.y + i as u16;
@@ -464,6 +474,20 @@ impl Desk {
                 f.buffer_mut()[(marker.x, y)]
                     .set_symbol(mark)
                     .set_style(ink);
+            }
+            // Apply once after badges and markers have their final foreground.
+            // Graph pixels and ASCII lanes use their own opacity.
+            if focus.zip(lane(c)).is_some_and(|(a, b)| a != b) {
+                let buf = f.buffer_mut();
+                for x in text_area.left()..text_area.right() {
+                    if (graph.left()..graph.right()).contains(&x) {
+                        continue;
+                    }
+                    let cell = &mut buf[(x, y)];
+                    if let Color::Rgb(r, g, b) = cell.fg {
+                        cell.set_fg(Color::Rgb(r.div_ceil(2), g.div_ceil(2), b.div_ceil(2)));
+                    }
+                }
             }
             if graph.width > 0 {
                 let pad = graph.right() - 1;

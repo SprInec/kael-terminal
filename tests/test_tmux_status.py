@@ -80,6 +80,16 @@ class StatusTest(unittest.TestCase):
             for row in rows:
                 self.assertLessEqual(status.width(plain(row)), 39)
 
+    def test_directory_preview_uses_available_width(self):
+        with tempfile.TemporaryDirectory() as directory:
+            leaf = Path(directory) / ('目录' * 16 + 'target')
+            leaf.mkdir()
+            wide = status.preview_rows('path', leaf, status.width(str(leaf)) + 12, 16)
+            self.assertEqual(plain(wide[1]), '路径  ' + str(leaf))
+            narrow = status.preview_rows('path', leaf, 45, 16)
+            self.assertTrue(plain(narrow[1]).endswith('target'))
+            self.assertLessEqual(status.width(plain(narrow[1])), 39)
+
     def test_git_counts(self):
         output = ('# branch.head main\n# branch.ab +2 -1\n'
                   '1 MM file\n1 .D deleted\n1 D. staged-delete\n2 R. rename\nu UU conflict\n? new\n')

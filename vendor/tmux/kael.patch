@@ -1282,7 +1282,7 @@
  
  	struct grid_cell cached_gc;
  	struct grid_cell cached_active_gc;
-@@ -2283,6 +2304,21 @@
+@@ -2283,6 +2304,22 @@
  	struct redraw_scene	*redraw_scene;
  
  	struct event		 repeat_timer;
@@ -1296,6 +1296,7 @@
 +	char			*resource_text;
 +	u_int			 resource_generation;
 +	u_int			 resource_lines;
++	u_int			 path_width;
 +	u_int			 preview_target;
 +	u_int			 preview_visible;
 +	u_int			 preview_x;
@@ -1304,7 +1305,7 @@
  
  	struct event		 click_timer;
  	int			 click_loc;
-@@ -3869,6 +3905,8 @@
+@@ -3869,6 +3906,8 @@
  enum pane_lines	 window_get_pane_lines(struct window *);
  int		 window_get_pane_status(struct window *);
  int		 window_border_type_is_separate(struct window *);
@@ -1313,7 +1314,7 @@
  int		 window_pane_get_pane_status(struct window_pane *);
  struct style_range *window_pane_status_get_range(struct window_pane *, u_int,
  		     u_int);
-@@ -3878,6 +3916,21 @@
+@@ -3878,6 +3917,21 @@
  		     int, int);
  
  /* window-border.c */
@@ -2301,7 +2302,7 @@ index 3e9d56d..192e4e0 100644
  	struct client		*c;
  	struct window		*w;
  	struct redraw_line	*lines;
-@@ -1087,7 +1091,147 @@ redraw_build_cells(struct redraw_build_ctx *bctx)
+@@ -1087,7 +1091,150 @@ redraw_build_cells(struct redraw_build_ctx *bctx)
  	TAILQ_FOREACH_REVERSE(wp, &w->z_index, window_panes_zindex, zentry)
  		redraw_mark_pane(bctx, wp);
  	redraw_mark_two_pane_colours(bctx);
@@ -2332,6 +2333,9 @@ index 3e9d56d..192e4e0 100644
 +	    bctx->sy >= 6 && bctx->w->modal == NULL) {
 +		if (scene->preview >= PREVIEW_FIRST_RESOURCE) {
 +			sx = scene->preview == PREVIEW_GPU ? 44 : 64;
++			if (scene->preview == PREVIEW_PATH)
++				/* Leave room for the title, border and padding. */
++				sx = c->path_width < 20 ? 24 : c->path_width + 4;
 +			sy = scene->preview != PREVIEW_GPU && c->resource_lines > 6 ?
 +			    c->resource_lines + 2 : 8;
 +			if (sx > bctx->sx - 2)
@@ -2536,7 +2540,7 @@ diff --git a/server-client.c b/server-client.c
 index 462cd4e..0c8cbbf 100644
 --- a/server-client.c
 +++ b/server-client.c
-@@ -111,6 +111,124 @@ server_client_check_nested(struct client *c)
+@@ -111,6 +111,131 @@ server_client_check_nested(struct client *c)
  	return (0);
  }
  
@@ -2556,7 +2560,7 @@ index 462cd4e..0c8cbbf 100644
 +	struct options		*oo = c->session->options;
 +	const char		*option;
 +	char			*result, *rows, *cp;
-+	u_int			 lines;
++	u_int			 lines, width, path_width = 0;
 +	long long		 stamp;
 +
 +	option = c->preview_visible == PREVIEW_PATH ? "@kael-path-preview" :
@@ -2578,14 +2582,20 @@ index 462cd4e..0c8cbbf 100644
 +		free(c->resource_text);
 +		c->resource_text = xstrdup(rows);
 +		c->resource_generation++;
-+		/* A height change also exposes or covers underlying pane cells. */
-+		lines = 1;
-+		for (cp = rows; *cp != '\0'; cp++) {
-+			if (*cp == '|')
-+				lines++;
++		/* Measure formatted rows before drawing, ignoring style escapes. */
++		lines = 0;
++		while ((cp = strsep(&rows, "|")) != NULL) {
++			lines++;
++			if (c->preview_visible == PREVIEW_PATH) {
++				width = format_width(cp);
++				if (width > path_width)
++					path_width = width;
++			}
 +		}
-+		if (lines != c->resource_lines) {
++		/* Resizing exposes or covers underlying pane cells. */
++		if (lines != c->resource_lines || path_width != c->path_width) {
 +			c->resource_lines = lines;
++			c->path_width = path_width;
 +			server_redraw_client(c);
 +		} else
 +			c->flags |= CLIENT_REDRAWMENU;
@@ -2627,6 +2637,7 @@ index 462cd4e..0c8cbbf 100644
 +	if (c->preview_visible) {
 +		free(c->resource_text);
 +		c->resource_text = NULL;
++		c->path_width = 0;
 +		c->preview_visible = 0;
 +		server_redraw_client(c);
 +	}
