@@ -1,4 +1,6 @@
 """Local Codex projections. The Codex databases are opened read-only."""
+import base64
+from datetime import datetime
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
@@ -8,6 +10,141 @@ from pathlib import Path
 import sqlite3
 import threading
 import time
+
+
+@dataclass(frozen=True)
+class Account:
+    mode: str
+    email: str = ''
+    plan: str = ''
+    until: str = ''
+    account_id: str = field(default='', repr=False)
+    user_id: str = field(default='', repr=False)
+
+
+def token_claims(token):
+    # Local display hints only. Never use unverified claims for authorization.
+    if isinstance(token, str) and token.count('.') == 2:
+        try:
+            payload = token.split('.')[1]
+            claims = json.loads(base64.urlsafe_b64decode(payload + '=='))
+            if isinstance(claims, dict):
+                return claims
+        except (ValueError, RecursionError):
+            pass
+    return {}
+
+
+def account(home):
+    unknown = Account('账号未知')
+    try:
+        auth = json.loads((home / 'auth.json').read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return unknown
+    if not isinstance(auth, dict):
+        return unknown
+    if auth.get('auth_mode') == 'apikey' or auth.get('OPENAI_API_KEY'):
+        return Account('API Key')
+    tokens = auth.get('tokens')
+    if not isinstance(tokens, dict) or not (tokens.get('id_token') or tokens.get('access_token')):
+        return unknown
+    identity = token_claims(tokens.get('id_token'))
+    access = token_claims(tokens.get('access_token'))
+    email = identity.get('email')
+    profile = access.get('https://api.openai.com/profile')
+    if not email and isinstance(profile, dict):
+        email = profile.get('email')
+    if not isinstance(email, str) or not re.fullmatch(r'[^@\s]+@[a-zA-Z0-9.-]+', email):
+        email = ''
+    plan = until = user_id = account_id = ''
+    for claims in (identity, access):
+        info = claims.get('https://api.openai.com/auth')
+        if not isinstance(info, dict):
+            continue
+        account_id = account_id or info.get('chatgpt_account_id')
+        user_id = user_id or info.get('chatgpt_user_id') or info.get('user_id')
+        tier = info.get('chatgpt_plan_type')
+        if not plan and isinstance(tier, str) and re.fullmatch('[a-zA-Z0-9_-]{1,24}', tier):
+            plan = tier.replace('_', ' ').title()
+        end = info.get('chatgpt_subscription_active_until')
+        if not until and isinstance(end, str):
+            try:
+                until = datetime.fromisoformat(end.replace('Z', '+00:00')).astimezone().date().isoformat()
+            except (ValueError, OverflowError, OSError):
+                pass
+    if not (identity or access):
+        return unknown
+    return Account('ChatGPT', email, plan, until, tokens.get('account_id') or account_id, user_id)
+
+
+WEEK = 7 * 24 * 60
+FIVE_HOURS = 5 * 60
+
+
+@dataclass(frozen=True)
+class Quota:
+    remaining: float
+    reset: int
+
+
+def quota_snapshot(path, owner):
+    # Only consider events from this user in the selected ChatGPT workspace.
+    with path.open('rb') as stream:
+        meta = json.loads(stream.readline(512 * 1024)).get('payload', {})
+        if (meta.get('creator_account_id') != owner.account_id or
+                meta.get('creator_user_id') != owner.user_id):
+            return
+        start = stream.tell()
+        size = stream.seek(0, os.SEEK_END)
+        stream.seek(max(start, size - 512 * 1024))
+        for line in reversed(stream.readlines()):
+            if b'"rate_limits"' not in line or not line.startswith(b'{'):
+                continue
+            try:
+                event = json.loads(line)
+                payload = event.get('payload')
+                limits = payload.get('rate_limits')
+                if (event.get('type') != 'event_msg' or payload.get('type') != 'token_count'
+                        or limits.get('limit_id') != 'codex'):
+                    continue
+                plan = limits.get('plan_type')
+                if plan and owner.plan and plan.lower() != owner.plan.lower():
+                    continue
+                stamp = datetime.fromisoformat(event['timestamp'].replace('Z', '+00:00')).timestamp()
+                return stamp, limits
+            except (ValueError, KeyError, AttributeError, OverflowError, OSError):
+                continue
+
+
+def quotas(home, records, owner):
+    if not owner.account_id or not owner.user_id:
+        return {}
+    root = (home / 'sessions').resolve()
+    latest_snapshot = None
+    for row in records[:8]:
+        if not row.rollout:
+            continue
+        try:
+            path = Path(row.rollout).resolve()
+            if not path.is_relative_to(root) or path.suffix != '.jsonl':
+                continue
+            snapshot = quota_snapshot(path, owner)
+            if snapshot and (not latest_snapshot or snapshot[0] > latest_snapshot[0]):
+                latest_snapshot = snapshot
+        except (OSError, ValueError, AttributeError, RecursionError):
+            continue
+    result = {}
+    if latest_snapshot:
+        for key in ('primary', 'secondary'):
+            window = latest_snapshot[1].get(key)
+            if not isinstance(window, dict):
+                continue
+            minutes = window.get('window_minutes')
+            used, reset = window.get('used_percent'), window.get('resets_at')
+            if (minutes in (WEEK, FIVE_HOURS) and type(used) in (int, float) and 0 <= used <= 100
+                    and type(reset) is int and time.time() < reset <= time.time() + minutes * 60 + 300):
+                result[minutes] = Quota(100 - used, reset)
+    return result
 
 
 def latest(home, prefix):
@@ -103,7 +240,7 @@ def event_messages(home, row):
                                     order by rollout_ordinal desc""", (row.id, turn)):
             role, value = message(json.loads(raw))
             if role and role not in result and isinstance(value, str) and value.strip():
-                result[role] = ' '.join(value[:3000].split())
+                result[role] = value[:3000].rstrip()
                 if len(result) == 2:
                     break
         return result
@@ -313,7 +450,7 @@ def details(home, row):
                 pass
         for role, text in messages(db, home, row, preview=True):
             if role not in info:
-                info[role] = ' '.join(text[:3000].split())
+                info[role] = text[:3000].rstrip()
             if 'assistant' in info and 'user' in info:
                 break
     info.update(usage(home, row))

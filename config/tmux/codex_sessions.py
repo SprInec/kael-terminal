@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import date
 import codex_data as data
+import codex_markdown
 import curses
 import json
 from dataclasses import dataclass, replace
@@ -355,6 +356,8 @@ def wrap(text, columns):
 
 class Workspace:
     def __init__(self):
+        self.account = data.Account('账号未知')
+        self.quotas = {}
         self.projects = {}
         self.events = []
         self.options = {}
@@ -557,8 +560,11 @@ def detail_lines(ui, row, workspace, room, compact=False):
         if not text and title == '搜索命中':
             continue
         yield title, color
-        for line in wrap(text or '—', room):
-            yield line, ui.TEXT
+        if title == '搜索命中':
+            for line in wrap(text, room):
+                yield line, ui.TEXT
+        else:
+            yield from codex_markdown.render(text or '—', room, ui)
 
 
 def conversation(ui, row, workspace, room):
@@ -576,8 +582,7 @@ def conversation(ui, row, workspace, room):
                 pairs = list(data.messages(db, HOME, row, chronological=True))
         for role, text in pairs:
             lines.append(('你', ui.ACCENT) if role == 'user' else ('Codex', ui.MINT))
-            for paragraph in text.splitlines():
-                lines.extend((part, ui.TEXT) for part in wrap(paragraph or ' ', room))
+            lines.extend(codex_markdown.render(text, room, ui))
             lines.append(('', ui.DIM))
     except (OSError, sqlite3.Error, ValueError):
         lines.append(('暂时无法读取对话', ui.AMBER))
@@ -598,8 +603,12 @@ def put_match(put, y, x, text, style, size, query, ui):
     text = trim(text, size)
     put(y, x, text, style)
     if query:
-        for match in re.finditer(re.escape(query), text, re.I):
-            put(y, x + width(text[:match.start()]), match.group(), ui.SELECT_MATCH if style == ui.ACTIVE else ui.MATCH)
+        highlight(put, y, x, text, query, ui.SELECT_MATCH if style == ui.ACTIVE else ui.MATCH)
+
+
+def highlight(put, y, x, text, query, color):
+    for match in re.finditer(re.escape(query), text, re.I):
+        put(y, x + width(text[:match.start()]), match.group(), color)
 
 
 def state_color(ui, status):
@@ -731,6 +740,107 @@ def thread_column(display, ui, workspace, visible, index, focus, first, page, le
                     text, ui.SECONDARY if line else ui.INK, area - 4)
 
 
+def account_spans(account, room, mint, gold, ink, muted, rule):
+    """Prefer the full email over the provider label in narrow headers."""
+    email = safe(account.email).replace('|', '｜')
+    badge = ' '.join(filter(None, (account.mode, account.plan)))
+    end = '订阅至 ' + account.until if account.until else ''
+    if email:
+        available = room - width(email) - 5  # icon and middle dot
+        if end and account.plan and width(account.plan) + width(end) + 3 <= available:
+            available -= width(end) + 3
+        if width(badge) > available:
+            badge = account.plan
+        if not badge or width(badge) > available:
+            if width(email) <= room - 2:
+                yield '◉ ', mint
+                room -= 2
+            yield trim(email, room), ink
+            return
+    tone = muted if account.mode == '账号未知' else mint
+    yield '◉ ', tone
+    badge = trim(badge, room - 2)
+    yield badge, gold if account.plan else tone
+    room -= width(badge) + 2
+    if email:
+        yield ' · ', muted
+        yield email, ink
+        room -= width(email) + 3
+    if end and width(end) + 3 <= room:
+        yield ' │ ', rule
+        yield end, muted
+
+
+def quota_windows(owner):
+    if owner.mode != 'ChatGPT':
+        return ()
+    return (data.WEEK, data.FIVE_HOURS) if owner.plan.lower() == 'plus' else (data.WEEK,)
+
+
+def quota_spans(minutes, quota, room, ui, *, stacked=False):
+    weekly = minutes == data.WEEK
+    label = ('周剩余' if weekly else '5 小时剩余') if room >= 35 else ('周' if weekly else '5h')
+    if stacked and weekly and room >= 35:
+        label += ' ' * 4
+    valid = quota and quota.reset > time.time()
+    pct = f'{quota.remaining:.0f}%' if valid else '—'
+    tone = ui.DIM
+    if valid:
+        tone = (ui.CORAL if quota.remaining <= 10 else ui.AMBER if quota.remaining <= 25
+                else ui.JADE if weekly else ui.MINT)
+    reset = time.strftime('%m-%d %H:%M', time.localtime(quota.reset)) if valid else '—'
+    if stacked:
+        # Align the two rows even when only one window has a current sample.
+        short = reset[6:] if not weekly and valid else reset[:5]
+        options = ('  重置 ' + reset.ljust(11), ' ↻ ' + reset.ljust(11), ' ↻ ' + short.ljust(5))
+        suffix = next((s for s in options if width(label + s) + 9 <= room), '')
+        cells = room - width(label + suffix) - 6
+    else:
+        suffix = '  重置 ' + reset if room >= 35 else ' ↻ ' + reset
+        if room < 24:
+            suffix = ' ↻ ' + (reset[6:] if not weekly and valid else reset[:5])
+        if room < 16:
+            suffix = ''
+        cells = min(16, room - width(label + suffix) - 6)
+    yield label + ' ', ui.SECONDARY
+    if cells >= 3:
+        filled = round(cells * quota.remaining / 100) if valid else 0
+        yield '━' * filled, tone
+        yield '─' * (cells - filled) + ' ', ui.RULE
+    yield pct.rjust(4), tone
+    yield suffix, ui.SECONDARY if valid else ui.DIM
+
+
+def draw_account(put, ui, workspace, x, y, room, w, top):
+    owner = workspace.account
+    def line(row, col, spans):
+        for text, color in spans:
+            if text:
+                put(row, col, text, color)
+                col += width(text)
+
+    line(y, x, account_spans(owner, room, ui.MINT, ui.AMBER, ui.INK, ui.DIM, ui.RULE))
+    if owner.mode != 'ChatGPT' or top == 1:
+        return
+    windows = quota_windows(owner)
+    # Align meters with the identity when possible, otherwise use the free header row.
+    stacked = top == 4 and w < 80 and len(windows) == 2
+    if top == 4 and room >= 42 * len(windows):
+        y = 2
+    else:
+        room = min(w - 4, 52 * len(windows))
+        x, y = (w - room) // 2, top - 1 - int(stacked)
+    span = room if stacked else (room - 3 * (len(windows) - 1)) // len(windows)
+    for i, minutes in enumerate(windows):
+        if i and not stacked:
+            put(y, x - 2, '│', ui.RULE)
+        line(y, x, quota_spans(minutes, workspace.quotas.get(minutes), span, ui))
+        if stacked:
+            y += 1
+        else:
+            x += span + 3
+
+
 def draw(display, ui, cap, cwd, projects, project, focus, rows, items, visible, index,
          view, query, message, editing, workspace, copied=''):
     h, w = display.begin()
@@ -750,7 +860,7 @@ def draw(display, ui, cap, cwd, projects, project, focus, rows, items, visible, 
     workspace.right = right
     side = not expanded and right < w
     full = h >= 14 and w >= 44
-    top = 4 if full else 1
+    top = 4 if full else 2 if h >= 11 and w >= 38 and workspace.account.mode == 'ChatGPT' else 1
     uid = row.id if row and not focus and re.fullmatch(UUID, row.id) else ''
     detail = 5 if h >= 12 else 2
     bottom = h - detail
@@ -767,19 +877,30 @@ def draw(display, ui, cap, cwd, projects, project, focus, rows, items, visible, 
     workspace.resize_range = range(top + 1, bottom + 1)
 
     def header(elapsed):
+        wide = full and w >= 122
+        span = min(9, (w - 17) // 4)
         if full:
-            divider = ui.draw_logo(put, elapsed)
-            if w >= 54:
-                put(1, divider + 3, 'Codex Workspace', ink)
-                put(2, divider + 3, '项目与会话管理', ui.SECONDARY)
-            else:
-                put(1, divider + 2, 'Codex', ink)
-                put(2, divider + 2, '工作区', ui.SECONDARY)
+            # Drop the logo before clipping the account beside the title.
+            show_logo = w >= 80 and w >= len(ui.LOGO[0]) + 42 + width(workspace.account.email)
+            title = ui.draw_logo(put, elapsed) + 3 if show_logo else 2
+            put(1, title, 'Codex Workspace', ink)
+            if w >= 80:
+                put(2, title, '项目与会话管理', ui.SECONDARY)
+            put(1, title + 16, '│', rule)
+            x = title + 18
+            span = 7
+            end = w - 16 if w >= 80 else w - 2
+            if wide:
+                needed = 84 if workspace.account.plan.lower() == 'plus' else 42
+                identity = sum(width(text) for text, _ in account_spans(
+                    workspace.account, w, mint, gold, ink, muted, rule))
+                span = min(16, max(10, (w - x - max(needed, identity) - 2) // 4))
+                end = w - 4 * span - 2
+            draw_account(put, ui, workspace, x, 1, end - x, w, top)
         else:
-            put(0, 1, 'KAEL', accent)
-            put(0, 7, '╱  Codex', ink)
-        if full and w >= 94:
-            span = min(16, (w - 48) // 4)
+            room = w - 2 - (4 * span if span >= 5 else 0)
+            draw_account(put, ui, workspace, 1, 0, room, w, top)
+        if wide:
             for i, (mark, name, count, tone) in enumerate(stats):
                 x = w - span * (4 - i)
                 if i:
@@ -792,12 +913,10 @@ def draw(display, ui, cap, cwd, projects, project, focus, rows, items, visible, 
                     for col in range(x, x + span - 1):
                         workspace.stat_hits[y, col] = ('stat', name)
         else:
-            base = 48 if full and w >= 64 else 17 if not full else 8
-            cols = 2 if full and 64 <= w < 80 else 4
-            span = min(9, (w - base) // cols)
+            cols = 2 if full and w >= 80 else 4
             if span >= 5:
                 for i, (mark, name, count, tone) in enumerate(stats):
-                    x, y = w - span * (cols - i % cols), (1 + i // cols) if full and w >= 64 else 0
+                    x, y = w - span * (cols - i % cols), (1 + i // cols) if cols == 2 else 0
                     put(y, x, f'{mark} {count:02}', tone, span - 1)
                     for col in range(x, x + span - 1):
                         workspace.stat_hits[y, col] = ('stat', name)
@@ -884,7 +1003,15 @@ def draw(display, ui, cap, cwd, projects, project, focus, rows, items, visible, 
             workspace.scroll_limit = max(0, len(lines) - room)
             workspace.offset = min(workspace.offset, workspace.scroll_limit)
             for pos, (text, tone) in enumerate(lines[workspace.offset:workspace.offset + room], y + 1):
-                if isinstance(tone, tuple):
+                if isinstance(tone, list):
+                    x = right + 2
+                    for part, color in tone:
+                        if part:
+                            put(pos, x, part, color, w - 2 - x)
+                            x += width(part)
+                    if query:
+                        highlight(put, pos, right + 2, text, query, ui.MATCH)
+                elif isinstance(tone, tuple):
                     color, filled = tone
                     put(pos, right + 2, text[:filled], color)
                     put(pos, right + 2 + filled, text[filled:], rule)
@@ -1093,10 +1220,16 @@ def run_workspace(display, ui, cap, shortcuts, settings, client, session, initia
                 message = ''
         if now >= refresh:
             refresh = now + 1
+            owner = data.account(HOME)
+            if owner != workspace.account:
+                workspace.account = owner
+                workspace.quotas = {}
+                reload_at = 0
             if now >= reload_at:
                 reload_at = now + 5
                 try:
                     records = history(HOME, True)
+                    workspace.quotas = data.quotas(HOME, records, owner)
                     prefs = preferences()
                     workspace.projects = data.projects(STATE)
                     workspace.options = data.settings(STATE)
@@ -1492,7 +1625,13 @@ def run_workspace(display, ui, cap, shortcuts, settings, client, session, initia
                 message = str(exc)
 
 
-def preview(rows, columns, height):
+class PreviewPalette:
+    MINT, JADE, AMBER, CORAL = '#85e6bd', '#43d6a0', '#e4bd76', '#ff746c'
+    DIM = SECONDARY = '#a5bb8b'
+    RULE = '#48533e'
+
+
+def preview(rows, columns, height, account=None, quotas=None):
     room = max(16, min(60, columns - 6))
     limit = max(3, min(14, height - 3))
     active = [r for r in rows if r.live]
@@ -1500,8 +1639,9 @@ def preview(rows, columns, height):
     recent = sorted((r for r in rows if r.completed and not r.archived), key=lambda r: -r.completed)
     busy = sum(r.status == '执行中' for r in active)
     waiting = sum(r.status == '待确认' for r in active)
-    green, mint, muted, gold = '#b1e969', '#85e6bd', '#a5bb8b', '#e4bd76'
-    ink, rule, jade = '#dce5d3', '#48533e', '#43d6a0'
+    ui = PreviewPalette
+    green, mint, muted, gold = '#b1e969', ui.MINT, ui.DIM, ui.AMBER
+    ink, rule, jade = '#dce5d3', ui.RULE, ui.JADE
 
     def cell(value, size, colour, bold=False):
         label = trim(value, size)
@@ -1520,11 +1660,20 @@ def preview(rows, columns, height):
                  cell(f'◆ 待确认 {waiting}', room - 2 * third, gold if waiting else muted, bool(waiting))]
     else:
         lines = [cell(f'● {len(active)}  ▶ {busy}  ◆ {waiting}', room, mint)]
+    if account and limit >= 4:
+        lines.insert(0, ''.join(paint(label, tone, tone in (mint, gold))
+                                for label, tone in account_spans(account, room, mint, gold, ink, muted, rule)))
+        # Keep the counters, one task (especially approvals) and footer visible.
+        windows = quota_windows(account)[:max(0, limit - 4)]
+        for index, minutes in enumerate(windows, 1):
+            spans = quota_spans(minutes, (quotas or {}).get(minutes), room, ui, stacked=True)
+            lines.insert(index, ''.join(paint(text, tone, tone in (jade, mint, gold, ui.CORAL))
+                                        for text, tone in spans if text))
     notices = [r for r in rows if r.notice and not r.archived]
-    if notices and limit >= 6:
+    if notices and limit >= 6 and len(lines) <= limit - 3:
         done = sum(r.notice == '已完成' for r in notices)
         lines.append(cell(f'未读  ✓ {done} 完成   ! {len(notices) - done} 失败或中断', room, gold))
-    if active and limit >= 5:
+    if active and limit >= 5 and len(lines) <= limit - 3:
         lines.append(heading('在线任务'))
     # Reserve the footer, one line per visible job and a recent result.
     budget = limit - len(lines) - 1
@@ -1591,7 +1740,10 @@ if __name__ == '__main__':
                         record.completed = summaries[record.id][2]
             except sqlite3.Error:
                 pass
-            lines = preview(snapshot(records, preferences(), tasks), int(sys.argv[2]), int(sys.argv[3]))
+            owner = data.account(HOME)
+            quotas = data.quotas(HOME, records, owner)
+            lines = preview(snapshot(records, preferences(), tasks), int(sys.argv[2]), int(sys.argv[3]),
+                            owner, quotas)
         except (OSError, sqlite3.Error, ValueError, subprocess.SubprocessError):
             lines = ['暂时无法读取会话', '点击展开']
         print(int(time.time()), *lines, sep='|')

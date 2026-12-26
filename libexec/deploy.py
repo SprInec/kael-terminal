@@ -259,6 +259,7 @@ def config_files(headless, tabby_modules, tudo_official=False):
         "tmux/tmux.conf": HOME / ".tmux.conf",
         "tmux/status.conf": XDG_CONFIG / "tmux/status.conf",
         "tmux/independent-borders.conf": XDG_CONFIG / "tmux/independent-borders.conf",
+        "tmux/codex_markdown.py": XDG_CONFIG / "tmux/codex_markdown.py",
         "tmux/codex_data.py": XDG_CONFIG / "tmux/codex_data.py",
         "tmux/codex_sessions.py": XDG_CONFIG / "tmux/codex_sessions.py",
         "tmux/status.py": XDG_CONFIG / "tmux/status.py",
@@ -381,7 +382,7 @@ def apply(args):
         files = [file for file in files if file.target in handbook]
     elif args.only == "codex-sessions":
         targets = handbook | {XDG_CONFIG / "tmux" / name for name in
-                              ("status.py", "status.conf", "codex_sessions.py", "codex_data.py", "palette.py")}
+                              ("status.py", "status.conf", "codex_sessions.py", "codex_data.py", "codex_markdown.py", "palette.py")}
         targets.update(TABBY / "plugins/local/tabby-tmux-capsule-alignment" / name
                        for name in ("status-motion.js", "monitor-bars.js", "workspace-motion.js", "renderer.js"))
         files = [file for file in files if file.target in targets]

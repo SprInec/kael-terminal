@@ -1,3 +1,5 @@
+import base64
+import json
 import os
 from pathlib import Path
 import re
@@ -18,7 +20,149 @@ finally:
 UID = '01234567-1234-1234-1234-0123456789ab'
 
 
+class MarkdownTest(unittest.TestCase):
+    def render(self, text, room=60):
+        from types import SimpleNamespace
+        ui = SimpleNamespace(TEXT=1, MINT=2, STAT_BUSY=3, STAT_ON=4, DIM=5, SECONDARY=6,
+                             CAP=7, AMBER=8, JADE=9, RULE=10, ACCENT=11)
+        rows = list(browser.codex_markdown.render(text, room, ui))
+        for line, spans in rows:
+            self.assertEqual(line, ''.join(value for value, _ in spans))
+            self.assertLessEqual(status.width(line), room)
+        return rows
+
+    def test_markdown_blocks_and_inline(self):
+        rows = self.render('## 标题\n\n- [x] **完成** *强调* `code`\n> 引用\n1. [链接](https://example.org)')
+        self.assertEqual([line for line, _ in rows], [
+            '▌ 标题', '', '✓ 完成 强调 code', '│ 引用', '1. 链接 (https://example.org)'])
+        for span in [('完成', 3), ('强调', 8), ('code', 7)]:
+            self.assertIn(span, rows[2][1])
+
+    def test_code_is_literal_and_control_free(self):
+        rows = self.render('```python\n    # **注释**\n\tprint(1)\x1b\n```\n---', 24)
+        self.assertIn('python', rows[0][0])
+        self.assertEqual(rows[1][0], '│     # **注释**')
+        self.assertEqual(rows[2][0], '│     print(1)')
+        self.assertEqual(rows[-1][0], '─' * 24)
+
+    def test_tables_and_wrapping(self):
+        source = '| 名称 | 结果 |\n| :--- | ---: |\n| **中文** | `ok` |\n\n- [ ] ' + '长文本' * 8
+        for room in range(8, 60):
+            rows = self.render(source, room)
+            text = ''.join(line for line, _ in rows)
+            self.assertIn('中文', text)
+            self.assertIn('ok', text)
+            self.assertNotIn('**', text)
+            self.assertEqual(text.count('长'), 8)
+        self.assertIn('┼', rows[1][0])
+
+
 class SessionsTest(unittest.TestCase):
+    def test_account_preview_and_privacy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            auth = home / 'auth.json'
+            for invalid in (None, '{', '[]', '{"tokens":{"id_token":"a.!.b"}}'):
+                if invalid:
+                    auth.write_text(invalid)
+                self.assertEqual(browser.data.account(home).mode, '账号未知')
+            auth.write_text('{"OPENAI_API_KEY":"secret"}')
+            self.assertEqual(browser.data.account(home), browser.data.Account('API Key'))
+            claims = {'email': '#|private@example.org', 'https://api.openai.com/auth': {
+                'chatgpt_plan_type': 'plus', 'chatgpt_subscription_active_until': '2030-01-02T12:00:00'}}
+            token = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip('=')
+            auth.write_text(json.dumps({'tokens': {'id_token': f'a.{token}.b', 'refresh_token': 'secret'}}))
+            account = browser.data.account(home)
+            self.assertEqual(account.until, '2030-01-02')
+            self.assertEqual(account.email, '#|private@example.org')
+            spans = list(browser.account_spans(account, 60, 1, 2, 3, 4, 5))
+            self.assertEqual(spans[-2:], [(' │ ', 5), ('订阅至 2030-01-02', 4)])
+            for room in range(len(account.email) + 2, 61):
+                text = ''.join(s for s, _ in browser.account_spans(account, room, 1, 2, 3, 4, 5))
+                self.assertIn('＃｜private@example.org', text)
+                self.assertLessEqual(status.width(text), room)
+            rows = [browser.Thread(UID, '/tmp', '任务', target='%1', status='待确认', notice='已完成')]
+            for cols in (22, 36, 66):
+                for height in range(6, 19):
+                    lines = browser.preview(rows, cols, height, account)
+                    self.assertLessEqual(len(lines), height - 3)
+                    for line in lines:
+                        plain = re.sub(r'#\[[^]]*\]', '', line)
+                        self.assertNotRegex(plain, r'secret|[|#]')
+                        self.assertLessEqual(status.width(plain), cols - 6)
+            for value in ('ChatGPT Plus', '＃｜private@example.org', '2030-01-02'):
+                self.assertIn(value, lines[0])
+
+    def test_hover_quota_bars_and_task_priority(self):
+        data = browser.data
+        owner = data.Account('ChatGPT', 'demo@example.org', 'Plus')
+        quotas = {data.WEEK: data.Quota(78, 2000), data.FIVE_HOURS: data.Quota(7, 1300)}
+        rows = [browser.Thread(UID, '/tmp', '审批', status='待确认', target='%1', notice='已完成')]
+        with patch.object(browser.time, 'time', return_value=1000):
+            for columns in range(22, 67):
+                for height in (6, 7, 8, 9, 10, 20):
+                    lines = browser.preview(rows, columns, height, owner, quotas)
+                    self.assertLessEqual(len(lines), height - 3)
+                    for line in lines:
+                        self.assertLessEqual(status.width(re.sub(r'#\[[^]]*\]', '', line)), columns - 6)
+                    self.assertIn('◆ 待确认', ''.join(lines))
+                    self.assertIn('右键操作', lines[-1])
+                    if height >= 8:
+                        self.assertIn('78%', lines[1])
+                        self.assertIn('━', lines[1])
+                    if height >= 9:
+                        self.assertIn('7%', lines[2])
+                        self.assertIn('#ff746c', lines[2])
+            pro = data.Account('ChatGPT', plan='Pro')
+            self.assertNotIn('5 小时', ''.join(browser.preview([], 80, 24, pro, quotas)))
+            self.assertNotIn('周剩余', ''.join(browser.preview([], 80, 24, data.Account('API Key'), quotas)))
+        self.assertNotIn('78%', ''.join(browser.preview([], 80, 24, owner, quotas)))
+
+    def test_quota_windows_are_scoped_and_expire(self):
+        data = browser.data
+        owner = data.Account('ChatGPT', plan='Plus', account_id='a', user_id='u')
+        with tempfile.TemporaryDirectory() as temp, patch.object(data.time, 'time', return_value=1000):
+            home = Path(temp)
+            (home / 'sessions').mkdir()
+            rows = []
+            for index, (account, user, used) in enumerate([('a', 'u', 70), ('a', 'u', 30),
+                                                         ('a', 'v', 90), ('b', 'u', 100)]):
+                path = home / 'sessions' / f'{index}.jsonl'
+                rows.append(browser.Thread(UID, '/tmp', '', rollout=str(path)))
+                meta = {'payload': {'creator_account_id': account, 'creator_user_id': user}}
+                limits = {'limit_id': 'codex', 'primary': {'window_minutes': data.WEEK,
+                          'used_percent': used, 'resets_at': 2000},
+                          'secondary': {'window_minutes': data.FIVE_HOURS, 'used_percent': 10, 'resets_at': 999}}
+                event = {'type': 'event_msg', 'timestamp': f'1970-01-01T00:01:0{index}Z',
+                         'payload': {'type': 'token_count', 'rate_limits': limits}}
+                path.write_text(json.dumps(meta) + '\n' + json.dumps(event) + '\n{')
+            self.assertEqual(data.quotas(home, rows, owner), {data.WEEK: data.Quota(70, 2000)})
+            self.assertEqual(data.quotas(home, rows, data.Account('API Key')), {})
+
+    def test_quota_header_width_and_plan(self):
+        from types import SimpleNamespace
+        ui = SimpleNamespace(MINT=1, AMBER=2, INK=3, DIM=4, CORAL=5, JADE=6, RULE=7, SECONDARY=8)
+        ws = browser.Workspace()
+        data = browser.data
+        ws.quotas = {data.WEEK: data.Quota(40, 2000), data.FIVE_HOURS: data.Quota(9, 1200)}
+        with patch.object(browser.time, 'time', return_value=1000):
+            for w in range(44, 221):
+                for plan in ('Plus', 'Pro'):
+                    ws.account = data.Account('ChatGPT', 'alice@example.org', plan)
+                    cells = set()
+                    labels = []
+                    def put(y, x, label, color):
+                        labels.append(label)
+                        for col in range(x, x + status.width(label)):
+                            self.assertLess(col, w - 1)
+                            self.assertNotIn((y, col), cells)
+                            cells.add((y, col))
+                    browser.draw_account(put, ui, ws, 20, 1, w - 22, w, 4)
+                    text = ''.join(labels)
+                    self.assertIn('40%', text)
+                    self.assertEqual('9%' in text, plan == 'Plus')
+                    self.assertIn('重置', text)
+
     def test_index_is_read_only_and_filters_background_jobs(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)

@@ -1,5 +1,6 @@
 """Run with python3 tests/tmux-interaction.py /path/to/built/tmux."""
 from pathlib import Path
+import base64
 import os
 import json
 import runpy
@@ -128,6 +129,11 @@ with tempfile.TemporaryDirectory() as tmp:
     env.pop('TMUX', None)
     env.pop('NO_COLOR', None)  # Exercise the dashboard heat palette.
     env['PATH'] = tmp + os.pathsep + env['PATH']
+    claims = {'email': 'demo@example.org', 'https://api.openai.com/auth': {
+        'chatgpt_subscription_active_until': '2030-01-02T12:00:00',
+        'chatgpt_plan_type': 'plus', 'chatgpt_account_id': 'test-account', 'chatgpt_user_id': 'test-user'}}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip('=')
+    (root / 'auth.json').write_text(json.dumps({'tokens': {'id_token': f'header.{payload}.signature'}}))
     (root / 'btop').write_text('#!/bin/sh\npwd > "$HOME/launch-dir"\n')
     (root / 'btop').chmod(0o755)
     # Keep the child alive through Escape so only tmux can dismiss it.
@@ -337,7 +343,15 @@ with tempfile.TemporaryDirectory() as tmp:
         db.execute('create table threads(id, cwd, title, updated_at, archived, source, rollout_path, model, reasoning_effort)')
         (root / 'sessions').mkdir()
         rollout = root / 'sessions' / 'test.jsonl'
-        rollout.write_text(json.dumps({'type': 'event_msg', 'payload': {'type': 'token_count', 'info': {
+        reset = int(time.time()) + 3600
+        meta = {'type': 'session_meta', 'payload': {'creator_account_id': 'test-account',
+                                                    'creator_user_id': 'test-user'}}
+        limits = {'limit_id': 'codex', 'plan_type': 'plus',
+                  'primary': {'window_minutes': 300, 'resets_at': reset, 'used_percent': 27},
+                  'secondary': {'window_minutes': 10080, 'resets_at': reset, 'used_percent': 64}}
+        rollout.write_text(json.dumps(meta) + '\n' + json.dumps({
+            'timestamp': '2026-01-01T00:00:00Z', 'type': 'event_msg', 'payload': {
+            'type': 'token_count', 'rate_limits': limits, 'info': {
             'total_token_usage': {'total_tokens': 12345}, 'last_token_usage': {'total_tokens': 100},
             'model_context_window': 400}}}) + '\n')
         db.execute("insert into threads values(?,?,?,1234567890,0,'cli',?,'test-model','high')",
@@ -349,7 +363,7 @@ with tempfile.TemporaryDirectory() as tmp:
         db.execute('create table thread_items(thread_id, item_type, item_json, rollout_ordinal)')
         db.execute("insert into thread_turns values(?, 'turn', 'completed', 1,2,1000,1)", (uid,))
         for i, item in enumerate([{'type': 'userMessage', 'content': [{'text': 'preview-needle'}]},
-                                  {'type': 'agentMessage', 'text': 'preview-reply'}]):
+                                  {'type': 'agentMessage', 'text': '## preview-reply\n- [x] **渲染** `inline`\n```py\n    # sample\n```'}]):
             db.execute('insert into thread_items values(?,?,?,?)', (uid, item['type'], json.dumps(item), i))
         db.commit()
         db.close()
@@ -375,7 +389,10 @@ with tempfile.TemporaryDirectory() as tmp:
         wait_for(lambda rows: '全部项目' not in ''.join(rows))
         time.sleep(.35)
         mouse(35, pos)
-        wait_for(lambda rows: '会话概览' in ''.join(rows) and '待确认' in ''.join(rows))
+        wait_for(lambda rows: '会话概览' in ''.join(rows) and '待确认' in ''.join(rows)
+                 and 'demo@example.org' in ''.join(rows) and 'ChatGPT Plus' in ''.join(rows))
+        wait_for(lambda rows: all(label in ''.join(rows) for label in
+                                  ('周剩余', '36%', '5 小时剩余', '73%', '━━', time.strftime('%m-%d %H:%M', time.localtime(reset)))))
         if len(sys.argv) == 3:
             (Path(sys.argv[2]) / 'codex-hover.ansi').write_text(run('outer', 'capture-pane', '-p', '-e'))
         mouse(35, 30, 5)
@@ -386,6 +403,13 @@ with tempfile.TemporaryDirectory() as tmp:
         wait_for(lambda rows: '检查历史记录' in ''.join(rows) and '⣿' in ''.join(rows))
         if len(sys.argv) == 3:
             (Path(sys.argv[2]) / 'codex-detail.ansi').write_text(run('outer', 'capture-pane', '-p', '-e'))
+        wait_for(lambda rows: any('Codex Workspace' in row and 'ChatGPT Plus' in row and
+                                  'demo@example.org │ 订阅至 2030-01-02' in row for row in rows))
+        wait_for(lambda rows: all(label in ''.join(rows) for label in
+                                  ('周剩余', '36%', '5 小时剩余', '73%', time.strftime('%m-%d %H:%M', time.localtime(reset)))))
+        (root / 'auth.json').write_text(json.dumps({'OPENAI_API_KEY': 'dummy-secret'}))
+        wait_for(lambda rows: 'API Key' in ''.join(rows) and 'example.org' not in ''.join(rows))
+        assert 'dummy-secret' not in ''.join(screen())
         wait_for(lambda rows: any(uid in line for line in rows))
         y, line = next((i, text) for i, text in enumerate(screen(), 1) if uid in text)
         x = line.index(uid) + 12
@@ -403,6 +427,7 @@ with tempfile.TemporaryDirectory() as tmp:
             '会话详情', 'preview-needle', 'preview-reply', '12.3K', '25.0%', 'test-model')))
         if len(sys.argv) == 3:
             (Path(sys.argv[2]) / 'workspace.ansi').write_text(run('outer', 'capture-pane', '-p', '-e'))
+        wait_for(lambda rows: '▌ preview-reply' in ''.join(rows) and '## preview-reply' not in ''.join(rows))
         # Use pane coordinates, independent of wide CJK labels in screen text.
         px, py, pw = map(int, run('inner', 'display', '-p', '#{pane_left} #{pane_top} #{pane_width}').split())
         def click_cell(x, y):
@@ -435,7 +460,8 @@ with tempfile.TemporaryDirectory() as tmp:
         keys('b')
         wait_for(lambda rows: 'b 紧凑' in ''.join(rows))
         keys('z')
-        wait_for(lambda rows: '专注阅读' in ''.join(rows) and 'preview-reply' in ''.join(rows))
+        wait_for(lambda rows: '专注阅读' in ''.join(rows) and '✓ 渲染 inline' in ''.join(rows)
+                 and '│     # sample' in ''.join(rows))
         keys('Escape')
         wait_for(lambda rows: '会话详情' in ''.join(rows))
         keys('s', 'needle', 'Enter')
@@ -493,12 +519,15 @@ with tempfile.TemporaryDirectory() as tmp:
         wait_for(lambda rows: '本地归档' in ''.join(rows) and 'demo' in ''.join(rows))
         keys('a', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab')
         wait_for(lambda rows: 'demo' in ''.join(rows))
+        origin = run('inner', 'display-message', '-p', '#{window_id}')
         launcher = root / 'codex'
         launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/resumed"\n')
         launcher.chmod(0o755)
         keys('Enter')
         wait_for(lambda rows: (root / 'resumed').exists())
         assert (root / 'resumed').read_text().splitlines() == ['-C', str(config), 'resume', uid]
+        wait_for(lambda rows: '全部项目' not in ''.join(rows) and
+                 run('inner', 'display-message', '-p', '#{window_id}') == origin)
         keys('C-b', 'A')
         wait_for(lambda rows: 'demo' in ''.join(rows))
         keys('f')

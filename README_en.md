@@ -286,7 +286,11 @@ The bottom status line takes its accent from the active pane's base border. It s
 
 **Codex projects and sessions**　Click the Codex icon, use `Ctrl+B` followed by `Shift+A`, or search the palette for `Codex sessions`. The icon matches CPU and GPU. The number beside it counts foreground Codex panes on this server. `◆` signals pending confirmation, `▶` estimates running tasks including background work, and `✓` and `!` count threads with unread completions and failures or interruptions. Hover for 350 ms to preview activity. Canvas animates the icons and digits directly. Running tasks breathe softly, pending confirmations pulse faster, and new results brighten once.
 
-Click a dashboard count to filter, then click again or press `Esc` to clear. Today’s completions count distinct threads with a completed turn on the local calendar day. Percentages in hover previews estimate context usage.
+The hover preview and workspace header show the current Codex account. ChatGPT logins show the full login email, plan and subscription end date when available. API key logins show only the login method. These details come from the local `$CODEX_HOME/auth.json` and may be stale. Credentials stored in a system keyring may appear as “账号未知” (unknown account).
+
+The workspace shows the account beside `Codex Workspace`. Colored bars in the hover preview and workspace show remaining weekly capacity and local reset times. Plus accounts also show the five-hour window. The preview checks on hover and the workspace checks every five seconds. Both use the eight most recent local sessions for the latest Codex usage sample matching both the account and user. Data may lag. Missing or expired samples appear as `—`.
+
+Click a dashboard count to filter, then click again or press `Esc` to clear. Today’s completions count distinct threads with a completed turn on the local calendar day. The context percentage under a task estimates context usage.
 
 Wide layouts show projects, threads and details together. Drag column dividers to resize and scroll each column independently. Hover over a project for its path or over an ID for its copy affordance. Click to select, scroll to browse and double-click to open. Clicking a thread ID copies its full value to tmux and requests clipboard sync on terminals supporting OSC 52.
 
@@ -295,6 +299,7 @@ Wide layouts show projects, threads and details together. Drag column dividers t
 | Projects | `←` enters projects, `↑↓` selects, `→` returns to threads. `Space` collapses the project column and `o` changes its sort order |
 | Groups | Click group headings or press `c` to fold the current group. Recent projects include up to six non-favorites ranked by visits and thread activity |
 | Density | `b` switches between compact and two-line rows and saves the preference. Initially the layout adapts to available height |
+| Markdown | Recent messages, notification details and focus mode render headings, emphasis, lists, tasks, quotes, links, code blocks and tables. Narrow columns wrap automatically. Links display their label and destination as text |
 | Focus | `z` opens a full-width transcript. Scroll with arrows or page keys and return with `z` or `Esc` |
 | Favorites | `v` or `p` pins a project or thread. Favorite projects include all their threads. `r` sets a local alias, blank resets it |
 | Views | `Tab` cycles through all, live, locally archived, favorites, completed, notices and notification history. `g` groups by date |
