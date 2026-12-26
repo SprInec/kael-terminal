@@ -179,9 +179,29 @@ def local(state):
             db.execute('''create table if not exists notices(
                 home text, uid text, turn text, kind text, stamp int, unread int,
                 primary key(home, uid, turn))''')
+            db.execute('''create table if not exists trash(
+                home text, item text, batch text, stamp real, primary key(home, item))''')
             yield db
     finally:
         db.close()
+
+
+def trash_items(db, home):
+    return dict(db.execute('select item,batch from trash where home=? order by stamp desc', (str(home),)))
+
+
+def move_to_trash(home, state, batch, uids):
+    # A project batch contains the exact path and a snapshot of its session IDs.
+    # New sessions in the same directory must remain visible.
+    stamp = time.time()
+    with local(state) as db:
+        db.executemany('insert or ignore into trash values(?,?,?,?)',
+                       ((str(home), item, batch, stamp) for item in dict.fromkeys([batch, *uids])))
+
+
+def restore_trash(home, state, batch):
+    with local(state) as db:
+        db.execute('delete from trash where home=? and batch=?', (str(home), batch))
 
 
 def settings(state, key=None, value=None):
@@ -252,6 +272,7 @@ class Activity:
     notices: dict = field(default_factory=dict)
     muted: bool = False
     turns: dict = field(default_factory=dict)
+    trash: dict = field(default_factory=dict)
 
 
 def locked_writers(home, uids):
@@ -281,12 +302,16 @@ def poll(home, state):
     result = Activity()
     index = latest(home, 'state_')
     if not index or not latest(home, 'thread_history_'):
+        if (state / 'codex-sessions.sqlite').exists():
+            with local(state) as cache:
+                result.trash = trash_items(cache, home)
         return result
     now = int(time.time())
     scope = str(home)
     with local(state) as cache, projection(home) as db:
         if db is None:
             return result
+        result.trash = trash_items(cache, home)
         opts = dict(cache.execute('select key,value from settings'))
         result.muted = opts.get('mute') == '1'
         key = 'since:' + scope
@@ -317,7 +342,7 @@ def poll(home, state):
                               (scope, uid, turn, status, ended))
         result.notices = {uid: (kind, stamp) for uid, kind, stamp in cache.execute(
             'select uid,kind,stamp from notices where home=? and unread=1 and stamp>=? order by stamp',
-            (scope, now - 86400))}
+            (scope, now - 86400)) if uid not in result.trash or uid in result.active}
         if int(opts.get(key, now)) < now - 300:
             cache.execute('update settings set value=? where key=?', (str(now - 120), key))
             cache.execute('delete from notices where stamp<?', (now - 30 * 86400,))

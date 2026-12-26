@@ -241,7 +241,8 @@ def snapshot(records, prefs, tasks=None, results=None):
             if not row.live:
                 row.status = OUTCOMES.get((results or {}).get(row.id), row.notice or '历史')
         row.alias, row.pinned, row.archived = prefs.get(row.id, ('', row.pinned, False))
-    return sorted(rows.values(), key=lambda r: (r.status != '待确认', not r.pinned, not r.live, -r.updated))
+    visible = (r for r in rows.values() if r.live or not tasks or r.id not in tasks.trash)
+    return sorted(visible, key=lambda r: (r.status != '待确认', not r.pinned, not r.live, -r.updated))
 
 
 def open_thread(row, directory, client, session, fork=False):
@@ -358,6 +359,7 @@ class Workspace:
     def __init__(self):
         self.account = data.Account('账号未知')
         self.quotas = {}
+        self.trash = {}
         self.projects = {}
         self.events = []
         self.options = {}
@@ -451,7 +453,7 @@ class Workspace:
         return row.status == stat
 
     def folders(self, items, cwd):
-        latest = {cwd: 0}
+        latest = {} if cwd in self.trash else {cwd: 0}
         for r in items:
             latest[r.cwd] = max(latest.get(r.cwd, 0), r.updated)
         paths = sorted(latest, key=lambda p: -max(latest[p], self.visits.get(p, 0)))
@@ -1074,6 +1076,10 @@ def draw(display, ui, cap, cwd, projects, project, focus, rows, items, visible, 
         more = [('q', '退出'), ('H', '通知历史' if view == 5 else '返回通知'), ('R', '标为已读'), ('u', '全部已读'), ('m', '恢复提醒' if workspace.options.get('mute') == '1' else '静音')]
     if expanded:
         tips = [('z' if workspace.focus_mode else 'd', '返回列表'), ('Up', '上滚'), ('Down', '下滚'), ('f', '分叉'), ('Enter', action)]
+    if (focus and project) or (not focus and row and not row.live and re.fullmatch(UUID, row.id)):
+        more.insert(1, ('x', '删除项目' if focus else '删除会话'))
+    if workspace.trash:
+        more.insert(1, ('T', '回收站'))
     reserved = editing or message or (detail == 2 and uid)
     for dy, x, key, title in shortcut_positions(tips + more, cap, w, 1 if reserved else 2):
         put(h - 2 + dy, x, ' ' + key + ' ', accent)
@@ -1116,6 +1122,8 @@ def actions_for(row, project, focus, workspace):
                           ('取消收藏' if workspace.favorite(project) else '收藏项目', 'v'),
                           ('项目别名', 'r'), ('复制项目路径', 'path'), ('打开项目终端', 'terminal')])
         items.append(('项目排序', 'o'))
+        if project:
+            items.append(('删除项目', 'x'))
     elif row:
         identified = bool(re.fullmatch(UUID, row.id))
         if row.target or not row.background:
@@ -1129,25 +1137,88 @@ def actions_for(row, project, focus, workspace):
         items.extend([('复制项目路径', 'path'), ('打开项目终端', 'terminal')])
         if identified and not row.live:
             items.append(('还原会话' if row.archived else '本地归档', 'a'))
+            items.append(('删除会话', 'x'))
     else:
         items.append(('新建会话', 'n'))
     items.extend([('通知中心', 'i'), ('通知历史', 'H')])
+    if workspace.trash:
+        items.append(('回收站', 'T'))
     return items
 
 
-def context_menu(display, ui, cap, items, x, y):
+def deletion_target(rows, row, project, focus):
+    if focus:
+        if not project or not os.path.isabs(project):
+            raise ValueError('请先选择具体项目')
+        targets = [r for r in rows if r.cwd == project]
+        batch = project
+    else:
+        if not row or not re.fullmatch(UUID, row.id):
+            raise ValueError('请选择已识别的会话')
+        targets = [row]
+        batch = row.id
+    if any(r.live for r in targets):
+        raise ValueError('项目有在线会话，请先结束任务' if focus else '在线会话不能删除')
+    if any(not re.fullmatch(UUID, r.id) for r in targets):
+        raise ValueError('项目中有未识别的会话')
+    return batch, [r.id for r in targets]
+
+
+def confirm_deletion(display, ui, rows, row, project, focus):
+    batch, uids = deletion_target(rows, row, project, focus)
+    title = '删除项目' if focus else '删除会话'
+    target = project if focus else row.label
+    scope = f'该目录下全部 {len(uids)} 个会话（含归档）' if focus else f'{row.cwd}  ·  {row.id[:8]}'
+    h, w = display.size
+    cols = min(w - 2, 76)
+    details = list(wrap(target, cols - 4)) + list(wrap(scope, cols - 4))
+    details += list(wrap('移入面板回收站，保留项目文件和 Codex 原始记录', cols - 4))
+    if cols < 16 or len(details) + 4 > h:
+        raise ValueError('请放大面板后确认删除')
+    choice = context_menu(display, ui, lambda _: '', [('取消', 'cancel'), ('移入回收站', 'delete')],
+                          (w - cols) // 2, (h - len(details) - 4) // 2,
+                          title=title, details=details, width_limit=cols)
+    if choice != 'delete':
+        return False
+    if data.locked_writers(HOME, uids):
+        raise ValueError('会话正在使用，请稍后再试')
+    data.move_to_trash(HOME, STATE, batch, uids)
+    return True
+
+
+def restore_menu(display, ui, trash, records, prefs):
+    titles = {r.id: prefs.get(r.id, ('',))[0] or r.label for r in records}
+    items = []
+    for batch, count in Counter(trash.values()).items():
+        if os.path.isabs(batch):
+            label = f'项目  {count - 1} 个会话  {batch}'
+        else:
+            label = f'会话  {batch[:8]}  {titles.get(batch, batch)}'
+        items.append((safe(label), batch))
+    if not items:
+        raise ValueError('回收站为空')
+    h, w = display.size
+    return context_menu(display, ui, lambda _: '', items, max(0, (w - 76) // 2),
+                        max(0, (h - len(items) - 2) // 2), title='回收站 · 选择还原', width_limit=76)
+
+
+def context_menu(display, ui, cap, items, x, y, *, title='操作', details=(), width_limit=30):
     h, w = display.size
     if h < 5 or w < 18:
         return None
-    cols, page = min(w - 2, 30), min(h - 2, len(items))
-    x, y = max(0, min(x, w - cols - 1)), max(0, min(y, h - page - 2))
+    cols, page = min(w - 2, width_limit), min(h - 2 - len(details), len(items))
+    x = max(0, min(x, w - cols - 1))
+    y = max(0, min(y, h - page - len(details) - 2)) + len(details)
     index = 0
     original = display.frame if display.rgb else None
     while True:
         if display.rgb:
             display.frame = [runs.copy() for runs in original]
         start = max(0, min(index - page + 1, len(items) - page))
-        display.put(y, x, '╭─ 操作 ' + '─' * (cols - 9) + '╮', ui.ACCENT)
+        head = trim('╭─ ' + title + ' ', cols - 1)
+        display.put(y - len(details), x, head + '─' * (cols - width(head) - 1) + '╮', ui.ACCENT)
+        for pos, text in enumerate(details, y - len(details) + 1):
+            display.put(pos, x, '│ ' + text + ' ' * (cols - 3 - width(text)) + '│', ui.AMBER)
         for i, (label, key) in enumerate(items[start:start + page]):
             role = ui.ACTIVE if i + start == index else ui.INK
             hint = cap(key) if key not in ('copy-id', 'path', 'command', 'terminal') else ''
@@ -1259,7 +1330,8 @@ def run_workspace(display, ui, cap, shortcuts, settings, client, session, initia
                 try:
                     tasks = data.poll(HOME, STATE)
                 except (OSError, sqlite3.Error):
-                    tasks = data.Activity()
+                    tasks = data.Activity(trash=workspace.trash)
+                workspace.trash = tasks.trash
                 rows = snapshot(records, prefs, tasks, results)
                 try:
                     hints = data.live_hints(HOME, tasks.turns)
@@ -1489,6 +1561,27 @@ def run_workspace(display, ui, cap, shortcuts, settings, client, session, initia
                     message = str(exc)
                 continue
             key = {'Enter': '\n', 'Right': curses.KEY_RIGHT}.get(action, action)
+        if key in ('x', curses.KEY_DC, 'T'):
+            try:
+                if key == 'T':
+                    batch = restore_menu(display, ui, workspace.trash, records, prefs)
+                    if not batch:
+                        continue
+                    data.restore_trash(HOME, STATE, batch)
+                    message = '已还原项目' if os.path.isabs(batch) else '已还原会话'
+                else:
+                    if not confirm_deletion(display, ui, rows, row, project, focus):
+                        continue
+                    message = '已移入回收站  ·  ' + cap('T') + ' 还原'
+                refresh = reload_at = events_at = 0
+                workspace.expanded = workspace.focus_mode = False
+                workspace.offset, workspace.transcript = 0, None
+                last_click, chosen = None, ''
+                if focus or key == 'T':
+                    project, index = '', 0
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                message = str(exc)
+            continue
         if (workspace.expanded or workspace.focus_mode) and key == '\x1b':
             workspace.expanded = workspace.focus_mode = False
             workspace.offset = 0

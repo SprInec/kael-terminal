@@ -58,6 +58,49 @@ class MarkdownTest(unittest.TestCase):
 
 
 class SessionsTest(unittest.TestCase):
+    def test_delete_targets_and_live_protection(self):
+        one = browser.Thread(UID, '/work', 'first')
+        two = browser.Thread('1' + UID[1:], '/work', 'second', archived=True)
+        child = browser.Thread('2' + UID[1:], '/work/sub', 'third', target='%8')
+        rows = [one, two, child]
+        self.assertEqual(browser.deletion_target(rows, one, '/work', True), ('/work', [one.id, two.id]))
+        self.assertEqual(browser.deletion_target(rows, one, '/work', False), (UID, [UID]))
+        with self.assertRaises(ValueError):
+            browser.deletion_target(rows, one, '', True)
+        with self.assertRaises(ValueError):
+            browser.deletion_target(rows, child, '', False)
+        two.background = True
+        with self.assertRaises(ValueError):
+            browser.deletion_target(rows, one, '/work', True)
+        ws = browser.Workspace()
+        self.assertIn(('删除项目', 'x'), browser.actions_for(one, '/work', True, ws))
+        self.assertIn(('删除会话', 'x'), browser.actions_for(one, '', False, ws))
+        self.assertNotIn(('删除会话', 'x'), browser.actions_for(child, '', False, ws))
+
+    def test_trash_scoped_restore_and_new_sessions(self):
+        data = browser.data
+        one = browser.Thread(UID, '/work', 'first')
+        two = browser.Thread('1' + UID[1:], '/work', 'second')
+        new = browser.Thread('2' + UID[1:], '/work', 'new')
+        with tempfile.TemporaryDirectory() as temp, patch.object(browser, 'codex_panes', return_value={}):
+            home = Path(temp)
+            state = home / 'local'
+            data.move_to_trash(home, state, one.id, [one.id])
+            data.move_to_trash(home, state, '/work', [one.id, two.id])
+            tasks = data.poll(home, state)
+            ws = browser.Workspace()
+            ws.trash = tasks.trash
+            self.assertEqual(ws.folders([], '/work'), [''])
+            self.assertIn('/work', ws.folders([new], '/work'))
+            self.assertEqual(browser.snapshot([one, two, new], {}, tasks), [new])
+            self.assertEqual(data.poll(home / 'other', state).trash, {})
+            tasks.active[one.id] = 123
+            self.assertEqual(len(browser.snapshot([one, two], {}, tasks)), 1)
+            data.restore_trash(home, state, '/work')
+            self.assertEqual(data.poll(home, state).trash, {one.id: one.id})
+            data.restore_trash(home, state, one.id)
+            self.assertEqual(data.poll(home, state).trash, {})
+
     def test_footer_wraps_at_cell_boundary(self):
         pairs = [('Space', '项目栏'), ('q', '退出'), ('a', '归档/还原')]
         def layout(columns, rows=2):
@@ -335,6 +378,10 @@ class WorkspaceTest(unittest.TestCase):
             self.db.execute("update thread_turns set status='completed',completed_at=506,duration_ms=6000")
             self.db.commit()
             self.assertEqual(check().notices, {UID: ('completed', 506)})
+            data.move_to_trash(self.home, self.state, UID, [UID])
+            self.assertEqual(check().notices, {})
+            data.restore_trash(self.home, self.state, UID)
+            self.assertIn(UID, check().notices)
             data.mark_read(self.home, self.state, UID)
             self.assertEqual(check().notices, {})
             self.db.execute("insert into thread_turns values(?, 'b','failed',507,508,1000,2)", (UID,))
