@@ -116,3 +116,61 @@ class UsageTests(TestCase):
         self.assertIn('three', win.addstr.call_args.args[2])
         win.erase.assert_not_called()
         win.refresh.assert_called_once()
+
+    def test_selection_keeps_clicked_row_stable(self):
+        self.assertEqual(usage.list_start(8, 10, 100), 0)
+        self.assertEqual(usage.list_start(10, 10, 100), 1)
+        self.assertEqual(usage.list_start(50, 10, 100, 48), 48)
+        self.assertEqual(usage.list_start(3, 10, 5, 48), 0)
+
+    def test_signal_checks_identity_and_only_signals_test_child(self):
+        import os
+        import signal
+        import subprocess
+        from dataclasses import replace
+        if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
+            self.skipTest('Linux pidfd support needed')
+        actions = usage.actions
+        with self.assertRaises(ValueError):
+            actions.signal_process(actions.process_identity(Path('/proc') / str(os.getpid())), False)
+        for force in (False, True):
+            with subprocess.Popen(['sleep', '10']) as child:
+                try:
+                    identity = actions.process_identity(Path('/proc') / str(child.pid))
+                    with self.assertRaises(ValueError):
+                        actions.signal_process(replace(identity, started=-1), force)
+                    self.assertIsNone(child.poll())
+                    actions.signal_process(identity, force)
+                    self.assertEqual(child.wait(timeout=2), -signal.SIGKILL if force else -signal.SIGTERM)
+                finally:
+                    if child.poll() is None:
+                        child.terminate()
+
+    def test_trash_stale_file_directory_and_symlink(self):
+        import os
+        import shutil
+        if not shutil.which('gio'):
+            self.skipTest('gio not installed')
+        actions = usage.actions
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp, XDG_DATA_HOME=tmp + '/data'):
+            root = Path(tmp).resolve()
+            folder = root / 'folder'
+            folder.mkdir()
+            target = root / 'target'
+            target.write_text('test')
+            stale = actions.file_identity(target.lstat())
+            target.rename(folder / 'original')
+            target.write_text('replacement')
+            with self.assertRaises(ValueError):
+                actions.trash(target, stale)
+            with self.assertRaises(ValueError):
+                actions.trash(root, actions.file_identity(root.lstat()))
+            link = root / 'link'
+            link.symlink_to(target)
+            actions.trash(link, actions.file_identity(link.lstat()))
+            self.assertEqual(target.read_text(), 'replacement')
+            for item in (folder, target):
+                actions.trash(item, actions.file_identity(item.lstat()))
+                self.assertFalse(item.exists())
+            self.assertEqual((root / 'data/Trash/files/folder/original').read_text(), 'test')
+            self.assertEqual((root / 'data/Trash/files/target').read_text(), 'replacement')

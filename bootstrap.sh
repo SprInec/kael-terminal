@@ -67,7 +67,7 @@ packages=(ca-certificates curl git zsh zsh-autosuggestions zsh-syntax-highlighti
           python3 python3-psutil python3-tomli python3-yaml build-essential autoconf automake bison pkg-config patch
           libevent-dev libncurses-dev zlib1g-dev libpng-dev ncurses-bin ncurses-term
           file fd-find ripgrep jq tree unzip xz-utils util-linux
-          libdbus-1-dev openssh-client perl)
+          libdbus-1-dev libglib2.0-bin openssh-client perl)
 if (( desktop )); then
     packages+=(fontconfig fonts-liberation xclip wl-clipboard chafa)
 fi

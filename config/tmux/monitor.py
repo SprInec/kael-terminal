@@ -761,10 +761,15 @@ def btop_panel(kind):
         input('未找到 btop，请安装 btop 后重试。按 Enter 返回。')
         return 1
 
-    # btop groups disk graphs inside its memory box. Reserve the full width
-    # for that box on disk pages and on terminals too narrow for two boxes.
+    # btop 1.4.8 can emit "No boxes shown!" on a process-only mouse
+    # update without a CPU clock. Keep CPU below the main boxes when it fits.
     disk = kind == 'disk'
-    boxes = 'mem' if disk or shutil.get_terminal_size().columns < 80 else 'mem proc'
+    width, height = shutil.get_terminal_size()
+    boxes = 'mem'
+    if width >= 60 and height >= 18:
+        boxes += ' cpu'
+        if not disk and width >= 80 and height >= 24:
+            boxes += ' proc'
     with tempfile.TemporaryDirectory(prefix='kael-btop-') as directory:
         config = Path(directory) / 'btop'
         themes = config / 'themes'
@@ -772,6 +777,7 @@ def btop_panel(kind):
         (config / 'btop.conf').write_text(f'''color_theme = "Kael"
 theme_background = false
 shown_boxes = "{boxes}"
+cpu_bottom = true
 update_ms = 1000
 proc_sorting = "memory"
 proc_reversed = false

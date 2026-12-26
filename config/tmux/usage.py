@@ -1,10 +1,11 @@
-"""Read-only memory and disk attribution for the tmux status popups."""
+"""Memory and disk analysis for the tmux status popups."""
 from collections import defaultdict
 import curses
 from dataclasses import dataclass
 import os
 from pathlib import Path
 from queue import Empty, Queue
+import select
 import shutil
 import stat
 import subprocess
@@ -12,8 +13,13 @@ import sys
 from threading import Event, Thread
 import time
 
+import usage_actions as actions
+
 from monitor import (BLUE, DIM, EDGE, EMPTY_BAR, GOLD, MINT, TEXT,
                      cells, clean, clipped, palette)
+
+
+SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 
 
 @dataclass
@@ -22,6 +28,8 @@ class Item:
     size: int
     detail: str
     target: object = None
+    identity: object = None
+    meta: str | float = ''
 
 
 def amount(n):
@@ -36,18 +44,21 @@ def kib(path):
             for k, _, v in [line.partition(':')] if v.endswith(' kB')}
 
 
-def memory_items(proc=Path('/proc')):
+def memory_items(proc=Path('/proc'), stop=None):
     groups = defaultdict(list)
     estimated = skipped = 0
     for pid in proc.iterdir():
+        if stop and stop.is_set():
+            break
         if not pid.name.isdecimal():
             continue
         try:
             name = (pid / 'comm').read_text(errors='replace').rstrip('\n')
             try:
-                program = Path(os.readlink(pid / 'exe')).name
-            except OSError:
-                program = name
+                identity = actions.process_identity(pid)
+                program = Path(identity.executable).name
+            except (OSError, IndexError, ValueError):
+                identity, program = None, name
             try:
                 info = kib(pid / 'smaps_rollup')
                 size = info['Pss']
@@ -57,10 +68,12 @@ def memory_items(proc=Path('/proc')):
                 label = '≈RSS'
             if size:
                 estimated += label == '≈RSS'
-                groups[program].append(Item(f'PID {pid.name}  {name}', size, label))
+                groups[program].append(Item(f'PID {pid.name}  {name}', size, label, identity=identity,
+                                            meta=identity.executable if identity else '—'))
         except OSError:
             skipped += 1
-    items = [Item(name, sum(p.size for p in ps), f'{len(ps)} 进程', ps)
+    items = [Item(name, sum(p.size for p in ps), f'{len(ps)} 进程', ps,
+                  meta=ps[0].meta if all(p.meta == ps[0].meta for p in ps) else '多个路径')
              for name, ps in groups.items()]
     note = 'PSS 分摊共享页'
     if estimated:
@@ -81,9 +94,10 @@ def disk_items(path, output, stop):
         try:
             os.set_blocking(child.stdout.fileno(), False)
             while not stop.is_set():
+                if not select.select([child.stdout], [], [], .05)[0]:
+                    continue
                 chunk = child.stdout.read(65536)
                 if chunk is None:
-                    stop.wait(.08)
                     continue
                 if not chunk:
                     break
@@ -96,11 +110,13 @@ def disk_items(path, output, stop):
                     if entry == path:
                         continue
                     try:
-                        directory = stat.S_ISDIR(entry.lstat().st_mode)
+                        info = entry.lstat()
                     except OSError:
-                        directory = False
-                    batch.append(Item(entry.name, int(size), '目录' if directory else '文件',
-                                      entry if directory else None))
+                        continue
+                    directory = stat.S_ISDIR(info.st_mode)
+                    kind = '目录' if directory else '链接' if stat.S_ISLNK(info.st_mode) else '文件'
+                    batch.append(Item(entry.name, int(size), kind, entry if directory else None,
+                                      actions.file_identity(info), info.st_mtime))
                 if batch:
                     output.put(batch)
         finally:
@@ -112,7 +128,7 @@ def disk_items(path, output, stop):
 def scan(target, output, stop):
     try:
         if target is None:
-            items, note = memory_items()
+            items, note = memory_items(stop=stop)
             output.put(items)
         else:
             note = disk_items(target, output, stop)
@@ -309,11 +325,24 @@ def redraw_hover(win, styles, top, tiles, items, selected, total, old, new):
     win.refresh()
 
 
-def list_start(selected, page, count):
-    return min(max(0, selected - page // 2), max(0, count - page))
+def list_start(selected, page, count, start=0):
+    # Preserve row positions until the selection crosses the viewport edge.
+    return max(0, min(max(start, selected - page + 1), selected, count - page))
 
 
-def draw(win, attrs, styles, disk, target, items, selected, note, summary, mode, hovered=None, *, total):
+def metadata(item, disk, width):
+    if disk:
+        try:
+            return time.strftime('%Y-%m-%d  %H:%M', time.localtime(item.meta))
+        except (TypeError, ValueError, OverflowError, OSError):
+            return '—'
+    path = clean(item.meta)
+    if cells(path) > width:
+        return '…' + clipped(path[::-1], width - 1)[::-1]
+    return path
+
+
+def draw(win, attrs, styles, disk, target, items, selected, note, summary, mode, hovered=None, *, total, start=0, notice='', controls=None):
     h, w = win.getmaxyx()
     map_height = 0
     if total and h >= 15 and mode != 'list':
@@ -351,47 +380,56 @@ def draw(win, attrs, styles, disk, target, items, selected, note, summary, mode,
         put(1, x + cells(label) + 1, value, TEXT, True)
         x += cells(metric) + 4
     if not note:
-        note = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[int(time.monotonic() * 10) % 10] + '  正在扫描 · 当前结果'
-    put(2, 2, f'{len(items)} 项  ·  {note}', GOLD if '不完整' in note or '失败' in note else DIM)
-    bar = min(72, (w - 58) // 2) if w >= 78 else 0
-    right = w - 22 - bar
-    put(3, 2, '目录 / 文件' if disk else '程序 / 进程', DIM)
+        note = SPINNER[int(time.monotonic() * 10) % 10] + '  正在扫描 · 当前结果'
+    put(2, 2, notice or f'{len(items)} 项  ·  {note}', GOLD if notice or '不完整' in note or '失败' in note else DIM)
+    bar = min(74, w // 3) if w >= 78 else 0
+    percent_end = w - 3
+    bar_x = percent_end - 9 - bar
+    value_end = bar_x - 3 if bar else percent_end - 9
+    kind_x = value_end - 22
+    name_x = 9 if w >= 60 else 4
+    meta_x = kind_x // 2 if kind_x >= 54 else None
+    name_end = meta_x or (kind_x if w >= 55 else value_end - 10)
+    if w >= 60:
+        put(3, 2, '排名', DIM)
+    put(3, name_x, '目录与文件' if disk else '程序名称' if target is None else '进程名称', BLUE, True)
+    if meta_x:
+        put(3, meta_x, '修改时间' if disk else '程序路径', DIM)
     if w >= 55:
-        put(3, right - 11, '类型' if disk else '进程', DIM)
-    put(3, right + 3, '占用量', DIM)
-    put(3, right + 13, '占比', DIM)
+        put(3, kind_x, '类型' if disk else '进程数' if target is None else '统计方式', DIM)
+    put(3, value_end - 8, '占用量 ↓', BLUE, True)
+    put(3, percent_end - 4, '占比', DIM)
     if not items and note.startswith('扫描完成'):
         put(4, 2, '空目录', DIM)
     if bar:
-        put(3, right + 19, '相对最大项', DIM)
-    start = list_start(selected, page, len(items))
+        put(3, bar_x, '相对最大项', DIM)
+    start = list_start(selected, page, len(items), start)
     for rank in range(start, min(start + page, len(items))):
         item = items[rank]
-        style = styles[rank % (len(styles) - 1)][0]
+        marker = styles[rank % (len(styles) - 1)][0].marker
         y = 4 + rank - start
         active = rank == selected
-        marker = style.marker
         put(y, 2, '●' if active else '▪', ink=marker, bold=active)
         if w >= 60:
-            put(y, 4, f'{rank + 1:02}', ink=marker, bold=active)
-        left = 9 if w >= 60 else 4
-        prefix = '▸ ' if item.target else ''
-        label = prefix + clean(item.name)
-        space = right - (13 if w >= 55 else 2) - left
+            put(y, 4, f'{rank + 1:02}' if rank < 9999 else '…', ink=marker, bold=active)
+        label = ('▸ ' if item.target else '') + clean(item.name)
+        space = name_end - name_x - 2
         if cells(label) > space:
             label = clipped(label, space - 1) + '…'
-        put(y, left, label, ink=marker if active else attrs[TEXT], bold=active)
+        put(y, name_x, label, ink=marker if active else attrs[TEXT], bold=active)
+        if meta_x:
+            put(y, meta_x, metadata(item, disk, kind_x - meta_x - 2), DIM)
         if w >= 55:
-            put(y, right - 11, clipped(item.detail, 10), DIM, ink=marker if active else None)
+            put(y, kind_x, clipped(item.detail, 10), DIM, ink=marker if active else None)
         value = amount(item.size)
-        put(y, right + 9 - len(value), value, ink=marker, bold=active)
+        put(y, value_end - len(value), value, ink=marker, bold=active)
         pct = 100 * item.size / max(1, total)
         percent = '<0.1%' if 0 < pct < .05 else f'{pct:.1f}%'
-        put(y, right + 17 - len(percent), percent, ink=marker if active else None)
+        put(y, percent_end - len(percent), percent, ink=marker if active else None)
         if bar:
             ticks = max(int(item.size > 0), round(bar * item.size / max(1, items[0].size)))
-            put(y, right + 19, '━' * ticks, ink=marker, bold=True)
-            put(y, right + 19 + ticks, '─' * (bar - ticks), EMPTY_BAR)
+            put(y, bar_x, '━' * ticks, ink=marker, bold=True)
+            put(y, bar_x + ticks, '─' * (bar - ticks), EMPTY_BAR)
     if tiles:
         put(top - 1, 2, '▦  占用分布', MINT, True)
         put(top - 1, 15, '─' * (w - 31), EDGE)
@@ -399,14 +437,23 @@ def draw(win, attrs, styles, disk, target, items, selected, note, summary, mode,
         paint_map(win, styles, top, tiles, items, selected, total, hovered)
     if items:
         paint_detail(win, styles, tiles, items, selected, total, hovered)
-    hints = [('↑↓', '选择'), ('Enter', '展开'), ('←', '返回'), ('q', '退出'), ('r', '刷新')]
+    hints = [('Enter', '展开'), ('←', '返回')] if w >= 60 else [('q', '退出')]
+    if disk:
+        hints.append(('d', '回收站'))
+    elif target is not None:
+        hints.extend([('x', '结束'), ('X', '强制结束')])
+    if w >= 60:
+        hints.append(('q', '退出'))
+    hints.extend([('r', '刷新'), ('↑↓', '选择')])
     if disk:
         hints.extend([('/', '根目录'), ('~', '家目录'), ('.', '当前目录')])
     x = 2
     for key, action in hints:
         if x + cells(key + action) + 1 >= w - 1:
             break
-        put(h - 1, x, key, MINT, True)
+        if controls is not None and len(key) == 1:
+            controls.update({col: ord(key) for col in range(x, x + cells(key + action) + 1)})
+        put(h - 1, x, key, GOLD if key in ('x', 'X', 'd') else MINT, True)
         put(h - 1, x + cells(key) + 1, action, DIM)
         x += cells(key + action) + 4
     win.refresh()
@@ -419,25 +466,26 @@ def panel(win, disk):
     mode = 'both'
     curses.set_escdelay(40)
     hovered = None
-    curses.mousemask(curses.REPORT_MOUSE_POSITION | curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED |
+    curses.mouseinterval(0)
+    curses.mousemask(curses.REPORT_MOUSE_POSITION | curses.BUTTON1_PRESSED |
                      curses.BUTTON4_PRESSED | getattr(curses, 'BUTTON5_PRESSED', 0))
     win.timeout(100)
     origin = Path.cwd()
     target = Path('/') if disk else None
     stack = []
     stop = Event()
-    worker = None
-
-    def cancel():
-        stop.set()
-        if worker and disk:
-            worker.join(timeout=.5)
+    start = 0
+    last_click = None
+    notice = ''
+    completion = Queue()
+    pending = False
 
     def load():
-        nonlocal worker, output, stop, items, note, selected, summary
-        cancel()
+        nonlocal output, stop, items, note, selected, summary, start, last_click
+        stop.set()
         output, stop = Queue(), Event()
         items, note, selected = [], '', 0
+        start, last_click = 0, None
         if disk:
             try:
                 usage = shutil.disk_usage(target)
@@ -448,8 +496,7 @@ def panel(win, disk):
         else:
             mem = kib(Path('/proc/meminfo'))
             summary = (f"内存 {amount(mem['MemTotal'])}", f"可用 {amount(mem['MemAvailable'])}")
-        worker = Thread(target=scan, args=(target, output, stop), daemon=True)
-        worker.start()
+        Thread(target=scan, args=(target, output, stop), daemon=not disk).start()
 
     output = items = note = selected = summary = None
     measured = None
@@ -459,6 +506,15 @@ def panel(win, disk):
     sys.stdout.flush()
     try:
         while True:
+            if pending and not completion.empty():
+                success, message = completion.get_nowait()
+                pending = False
+                notice = clean(message)
+                if success:
+                    stack.clear()
+                    if not disk:
+                        target = None
+                    load()
             changed = False
             try:
                 while True:
@@ -479,12 +535,26 @@ def panel(win, disk):
             if changed or items is not measured:
                 total = sum(item.size for item in items)
                 measured = items
+            controls = {}
             page, tiles, top = draw(win, attrs, styles, disk, target, items, selected,
-                                    note, summary, mode, hovered, total=total)
-            win.timeout(-1 if note else 100)
-            next_poll = time.monotonic() + .1
+                                    note, summary, mode, hovered, total=total, start=start,
+                                    notice=notice, controls=controls)
+            start = list_start(selected, page, len(items), start)
+            polling = not note or pending
+            win.timeout(50 if polling else -1)
+            next_poll = time.monotonic() + .05
             while True:
                 key = win.getch()
+                if key == -1 and polling and output.empty() and completion.empty():
+                    # Don't re-sort or repaint a stationary view between batches.
+                    if not notice:
+                        try:
+                            win.addstr(2, 2 + cells(f'{len(items)} 项  ·  '),
+                                       SPINNER[int(time.monotonic() * 10) % 10], attrs[DIM])
+                            win.refresh()
+                        except curses.error:
+                            pass
+                    continue
                 if key != curses.KEY_MOUSE:
                     if key != -1:
                         hovered = None
@@ -498,9 +568,11 @@ def panel(win, disk):
                     hovered = None
                     break
                 rank = tile.rank if tile else None
-                if not note and time.monotonic() >= next_poll:
-                    hovered = rank
-                    break
+                if polling and time.monotonic() >= next_poll:
+                    next_poll = time.monotonic() + .05
+                    if not output.empty() or not completion.empty():
+                        hovered = rank
+                        break
                 if rank != hovered:
                     redraw_hover(win, styles, top, tiles, items, selected, total, hovered, rank)
                     hovered = rank
@@ -511,6 +583,10 @@ def panel(win, disk):
                     key = curses.KEY_UP
                 elif button & getattr(curses, 'BUTTON5_PRESSED', 0):
                     key = curses.KEY_DOWN
+                elif not button & curses.BUTTON1_PRESSED:
+                    continue
+                elif y == win.getmaxyx()[0] - 1 and x in controls:
+                    key = controls[x]
                 elif tile is not None:
                     if tile.rank < 0:
                         shown = {t.rank for t in tiles}
@@ -518,13 +594,50 @@ def panel(win, disk):
                         mode = 'list'
                     else:
                         selected = tile.rank
-                        if button & curses.BUTTON1_DOUBLE_CLICKED:
-                            key = 10
                 elif 4 <= y < 4 + min(page, len(items)):
-                    start = list_start(selected, page, len(items))
                     selected = start + y - 4
-                    if button & curses.BUTTON1_DOUBLE_CLICKED:
+                else:
+                    last_click = None
+                    continue
+                if key == curses.KEY_MOUSE and items:
+                    now = time.monotonic()
+                    hit = (x, y, id(items[selected]))
+                    if last_click and last_click[0] == hit and now - last_click[1] <= .4:
                         key = 10
+                        last_click = None
+                    else:
+                        last_click = (hit, now)
+            elif key != -1:
+                last_click = None
+            if not pending and key != -1:
+                notice = ''
+            if key in (ord('x'), ord('X'), ord('d'), curses.KEY_DC) and items and not pending:
+                item = items[selected]
+                force = key == ord('X')
+                if disk and key in (ord('d'), curses.KEY_DC):
+                    title, token = '移入回收站', 'YES'
+                    detail = f'{item.detail}  {amount(item.size)}  {str(target / item.name)!r}'
+                    warning = '目录将连同内容一起移入回收站。不会永久删除。'
+                elif not disk and key in (ord('x'), ord('X')):
+                    if target is None:
+                        notice = '请先按 Enter 展开程序，再选择单个 PID'
+                        continue
+                    if not item.identity:
+                        notice = '无法核实进程身份，操作已禁用'
+                        continue
+                    token = str(item.identity.pid)
+                    title = '强制结束 · SIGKILL' if force else '请求结束 · SIGTERM'
+                    detail = f'{clean(item.name)}  {amount(item.size)}  {item.meta!r}'
+                    warning = '强制结束无法保存数据。' if force else '未保存的数据可能丢失。'
+                else:
+                    continue
+                if actions.confirm(win, attrs, title, detail, warning, token):
+                    pending = True
+                    notice = '正在处理 · ' + clean(item.name)
+                    Thread(target=actions.perform, args=(disk, target, item, force, completion)).start()
+                else:
+                    notice = '已取消'
+                continue
             if key in (27, ord('q'), 3):
                 return
             if key == 9:
@@ -535,18 +648,18 @@ def panel(win, disk):
                 selected = max(0, selected - (page if key == curses.KEY_PPAGE else 1))
             elif key in (10, 13, curses.KEY_RIGHT) and items and items[selected].target:
                 item = items[selected]
-                stack.append((target, items, selected, note, summary))
+                stack.append((target, items, selected, note, summary, start))
                 if disk:
                     target = item.target
                     load()
                 else:
                     target = item.name
                     items = sorted(item.target, key=lambda p: p.size, reverse=True)
-                    selected = 0
+                    selected = start = 0
             elif key in (curses.KEY_LEFT, curses.KEY_BACKSPACE, 127, 8):
                 if stack:
-                    cancel()
-                    target, items, selected, note, summary = stack.pop()
+                    stop.set()
+                    target, items, selected, note, summary, start = stack.pop()
                     output = Queue()
                     if not note:
                         load()
@@ -565,7 +678,7 @@ def panel(win, disk):
     finally:
         sys.stdout.write('\033[?1003l')
         sys.stdout.flush()
-        cancel()
+        stop.set()
 
 
 if __name__ == '__main__':

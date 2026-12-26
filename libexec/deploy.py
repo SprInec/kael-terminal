@@ -266,6 +266,7 @@ def config_files(headless, tabby_modules, tudo_official=False):
         "tmux/status.py": XDG_CONFIG / "tmux/status.py",
         "tmux/monitor.py": XDG_CONFIG / "tmux/monitor.py",
         "tmux/usage.py": XDG_CONFIG / "tmux/usage.py",
+        "tmux/usage_actions.py": XDG_CONFIG / "tmux/usage_actions.py",
         "nvim/after/plugin/kael-keys.lua": XDG_CONFIG / "nvim/after/plugin/kael-keys.lua",
         "tmux/keyapps.py": XDG_CONFIG / "tmux/keyapps.py",
         "tmux/shortcuts.py": XDG_CONFIG / "tmux/shortcuts.py",
@@ -387,7 +388,7 @@ def apply(args):
         files = [file for file in files if file.target in handbook]
     elif args.only == "codex-sessions":
         targets = handbook | {XDG_CONFIG / "tmux" / name for name in
-                              ("status.py", "status.conf", "monitor.py", "usage.py", "codex_sessions.py",
+                              ("status.py", "status.conf", "monitor.py", "usage.py", "usage_actions.py", "codex_sessions.py",
                                "codex_data.py", "codex_markdown.py", "palette.py")}
         targets.update(TABBY / "plugins/local/tabby-tmux-capsule-alignment" / name
                        for name in ("status-motion.js", "monitor-bars.js", "workspace-motion.js", "renderer.js"))
@@ -399,13 +400,14 @@ def apply(args):
                    XDG_CONFIG / "kael-terminal/completion.zsh",
                    XDG_CONFIG / "nvim/after/plugin/kael-keys.lua",
                    *(XDG_CONFIG / "tmux" / name for name in
-                     ("palette.py", "monitor.py", "usage.py", "independent-borders.conf"))}
+                     ("palette.py", "monitor.py", "usage.py", "usage_actions.py", "independent-borders.conf"))}
         files = [file for file in files if file.target in targets]
     elif args.only == "tmux-sessionx":
         plugin_dir = DATA / "plugins/tmux-sessionx"
         files = [file for file in files if file.target == HOME / ".tmux.conf" or
                  file.target in handbook or
-                 file.target in (XDG_CONFIG / "tmux/palette.py", XDG_CONFIG / "tmux/monitor.py", XDG_CONFIG / "tmux/usage.py") or
+                 file.target in (XDG_CONFIG / "tmux/palette.py", XDG_CONFIG / "tmux/monitor.py", XDG_CONFIG / "tmux/usage.py",
+                                 XDG_CONFIG / "tmux/usage_actions.py") or
                  plugin_dir in file.target.parents]
     elif args.only in ("file-drop", "path-links"):
         plugin = TABBY / "plugins/local/tabby-tmux-capsule-alignment"

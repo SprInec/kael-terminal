@@ -167,3 +167,31 @@ test('usage tiles shade a complete rectangle even on partial repaint, bars stay 
         assert.equal(rects.length, count + 2);
     }
 });
+
+test('MEM and DSK table meters use one continuous rounded track and proportional fill', () => {
+    for (const ticks of [0, 1, 16, 33]) {
+        const header = '┌── MEM · 内存占用分析'.padEnd(101, '─') + '┐';
+        const row = ' '.repeat(56) + '━'.repeat(ticks) + '─'.repeat(33 - ticks) + '      50%';
+        const lines = [header, '', '', '', '', row, '', '', '└'];
+        const cell = glyph => ({ getChars: () => glyph, isInverse: () => false, isInvisible: () => false,
+            getFgColor: () => 0x85e6bd, isFgRGB: () => true, isBold: () => glyph === '━' });
+        const buffer = { type: 'alternate', viewportY: 0, getLine: y => ({
+            translateToString: (_, a, b) => lines[y]?.slice(a, b),
+            getCell: x => cell(lines[y]?.[x])
+        }) };
+        const term = { rows: lines.length, cols: 102, buffer: { active: buffer } };
+        const paths = [];
+        const ctx = { save() {}, restore() {}, beginPath() {}, fill() {},
+            roundRect(...args) { paths.push(args); }, createRadialGradient: assert.fail,
+            createLinearGradient() { return { addColorStop() {} }; } };
+        const layer = { _ctx: ctx, _drawBackground() {}, _drawChars: assert.fail };
+        const dims = { device: { cell: { width: 8, height: 25 } }, css: { cell: { height: 25 } } };
+        withMonitorBars(term, layer, dims, () => {
+            layer._drawBackground(0, 8);
+            for (let i = 56; i < 89; i++) layer._drawChars(cell(row[i]), i, 5);
+        });
+        assert.deepEqual(paths[0], [448, 135, 264, 5, 2.5]);
+        assert.equal(paths.length, ticks ? ticks === 1 ? 2 : 3 : 1);
+        if (ticks) assert.deepEqual(paths[1], [448, 135, 8 * ticks, 5, 2.5]);
+    }
+});

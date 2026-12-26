@@ -303,6 +303,11 @@ with tempfile.TemporaryDirectory() as tmp:
             if icon == '':
                 keys('.')
                 wait_for(lambda rows: '占用分布' in ''.join(rows) and '扫描完成' in ''.join(rows))
+                assert '修改时间' in ''.join(screen())
+                keys('d')
+                wait_for(lambda rows: '输入 YES' in ''.join(rows))
+                keys('Escape')
+                wait_for(lambda rows: '已取消' in ''.join(rows))
                 keys('Tab')
                 wait_for(lambda rows: sum('━' in row for row in rows) == 1)
                 keys('Tab')
@@ -336,18 +341,27 @@ with tempfile.TemporaryDirectory() as tmp:
             keys('q')
             wait_for(lambda rows: title not in ''.join(rows))
         if shutil.which('btop'):
+            run('outer', 'resize-window', '-y', '43')
+            wait_for(lambda rows: len(rows) == 43 and 'MEM' in rows[-1])
             for icon, title, marker in [('', '内存监控', 'memory'), ('', '磁盘监控', 'IO%')]:
                 pos = screen()[-1].index(icon) + 2
-                mouse(2, pos)
-                mouse(2, pos, final='m')
+                mouse(2, pos, 43)
+                mouse(2, pos, 43, 'm')
                 wait_for(lambda rows: title in ''.join(rows) and marker in ''.join(rows))
+                for event in (65, 0, 64):
+                    mouse(event, 180, 12)
+                    if event == 0:
+                        mouse(0, 180, 12, 'm')
+                    time.sleep(.18)
+                    frame = ''.join(screen())
+                    assert 'No boxes shown' not in frame and marker in frame
                 if icon == '':
                     keys('i')
                     wait_for(lambda rows: any('Free:' in row[135:] for row in rows))
                 keys('q')
                 wait_for(lambda rows: title not in ''.join(rows))
             assert not (root / 'btop/btop.conf').exists()
-        run('outer', 'resize-window', '-x', '205')
+        run('outer', 'resize-window', '-x', '205', '-y', '24')
         wait_for(lambda rows: 'CPU' in rows[-1] and len(rows[-1]) <= 205)
 
         def check_popup_drag():

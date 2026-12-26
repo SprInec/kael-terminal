@@ -277,6 +277,52 @@ function shadeUsage(ctx, tiles, width, height, first, last) {
     }
 }
 
+// Match the right-aligned table in usage.py. Paint the whole track once,
+// including zero values, so fractional device scales leave no seams.
+function usageMeter(buffer, bounds, row, col, cell, layer, width, height) {
+    const columns = bounds.right - bounds.left - 1;
+    if (columns < 78 || row < bounds.top + 5 || row >= bounds.bottom - 2) return null;
+    const count = Math.min(74, Math.floor(columns / 3));
+    const end = bounds.right - 12, start = end - count;
+    if (col !== start) return null;
+    const line = buffer.getLine(buffer.viewportY + row);
+    if (line?.getCell(bounds.right - 4)?.getChars() !== '%') return null;
+    let ticks = 0;
+    while (ticks < count && line.getCell(start + ticks)?.getChars() === '━') ticks++;
+    if (ticks < count && line.getCell(start + ticks)?.getChars() !== '─') return null;
+    const ctx = layer._ctx;
+    if (!ctx.roundRect) return null;
+    const fg = cell.getFgColor();
+    const color = cell.isFgRGB() ? '#' + fg.toString(16).padStart(6, '0') :
+        layer._themeService?.colors?.ansi?.[fg]?.css;
+    if (ticks && !color) return null;
+    const x = Math.round(start * width), span = Math.round(end * width) - x;
+    const weight = Math.max(3, Math.round(height * .20));
+    const y = Math.round((row + .5) * height - weight / 2);
+    function pill(length, fill) {
+        ctx.beginPath();
+        ctx.roundRect(x, y, length, weight, Math.min(weight, length) / 2);
+        ctx.fillStyle = fill;
+        ctx.fill();
+    }
+    ctx.save();
+    try {
+        pill(span, 'rgba(153,172,165,.15)');
+        if (ticks) {
+            const length = Math.round((start + ticks) * width) - x;
+            pill(length, color);
+            if (ticks > 1) {
+                const light = ctx.createLinearGradient(x, y, x + length, y);
+                light.addColorStop(0, 'rgba(12,27,40,.20)');
+                light.addColorStop(.8, 'rgba(255,255,255,0)');
+                light.addColorStop(1, 'rgba(255,255,255,.15)');
+                pill(length, light);
+            }
+        }
+    } finally { ctx.restore(); }
+    return end;
+}
+
 function withMonitorBars(term, layer, dimensions, draw) {
     const buffer = term.buffer.active;
     const { width, height } = dimensions.device.cell;
@@ -303,8 +349,19 @@ function withMonitorBars(term, layer, dimensions, draw) {
         };
     }
     const meters = new Map();
+    let meterRow = -1, meterEnd = -1, meterStart = -1;
     layer._drawChars = function (cell, col, row) {
         const glyph = cell.getChars();
+        if (usage && (glyph === '━' || glyph === '─')) {
+            if (row === meterRow && col >= meterStart && col < meterEnd) return;
+            const end = usageMeter(buffer, usage, row, col, cell, layer, width, height);
+            if (end !== null) {
+                meterRow = row;
+                meterStart = col;
+                meterEnd = end;
+                return;
+            }
+        }
         if ((glyph === '│' || glyph === '─' || glyph === '┬' || glyph === '┴') && cell.isFgRGB?.() && cell.getFgColor() === 0x48533e) {
             if (codex === undefined) codex = monitorBounds(term, buffer, codexTitle);
             if (codex && col > codex.left + 1 && col < codex.right - 1 &&
