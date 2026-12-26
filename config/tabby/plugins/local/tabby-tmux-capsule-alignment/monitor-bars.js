@@ -110,13 +110,35 @@ function drawContextMeter(ctx, meter, row, width, height) {
 
 // Confine the fading strokes to the workspace. Never replace the frame or
 // rule characters inside a conversation, file name or another application.
-function divider(ctx, col, row, bounds, width, height, glyph) {
+function divider(ctx, col, row, bounds, width, height, glyph, buffer) {
     const x = Math.round((col + 0.5) * width);
     const y = Math.round((row + 0.5) * height);
     const weight = Math.max(1, Math.round(height / 26));
+    const top = bounds.top + 6, bottom = bounds.bottom - 5;
+    // Check both ends even during partial repaints, without matching text in the transcript.
+    const split = glyph !== '─' && row >= top && row <= bottom &&
+        buffer.getLine(buffer.viewportY + top)?.getCell(col)?.getChars() === '┬' &&
+        buffer.getLine(buffer.viewportY + bottom)?.getCell(col)?.getChars() === '┴';
+    const join = split && ((glyph === '┬' && row === top) || (glyph === '┴' && row === bottom));
+    if (!join && glyph !== '─' && glyph !== '│') return false;
     const vertical = glyph === '│';
     const metric = vertical && (row === bounds.top + 2 || row === bounds.top + 3);
-    const low = vertical ? (metric ? bounds.top + 2 : bounds.top + 6) * height : (bounds.left + 1) * width;
+    const left = Math.round(col * width), right = Math.round((col + 1) * width);
+    const start = Math.round(row * height), end = Math.round((row + 1) * height);
+    const dx = x - Math.floor(weight / 2), dy = y - Math.floor(weight / 2);
+    // Draw all three arms on the same pixel grid as the surrounding rules.
+    // Native box glyphs can be one pixel off at odd cell sizes.
+    if (split) {
+        ctx.save();
+        ctx.fillStyle = '#58674c';
+        if (join) ctx.fillRect(left, dy, right - left, weight);
+        const from = glyph === '┬' ? dy + weight : start;
+        const to = glyph === '┴' ? dy : end;
+        ctx.fillRect(dx, from, weight, to - from);
+        ctx.restore();
+        return true;
+    }
+    const low = vertical ? (metric ? bounds.top + 2 : top) * height : (bounds.left + 1) * width;
     const high = vertical ? (metric ? bounds.top + 4 : bounds.bottom - 5) * height : bounds.right * width;
     if (high <= low || (vertical && (y < low || y > high))) return false;
     const gradient = vertical ? ctx.createLinearGradient(x, low, x, high) : ctx.createLinearGradient(low, y, high, y);
@@ -126,8 +148,8 @@ function divider(ctx, col, row, bounds, width, height, glyph) {
     gradient.addColorStop(1, 'rgba(72,83,62,0)');
     ctx.save();
     ctx.fillStyle = gradient;
-    if (vertical) ctx.fillRect(x - Math.floor(weight/2), row * height, weight, height);
-    else ctx.fillRect(col * width, y - Math.floor(weight/2), width, weight);
+    if (vertical) ctx.fillRect(dx, start, weight, end - start);
+    else ctx.fillRect(left, dy, right - left, weight);
     ctx.restore();
     return true;
 }
@@ -142,10 +164,10 @@ function withMonitorBars(term, layer, dimensions, draw) {
     const meters = new Map();
     layer._drawChars = function (cell, col, row) {
         const glyph = cell.getChars();
-        if ((glyph === '│' || glyph === '─') && cell.isFgRGB?.() && cell.getFgColor() === 0x48533e) {
+        if ((glyph === '│' || glyph === '─' || glyph === '┬' || glyph === '┴') && cell.isFgRGB?.() && cell.getFgColor() === 0x48533e) {
             if (codex === undefined) codex = monitorBounds(term, buffer, codexTitle);
             if (codex && col > codex.left + 1 && col < codex.right - 1 &&
-                row > codex.top && row < codex.bottom && divider(layer._ctx, col, row, codex, width, height, glyph)) return;
+                row > codex.top && row < codex.bottom && divider(layer._ctx, col, row, codex, width, height, glyph, buffer)) return;
         }
         if ((glyph === '╺' || glyph === '━' || glyph === '╸') &&
             !cell.isInverse() && !cell.isInvisible()) {

@@ -58,6 +58,38 @@ class MarkdownTest(unittest.TestCase):
 
 
 class SessionsTest(unittest.TestCase):
+    def test_footer_wraps_at_cell_boundary(self):
+        pairs = [('Space', '项目栏'), ('q', '退出'), ('a', '归档/还原')]
+        def layout(columns, rows=2):
+            return list(browser.shortcut_positions(pairs, str, columns, rows))
+        self.assertEqual([y for y, *_ in layout(60)], [0, 0, 0])
+        self.assertEqual([y for y, *_ in layout(40)], [0, 0, 0])
+        self.assertEqual([y for y, *_ in layout(30)], [0, 0, 1])
+        self.assertEqual(layout(30, 1), layout(30)[:2])
+        for columns in range(18, 60):
+            for _, x, key, title in layout(columns):
+                self.assertLess(x + status.width(key + title) + 3, columns)
+
+    def test_project_dot_keeps_selection_background(self):
+        from types import SimpleNamespace
+        import runpy
+        ui = SimpleNamespace(**runpy.run_path(str(Path(browser.__file__).parents[2] / 'bin/kael_ui.py')))
+        ws = browser.Workspace()
+        ws.cwd = '/work'
+        ws.groups = [('最近访问', ['/work'])]
+        for state in ('在线', '执行中', '待确认'):
+            rows = [browser.Thread(UID, ws.cwd, '测试', status=state, target='%1')]
+            for project in ('', ws.cwd):
+                dots = []
+                def put(y, x, text, style, *args):
+                    if text == '●':
+                        dots.append(style)
+                browser.project_column(SimpleNamespace(put=put), ui, ws, [], project, False,
+                                       rows, 0, 10, 35, {}, '')
+                self.assertEqual(len(dots), 1)
+                self.assertEqual(ui.COLORS[dots[0]], ui.COLORS[browser.state_color(ui, state)])
+                self.assertEqual(ui.BACKGROUNDS.get(dots[0]), ui.HIGHLIGHT if project else None)
+
     def test_account_preview_and_privacy(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)

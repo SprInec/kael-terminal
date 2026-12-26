@@ -92,3 +92,39 @@ test('temporary animations restore the native canvas and honor reduced motion', 
     assert.equal(tick, null);
     assert.equal(attachWorkspaceMotion(term, {statusMotion:false}), undefined);
 });
+
+test('moving or resizing a workspace never replays its opening animation', () => {
+    const {term, write} = grid();
+    let now = 0, tick, fades = 0;
+    const ctx = {canvas: {}, clearRect() {}, drawImage() {}, save() {}, restore() {},
+        beginPath() {}, rect() { fades++; }, clip() {}};
+    const win = {matchMedia: () => ({matches: false}), performance: {now: () => now},
+        requestAnimationFrame: cb => { tick = cb; return 1; }, cancelAnimationFrame: () => { tick = null; }};
+    term.element = {ownerDocument: {defaultView: win, createElement: () => ({getContext: () => ctx})}};
+    const motion = attachWorkspaceMotion(term);
+    function render() {
+        motion.restore();
+        motion.update({_ctx: ctx}, {device: {cell: {width: 8.4, height: 24.5}}}, 0, 31);
+        now += 30;
+    }
+    render();
+    assert.ok(tick);
+    write(150, 0, '┐');
+    render();
+    assert.equal(tick, null);
+    write(0, 0, '  ┌── Codex · 项目与会话');
+    write(2, 31, '└');
+    write(150, 0, '  ┐');
+    render();
+    write(31, 2, '               ');
+    render();
+    write(31, 2, 'Codex Workspace');
+    render();
+    assert.equal(fades, 1);
+    assert.equal(tick, null);
+    now += 300;
+    write(96, 2, '● 04');
+    render();
+    assert.ok(tick, 'counter animation resumes after resizing');
+    motion.dispose();
+});

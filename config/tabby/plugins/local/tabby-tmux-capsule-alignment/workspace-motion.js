@@ -129,7 +129,7 @@ function attachWorkspaceMotion(term, settings = {}) {
     const doc = term.element?.ownerDocument, win = doc?.defaultView;
     if (!win || settings.enabled === false || settings.statusMotion === false) return;
     const reduced = win.matchMedia('(prefers-reduced-motion: reduce)');
-    let current, frame, painted = false, jobs = [];
+    let current, frame, painted = false, jobs = [], quietUntil = 0;
     function restore() {
         if (!painted) return;
         const { ctx, image, x, y, sourceWidth, sourceHeight } = current;
@@ -209,13 +209,22 @@ function attachWorkspaceMotion(term, settings = {}) {
         if (current && (first > current.info.bottom || last < current.info.top) && !jobs.length) return;
         const bounds = monitorBounds(term, buffer, codexTitle);
         const info = bounds && layout(term, buffer, bounds);
-        if (!info) return reset();
-        const x = info.left * cw, y = info.top * ch;
-        const width = (info.right - info.left + 1) * cw, height = (info.bottom - info.top + 1) * ch;
-        if (current && (current.x !== x || current.y !== y || current.image.width !== width ||
-            current.image.height !== height || current.ctx !== ctx)) reset();
         const now = win.performance.now();
-        const newJobs = transitions(current?.info, info);
+        // During a drag tmux can repaint the frame and body separately.
+        // Discard stale snapshots without replaying the opening fade.
+        if (!info) {
+            if (current) quietUntil = now + times.open;
+            return reset();
+        }
+        const x = info.left * cw, y = info.top * ch;
+        const width = Math.round((info.right - info.left + 1) * cw);
+        const height = Math.round((info.bottom - info.top + 1) * ch);
+        if (current && (current.x !== x || current.y !== y || current.image.width !== width ||
+            current.image.height !== height || current.ctx !== ctx || current.cw !== cw || current.ch !== ch)) {
+            if (current.info.hover === info.hover) quietUntil = now + times.open;
+            reset();
+        }
+        const newJobs = now < quietUntil ? [] : transitions(current?.info, info);
         if (current && (current.info.split !== info.split || current.info.detail !== info.detail)) jobs = [];
         if (newJobs.length) {
             if (info.menu || newJobs.some(j => j.type === 'sidebar')) jobs = [];

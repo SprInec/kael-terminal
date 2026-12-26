@@ -664,7 +664,8 @@ def project_column(display, ui, workspace, projects, project, focus, items, firs
         size = span - 11 - len(count)
         put_match(put, y, 5, trim(safe(name or '全部项目'), size, tail=True), style, size, query, ui)
         if path in states:
-            put(y, span - len(count) - 5, '●', state_color(ui, states[path]))
+            tone = state_color(ui, states[path])
+            put(y, span - len(count) - 5, '●', ui.SELECTED_DOTS.get(tone, ui.ACTIVE) if chosen else tone)
         put(y, span - 2 - len(count), count, style if chosen else ui.DIM)
     thumb(display, ui, workspace, 'projects', span - 1, first, start, len(entries), page)
 
@@ -839,6 +840,25 @@ def draw_account(put, ui, workspace, x, y, room, w, top):
             y += 1
         else:
             x += span + 3
+
+
+def shortcut_positions(pairs, cap, columns, rows):
+    labels = [(cap(key), title) for key, title in pairs]
+    sizes = [width(key) + width(title) + 3 for key, title in labels]
+    # Tighten the gaps only when doing so saves a whole row.
+    gaps = len(labels) - 1
+    spare = columns - 3 - sum(sizes)
+    gap = 1 if gaps <= spare < 2 * gaps else 2
+    x, y = 2, 0
+    for (label, title), size in zip(labels, sizes):
+        if size + 2 >= columns:
+            continue
+        if x + size >= columns:
+            x, y = 2, y + 1
+            if y >= rows:
+                break
+        yield y, x, label, title
+        x += size + gap
 
 
 def draw(display, ui, cap, cwd, projects, project, focus, rows, items, visible, index,
@@ -1054,22 +1074,15 @@ def draw(display, ui, cap, cwd, projects, project, focus, rows, items, visible, 
         more = [('q', '退出'), ('H', '通知历史' if view == 5 else '返回通知'), ('R', '标为已读'), ('u', '全部已读'), ('m', '恢复提醒' if workspace.options.get('mute') == '1' else '静音')]
     if expanded:
         tips = [('z' if workspace.focus_mode else 'd', '返回列表'), ('Up', '上滚'), ('Down', '下滚'), ('f', '分叉'), ('Enter', action)]
-    for y, pairs in ((h - 2, tips), (h - 1, more)):
-        if y == h - 1 and (editing or message):
-            put(y, 2, safe(message) if not editing else 'Enter 确认   Esc 取消', gold if not editing else mint)
-            continue
-        if y == h - 1 and detail == 2 and uid:
-            draw_id(put, hits, y, w, uid, mint if copied == uid or workspace.hover == ('copy', uid) else muted, copied == uid, workspace.hover == ('copy', uid))
-            continue
-        x = 2
-        for key, title in pairs:
-            key = cap(key)
-            size = width(key) + width(title) + 3
-            if x + size >= w:
-                break
-            put(y, x, ' ' + key + ' ', ui.CAP)
-            put(y, x + width(key) + 3, title, ui.SECONDARY)
-            x += size + 2
+    reserved = editing or message or (detail == 2 and uid)
+    for dy, x, key, title in shortcut_positions(tips + more, cap, w, 1 if reserved else 2):
+        put(h - 2 + dy, x, ' ' + key + ' ', accent)
+        put(h - 2 + dy, x + width(key) + 3, title, ui.SECONDARY)
+    if editing or message:
+        put(h - 1, 2, safe(message) if not editing else 'Enter 确认   Esc 取消', gold if not editing else mint)
+    elif detail == 2 and uid:
+        hover = workspace.hover == ('copy', uid)
+        draw_id(put, hits, h - 1, w, uid, mint if copied == uid or hover else muted, copied == uid, hover)
     if workspace.spacious and not focus and not expanded:
         page //= 2
     return page, directory, left, hits

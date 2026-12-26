@@ -80,3 +80,36 @@ test('Codex context meter has one square-ended track with pixel-aligned edges an
         }
     }
 });
+
+test('Codex column joins meet both rules at odd and fractional cell sizes', () => {
+    const lines = ['┌── Codex · 项目与会话 ' + '─'.repeat(60) + '┐', ...Array(24).fill(''), '└'];
+    lines[6] = '─'.repeat(24) + '┬─';
+    lines[20] = '─'.repeat(24) + '┴─';
+    const term = { rows: lines.length, cols: 90, buffer: { active: { viewportY: 0, type: 'alternate',
+        getLine: y => ({ translateToString: (_, a, b) => lines[y]?.slice(a, b),
+            getCell: x => ({ getChars: () => lines[y]?.[x] }) }) } } };
+    for (const [width, height] of [[8, 25], [9, 27], [10.5, 31.25], [16, 50]]) {
+        const dims = { device: { cell: { width, height } }, css: { cell: { height: 25 } } };
+        const paths = [], native = [];
+        const layer = { _drawChars(cell) { native.push(cell.getChars()); }, _ctx: {
+            save() {}, restore() {}, fillRect(...args) { paths.push(args); },
+            createLinearGradient() { return { addColorStop() {} }; } } };
+        const paint = (glyph, col, row) => withMonitorBars(term, layer, dims, () =>
+            layer._drawChars({ getChars: () => glyph, isFgRGB: () => true, getFgColor: () => 0x48533e }, col, row));
+        for (const [y, glyph, step] of [[6, '┬', 1], [20, '┴', -1]]) {
+            paint('─', 23, y);
+            paint(glyph, 24, y);
+            paint('│', 24, y + step);
+            const [left, across, stem, body] = paths.splice(0);
+            assert.equal(left[0] + left[2], across[0]);
+            assert.equal(left[1], across[1]);
+            assert.equal(stem[0], body[0]);
+            assert.equal(stem[2], across[3]);
+            assert.equal(stem[2], body[2]);
+            assert.equal(step > 0 ? stem[1] + stem[3] : body[1] + body[3], step > 0 ? body[1] : stem[1]);
+            assert.equal(step > 0 ? across[1] + across[3] : stem[1] + stem[3], step > 0 ? stem[1] : across[1]);
+        }
+        paint('┬', 24, 12);
+        assert.deepEqual(native, ['┬']);
+    }
+});

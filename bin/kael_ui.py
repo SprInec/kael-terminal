@@ -249,6 +249,10 @@ COLORS += ("85e6bd", "e4bd76", "ff746c", "a5bb8b", "dce5d3", "b1e969",
            "e4bd76", "fff2ad", "b1e969", "364131", "85e6bd", "b1e969", "e4bd76",
            "43d6a0", "77876a", "48533e")
 BACKGROUNDS = {ACTIVE: HIGHLIGHT, CAP: "242b21", SELECT_MATCH: HIGHLIGHT, RAIL: HIGHLIGHT}
+# Status dots keep their foreground on the selected project row.
+SELECTED_DOTS = {ACCENT: RAIL, MINT: len(COLORS), AMBER: len(COLORS) + 1}
+COLORS += (COLORS[MINT], COLORS[AMBER])
+BACKGROUNDS.update(dict.fromkeys(SELECTED_DOTS.values(), HIGHLIGHT))
 STRONG = {STAT_ON, STAT_BUSY, STAT_WAIT, STAT_DONE, MATCH, SELECT_MATCH}
 
 
@@ -301,6 +305,8 @@ def palette():
         styles.extend(styles[shades[i // 10]] for i in range(len(BURN_RAMP)))
         styles.extend(styles[c] for c in GRADIENT for _ in range(COOL_STEPS))
         styles.extend([styles[INK]] * (len(COLORS) - len(styles)))
+        for role in SELECTED_DOTS.values():
+            styles[role] = styles[ACTIVE]
     for role in STRONG:
         styles[role] |= curses.A_BOLD
     return styles
@@ -310,8 +316,10 @@ def paint_rgb(screen, frame, previous):
     # Keep curses for keyboard and resize handling. Direct RGB is not
     # available in all terminfo databases, so emit only changed rows.
     if previous is None:
-        screen.clear()
-        screen.refresh()
+        # Every row is replaced below. Don't let get_wch flush a blank
+        # curses window between a resize and the new RGB frame.
+        screen.clearok(False)
+        screen.untouchwin()
     output = []
     for y, runs in enumerate(frame):
         if previous is not None and runs == previous[y]:
@@ -323,7 +331,10 @@ def paint_rgb(screen, frame, previous):
                 bg += ";1"
             output.append(f"\033[{x + 1}G\033[0;38;2;{rgb_sgr(COLORS[color])}{bg}m{text}")
     if output:
-        sys.stdout.write("".join(output) + "\033[0m")
+        frame_text = "".join(output) + "\033[0m"
+        if previous is None and os.environ.get("TMUX"):
+            frame_text = "\033[?2026h" + frame_text + "\033[?2026l"
+        sys.stdout.write(frame_text)
         sys.stdout.flush()
 
 
