@@ -77,7 +77,8 @@ fn date(c: &CommitInfo) -> String {
     }
 }
 impl Desk {
-    pub fn draw(&mut self, f: &mut Frame, view: &View) {
+    pub fn draw(&mut self, f: &mut Frame, view: &View, ctx: &crate::app::AppContext) {
+        self.author_sixels.clear();
         if !matches!(view, View::List(_)) || self.classic {
             self.hover = None;
         }
@@ -100,20 +101,35 @@ impl Desk {
                     }
                 }
                 self.decorate(f, s);
+                self.rail(f, s);
                 if self.left.width > 0 {
                     self.branches(f, self.left, false);
+                    join_footer(f, self.left.right() - 1, self.area.bottom());
                 }
                 if self.right.width > 0 {
                     self.inspector(f, self.right, c, false);
+                    join_footer(f, self.right.x, self.area.bottom());
                 }
             }
         }
         if let Some(panel) = self.panel {
             match panel {
+                Panel::Snapshot => self.source(f),
+                Panel::Explore => {
+                    if let Some(s) = Self::list(view) {
+                        self.explorer(f, s, ctx)
+                    }
+                }
                 Panel::Inspect => {
                     if let Some(c) = Self::list(view).and_then(|s| s.commits.get(s.selected_abs)) {
                         self.request(&sha(c));
-                        let r = self.popup(f, 72, 24, "Commit inspector", GREEN);
+                        let r = self.popup(
+                            f,
+                            72,
+                            24,
+                            "Commit inspector  ·  H 历史   B 溯源   T 文件树",
+                            GREEN,
+                        );
                         self.inspector(f, r, c, true)
                     }
                 }
@@ -124,7 +140,11 @@ impl Desk {
                 Panel::Insights => self.insights(f),
                 Panel::History => {
                     if let Some(s) = Self::list(view) {
-                        self.timeline(f, s)
+                        if self.author.is_some() {
+                            self.author_history(f, s, ctx)
+                        } else {
+                            self.timeline(f, s)
+                        }
                     }
                 }
                 Panel::Confirm => {
@@ -140,6 +160,7 @@ impl Desk {
                                 "Delete branch · 删除分支{}",
                                 if *force { "（强制）" } else { "" }
                             ),
+                            GitAction::ApplyStash => "Apply stash · 应用到工作区，保留储藏".into(),
                             _ => "确认 Git 操作".into(),
                         };
                         put(f, r, 0, &warning, strong(RED));
@@ -223,6 +244,11 @@ impl Desk {
             } else {
                 ("󰅣", name.trim_start_matches("refs/remotes/"))
             };
+            let tone = if name.starts_with("refs/remotes/") {
+                stable(label.split_once('/').map_or(label, |(_, b)| b))
+            } else {
+                stable(label)
+            };
             let selected = if modal {
                 i + off == self.cursor
             } else {
@@ -239,9 +265,9 @@ impl Desk {
                 if selected {
                     active()
                 } else if name.strip_prefix("refs/heads/") == Some(self.refs.current.as_str()) {
-                    strong(stable(label))
+                    strong(tone)
                 } else {
-                    style(stable(label))
+                    style(tone)
                 },
             );
             // The symbol has a spare cell on each side for bold icon fonts.
@@ -249,7 +275,7 @@ impl Desk {
                 f.buffer_mut()[(r.x + 1, r.y + i as u16)].set_style(strong(if selected {
                     GREEN
                 } else {
-                    stable(label)
+                    tone
                 }));
             }
         }
@@ -428,13 +454,8 @@ impl Desk {
             let index = i + s.offset;
             let head = s.head_commit_hash.as_ref() == Some(&c.commit.commit_hash);
             let selected = index == s.selected_abs;
-            let highlighted =
-                selected || s.marked_compare_commit() == Some(&c.commit.commit_hash);
-            let symbol = if selected {
-                "◎"
-            } else {
-                node(c, head)
-            };
+            let highlighted = selected || s.marked_compare_commit() == Some(&c.commit.commit_hash);
+            let symbol = if selected { "◎" } else { node(c, head) };
             let mut st = style(c.graph_color);
             if self.motion
                 && !self.rapid
@@ -601,18 +622,186 @@ impl Desk {
             put(f, r, 0, "没有匹配项 · Ctrl+U 清空", style(DIM))
         }
     }
-    fn timeline(&mut self, f: &mut Frame, s: &State) {
-        let r = self.popup(
-            f,
-            94,
-            28,
-            if self.author.is_some() {
-                "Author history  ·  Enter 定位"
+    fn author_history(&mut self, f: &mut Frame, s: &State, ctx: &crate::app::AppContext) {
+        let previous_offset = self.list_offset;
+        let r = self.popup(f, 106, 30, "Author history", GREEN);
+        let header = match r.height {
+            10.. => 4,
+            6.. => 3,
+            4.. => 2,
+            2.. => 1,
+            _ => 0,
+        };
+        let mut rows = section(r, header);
+        let footer = rows.height > 1;
+        rows.height -= u16::from(footer);
+        self.list_offset = previous_offset;
+        let off = self.fit(rows, self.history.len());
+        let graph_width = self.draw_author_graph(f, s, ctx, rows, off);
+        let Some(a) = &self.author else { return };
+        let total = a.indices.len();
+        let matches = self.history.len();
+        let pos = if matches == 0 { 0 } else { self.cursor + 1 };
+        let text_width = r.width.saturating_sub(graph_width);
+        let wide = text_width >= 68;
+        if header >= 2 {
+            put(
+                f,
+                r,
+                0,
+                &format!("●  {}  <{}>", a.name, clean(&a.email)),
+                strong(GREEN),
+            );
+        }
+        if header >= 3 {
+            let mut overview = format!(
+                "{}  ·  {} 活跃日  ·  {} 合并",
+                count(total, "commit"),
+                a.days.len(),
+                a.merges
+            );
+            if wide {
+                if let (Some(first), Some(last)) = (a.days.keys().next(), a.days.keys().next_back())
+                {
+                    overview.push_str(&format!("    {first} — {last}"));
+                }
+            }
+            put(f, r, 1, &overview, style(TEXT));
+        }
+        if header >= 4 {
+            let today = chrono::Local::now().date_naive();
+            let days: [u64; 30] = std::array::from_fn(|i| {
+                let day = today - chrono::Duration::days(29 - i as i64);
+                a.days.get(&day).copied().unwrap_or(0)
+            });
+            let peak = days.iter().copied().max().unwrap_or(0);
+            let recent = days.iter().sum::<u64>();
+            let gap = if r.width >= 41 { 33 } else { 0 };
+            let label = format!("近 30 天   {:gap$}{recent} 次提交", "");
+            put(f, r, 2, &label, style(DIM));
+            if r.width >= 41 {
+                for (i, n) in days.into_iter().enumerate() {
+                    let bar = ["·", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+                        [(8 * n).div_ceil(peak.max(1)) as usize];
+                    f.buffer_mut()[(r.x + 11 + i as u16, r.y + 2)]
+                        .set_symbol(bar)
+                        .set_fg(heat(n, peak));
+                }
+            }
+        }
+        if header > 0 {
+            let mode = if a.hide_merges { "非合并" } else { "全部" };
+            let prefix = format!("{pos}/{matches}  {mode}  ");
+            let prompt = if a.searching {
+                let mut q = self.query.as_str();
+                let room =
+                    (r.width as usize).saturating_sub(console::measure_text_width(&prefix) + 3);
+                while !q.is_empty() && console::measure_text_width(q) > room {
+                    q = &q[q.chars().next().unwrap().len_utf8()..];
+                }
+                format!("/ {q}▏")
+            } else if wide {
+                "/ 搜索标题或 SHA".into()
             } else {
-                "Timeline  ·  Enter 展开 / 定位"
-            },
-            GREEN,
-        );
+                "/ 搜索".into()
+            };
+            put(
+                f,
+                r,
+                header as usize - 1,
+                &format!("{prefix}{prompt}"),
+                strong(MINT),
+            );
+        }
+        if footer {
+            let esc = if a.searching {
+                "Esc 清除"
+            } else {
+                "Esc 关闭"
+            };
+            let hint = if wide {
+                format!("↑↓ 选择    Enter 定位    F5 详情    Tab 切换合并    {esc}")
+            } else {
+                format!("Enter 定位  Tab 合并  {esc}")
+            };
+            put(f, r, r.height as usize - 1, &hint, style(DIM));
+        }
+        if matches == 0 {
+            put(f, rows, 0, "没有匹配的提交", style(GOLD));
+        }
+        let mut previous = None;
+        for (i, &(idx, _)) in self
+            .history
+            .iter()
+            .skip(off)
+            .take(rows.height as usize)
+            .enumerate()
+        {
+            let Some(c) = s.commits.get(idx) else {
+                continue;
+            };
+            let selected = self.cursor == off + i;
+            let mut row = Rect::new(rows.x, rows.y + i as u16, rows.width, 1);
+            put(
+                f,
+                Rect::new(row.x, row.y, 2.min(row.width), 1),
+                0,
+                if selected { "▸" } else { "" },
+                if selected { active() } else { style(GREEN) },
+            );
+            let indent = (2 + graph_width).min(row.width);
+            row.x += indent;
+            row.width -= indent;
+            let mut column = |width: u16, text: &str, color: Color| {
+                let w = width.min(row.width);
+                let st = if selected {
+                    strong(color).bg(SEL)
+                } else {
+                    style(color)
+                };
+                put(f, Rect::new(row.x, row.y, w, 1), 0, text, st);
+                row.x += w;
+                row.width -= w;
+            };
+            let time = c.commit.author_date.with_timezone(&chrono::Local);
+            let day = time.date_naive();
+            if text_width >= 46 {
+                let label = if previous == Some(day) && !selected {
+                    String::new()
+                } else {
+                    date(c)
+                };
+                column(12, &label, MINT);
+            }
+            previous = Some(day);
+            if wide {
+                column(7, &time.format("%H:%M").to_string(), DIM);
+            }
+            if text_width >= 24 {
+                column(9, short(c), GOLD);
+            }
+            let msg = &c.commit.commit_message;
+            let merge = c.commit.parent_commit_hashes.len() > 1;
+            let (kind, color) = if merge {
+                ("MERGE", LILAC)
+            } else {
+                badge(msg).unwrap_or(("", DIM))
+            };
+            let mut title = msg.as_str();
+            if wide {
+                column(9, kind, color);
+                if !merge && !kind.is_empty() {
+                    title = title
+                        .trim_start_matches(|ch: char| ch.is_ascii_alphabetic())
+                        .trim_start_matches(':')
+                        .trim_start();
+                }
+            }
+            column(u16::MAX, &clean(title), if selected { GREEN } else { TEXT });
+        }
+    }
+    fn timeline(&mut self, f: &mut Frame, s: &State) {
+        let r = self.popup(f, 94, 28, "Timeline  ·  Enter 展开 / 定位", GREEN);
         let off = self.fit(r, self.history.len());
         for (i, &(idx, n)) in self
             .history
@@ -804,6 +993,290 @@ impl Desk {
                     active()
                 } else {
                     style(c)
+                },
+            );
+        }
+    }
+}
+
+impl Desk {
+    fn explorer(&mut self, f: &mut Frame, s: &State, ctx: &crate::app::AppContext) {
+        let Some(e) = self.ws.explorer.as_ref() else {
+            return;
+        };
+        let mode = e.mode;
+        let (title, hint) = match mode {
+            Smart => (
+                "Smart Search",
+                if e.editing {
+                    "Enter 搜索   Ctrl+S 保存   Ctrl+R 调用   Ctrl+U 清空"
+                } else {
+                    "/ 修改   Enter 定位   F5 详情   d Diff"
+                },
+            ),
+            Focus => (
+                "Branch Focus",
+                "Tab 切换路径   Enter 定位   F5 详情   d Diff",
+            ),
+            FileTree => (
+                "File Tree",
+                "Enter 打开   ← 上级   H 历史   B 溯源   / 筛选",
+            ),
+            Branches => (
+                "Branch Manager",
+                "Enter 定位   Space 置顶   s 切换   c 比较   m 合并   n 新建   R 重命名   d 删除",
+            ),
+            Reflog => (
+                "Reflog · HEAD",
+                "Enter 定位   c 比较 HEAD   n 从所选记录创建分支",
+            ),
+            Stashes => (
+                "Stash Manager",
+                "Enter 预览   s 新建   a 应用   p 弹出   d 删除",
+            ),
+            Trees => ("Worktree Manager", "Enter 切换   a 新建   d 移除干净工作树"),
+            _ => return,
+        };
+        let editing = e.editing;
+        let projected = matches!(mode, Smart | Focus);
+        let manager = matches!(mode, Branches | Trees | Reflog | Stashes);
+        let count = if projected {
+            self.history.len()
+        } else {
+            e.visible.len()
+        };
+        let subtitle = if mode == Focus {
+            if e.first_parent {
+                "第一父链 · First parent"
+            } else {
+                "全部祖先 · All ancestors"
+            }
+        } else if mode == Smart {
+            "author:  type:  since:7d  path:  branch:  is:merge / unpushed / tag / pushed"
+        } else {
+            if e.folder.is_empty() {
+                "变更文件  /"
+            } else {
+                &e.folder
+            }
+        };
+        let subtitle = clean(subtitle);
+        let pending = e.pending.is_some();
+        let error = e.error.clone();
+        let prev = self.list_offset;
+        let r = self.popup(f, 108, 30, title, GREEN);
+        let header = if r.height >= 6 { 2 } else { 1 };
+        let mut rows = section(r, header);
+        if rows.height > 1 {
+            rows.height -= 1;
+            let hint = if editing && manager {
+                "输入筛选词   Enter 选择   Esc 清空"
+            } else {
+                hint
+            };
+            put(
+                f,
+                r,
+                r.height as usize - 1,
+                if error.is_empty() { hint } else { &error },
+                style(if error.is_empty() { DIM } else { GOLD }),
+            );
+        }
+        if header == 2 {
+            if manager {
+                let mut tabs = Vec::new();
+                for (tab, name) in [
+                    (Branches, "Branches"),
+                    (Reflog, "Reflog"),
+                    (Stashes, "Stashes"),
+                    (Trees, "Worktrees"),
+                ] {
+                    tabs.push(Span::styled(
+                        format!(" {name} "),
+                        if mode == tab { active() } else { style(DIM) },
+                    ));
+                }
+                tabs.push(Span::styled("   Tab 切换    / 筛选    r 刷新", style(DIM)));
+                f.render_widget(
+                    Paragraph::new(ratatui::text::Line::from(tabs)),
+                    Rect::new(r.x, r.y, r.width, 1),
+                );
+            } else {
+                put(f, r, 0, &subtitle, style(DIM));
+            }
+        }
+        self.list_offset = prev;
+        let off = self.fit(rows, count);
+        let mut q = self.query.as_str();
+        let label = format!(
+            "{}/{}  {}",
+            if count == 0 { 0 } else { self.cursor + 1 },
+            count,
+            if editing { "/ " } else { "" }
+        );
+        let room = (r.width as usize).saturating_sub(console::measure_text_width(&label) + 1);
+        while !q.is_empty() && console::measure_text_width(q) > room {
+            q = &q[q.chars().next().unwrap().len_utf8()..];
+        }
+        put(
+            f,
+            r,
+            header as usize - 1,
+            &format!("{label}{q}{}", if editing { "▏" } else { "" }),
+            strong(MINT),
+        );
+        if count == 0 {
+            put(
+                f,
+                rows,
+                0,
+                if pending {
+                    "Loading…"
+                } else if editing && mode == Smart {
+                    "输入关键词或组合条件，例如 author:Kael type:fix since:30d"
+                } else {
+                    "没有匹配项"
+                },
+                style(DIM),
+            );
+            return;
+        }
+        if projected {
+            let graph = self.draw_author_graph(f, s, ctx, rows, off);
+            for (i, &(idx, _)) in self
+                .history
+                .iter()
+                .skip(off)
+                .take(rows.height as usize)
+                .enumerate()
+            {
+                let Some(c) = s.commits.get(idx) else {
+                    continue;
+                };
+                let selected = off + i == self.cursor;
+                let st = if selected { active() } else { style(TEXT) };
+                put(
+                    f,
+                    Rect::new(rows.x, rows.y, rows.width.min(2), rows.height),
+                    i,
+                    if selected { "▸" } else { "" },
+                    st,
+                );
+                let pad = (2 + graph).min(rows.width);
+                let text = Rect::new(rows.x + pad, rows.y, rows.width - pad, rows.height);
+                let meta = if text.width > 52 {
+                    let name = crate::text_fit::ellipsize_end(&clean(&c.commit.author_name), 14);
+                    let pad = 14usize.saturating_sub(console::measure_text_width(&name));
+                    format!("{:10}  {name}{:pad$}  ", date(c), "")
+                } else {
+                    String::new()
+                };
+                put(
+                    f,
+                    text,
+                    i,
+                    &format!("{}  {meta}{}", short(c), clean(&c.commit.commit_message)),
+                    st,
+                );
+                if !selected {
+                    f.buffer_mut().set_style(
+                        Rect::new(text.x, text.y + i as u16, 7.min(text.width), 1),
+                        style(GOLD),
+                    );
+                }
+            }
+        } else {
+            let e = self.ws.explorer.as_ref().unwrap();
+            for i in 0..rows.height as usize {
+                let Some(item) = e.selected(off + i) else {
+                    break;
+                };
+                let selected = off + i == self.cursor;
+                let note = clean(&item.note);
+                let w = if rows.width < 40 {
+                    0
+                } else {
+                    (console::measure_text_width(&note) as u16 + 1).min(rows.width / 2)
+                };
+                put(
+                    f,
+                    Rect::new(rows.x, rows.y, rows.width - w, rows.height),
+                    i,
+                    &format!(
+                        "{} {}",
+                        if selected { "▸" } else { " " },
+                        if mode == Branches && self.ws.stars.contains(&item.name) {
+                            format!("★ {}", clean(&item.label))
+                        } else {
+                            clean(&item.label)
+                        }
+                    ),
+                    if selected {
+                        active()
+                    } else {
+                        style(item.color.unwrap_or(TEXT))
+                    },
+                );
+                put(
+                    f,
+                    Rect::new(rows.right() - w, rows.y, w, rows.height),
+                    i,
+                    &format!(" {note}"),
+                    if selected {
+                        strong(MINT).bg(SEL)
+                    } else {
+                        style(DIM)
+                    },
+                );
+            }
+        }
+    }
+}
+impl Desk {
+    fn source(&mut self, f: &mut Frame) {
+        let Some(source) = self.ws.source.as_mut() else {
+            return;
+        };
+        if let Some(result) = source.pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            source.lines = result.unwrap_or_else(|err| vec![err]);
+            source.pending = None;
+        }
+        let title = source.title.clone();
+        let n = source.lines.len();
+        let prev = self.list_offset;
+        let area = self.popup(f, 118, 35, &title, BLUE);
+        self.list_offset = prev;
+        let off = self.fit(area, n);
+        let source = self.ws.source.as_ref().unwrap();
+        if n == 0 {
+            put(
+                f,
+                area,
+                0,
+                if source.pending.is_some() {
+                    "Loading…"
+                } else {
+                    "Empty file"
+                },
+                style(DIM),
+            );
+        }
+        for (i, line) in source
+            .lines
+            .iter()
+            .skip(off)
+            .take(area.height as usize)
+            .enumerate()
+        {
+            put(
+                f,
+                area,
+                i,
+                &format!("{:>5}  │  {}", off + i + 1, line),
+                if off + i == self.cursor {
+                    active()
+                } else {
+                    style(TEXT)
                 },
             );
         }

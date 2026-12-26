@@ -35,7 +35,10 @@ for patch in \
     kael-workspace.patch \
     sixel-cell-size.patch \
     graph-dimming.patch \
-    visible-graph-width.patch
+    visible-graph-width.patch \
+    author-graph.patch \
+    workspace-tools.patch \
+    joined-borders.patch
 do
     patch --directory "$work/source" --strip=1 --batch --forward --fuzz=0 --input "$src/$patch"
 done

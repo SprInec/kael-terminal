@@ -105,6 +105,8 @@ pub struct Refs {
     pub local: HashSet<String>,
     pub shared: HashSet<String>,
     pub current: String,
+    pub tracking: String,
+    pub fetched: Option<std::time::SystemTime>,
     has_remote: bool,
 }
 impl Refs {
@@ -123,6 +125,23 @@ pub fn refs(root: &Path) -> Refs {
  if p[0]=="*"{r.current=p[1].trim_start_matches("refs/heads/").into();}
  r.rows.push((p[1].into(),if p[3].is_empty(){p[2]}else{p[3]}.into(),p[4].into()));
  }}
+    if let Ok(bytes) = git(
+        root,
+        &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+    ) {
+        let text = String::from_utf8_lossy(&bytes);
+        if let Some((ahead, behind)) = text.trim().split_once('\t') {
+            r.tracking = format!("  ↑{ahead} ↓{behind}");
+        }
+    }
+    if let Ok(bytes) = git(root, &["rev-parse", "--git-path", "FETCH_HEAD"]) {
+        let path = String::from_utf8_lossy(&bytes);
+        r.fetched = root
+            .join(path.trim_end())
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok();
+    }
     r.rows.sort_by_key(|(name, _, _)| {
         if name.starts_with("refs/heads/") {
             0

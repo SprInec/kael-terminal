@@ -7,6 +7,10 @@
 | `kael-workspace.patch` | 连接 Gitoui 事件循环、图形缓存、提交列表、Diff、Compare 和冲突编辑器 |
 | `graph-dimming.patch` | 未选中分支的线条和节点保留原色，使用 35% 不透明度。提交信息、标记、作者、SHA 和日期使用原前景色的 50% RGB 强度 |
 | `visible-graph-width.patch` | 按可见节点和连线收紧图列，保留一格间隔，宽图支持横向滚动 |
+| `author-graph.patch`、`kael/author_graph.rs` | 作者历史沿父链连接最近的可见祖先，去掉可经其他路径到达的冗余连线，保留独立分支和原始合并标记。图列最多占 12 格，超宽时跟随选中节点。复用主列表的图布局、配色和 Sixel 输出，其他协议使用字符图 |
+| `joined-borders.patch` | 主列表和比较页共享连续底线，提交详情与 Diff 分隔线按实际列位置连接。边框不占用内容行或鼠标点击区域 |
+| `workspace-tools.patch` | 状态栏、导航恢复、历史版本路径与比较、Blame 和字符级 Diff |
+| `kael/workspace.rs`、`kael/explore.rs`、`kael/navigation.rs` | 缩略条、组合条件、分支聚焦、文件树、版本预览、管理页和导航历史 |
 | `kael/mod.rs` | 布局、选择、搜索、键盘和鼠标分派、危险操作确认 |
 | `kael/panels.rs` | 引用、详情、命令列表、时间线及统计绘制 |
 | `kael/data.rs` | 提交详情、远端跟踪引用和最近 90 天的数据采集 |
@@ -23,6 +27,8 @@ python3 tests/gitoui-interaction.py "$work/gitoui"
 python3 tests/gitoui-interaction.py "$work/gitoui" sixel
 python3 tests/gitoui-popup-borders.py "$work/gitoui"
 python3 tests/gitoui-redraw.py "$work/gitoui"
+python3 tests/gitoui-workspace.py "$work/gitoui" ascii
+python3 tests/gitoui-workspace.py "$work/gitoui" sixel
 ```
 
 交互测试创建临时仓库、独立配置和 tmux 套接字，检查布局断点、拖动、悬停、上下文菜单、搜索、统计、折叠、双击比较、Diff 导航及 Reset 取消。测试会核对 HEAD 和工作树状态。浮窗边框测试使用交错的中文提交标题，逐行检查统计、详情、命令面板和时间线的两侧边框、四角及关闭后的文字恢复。字符捕获只能验证图形协议下的交互和文字布局。节点边缘、选中外环和拖动过程还应在实际客户端检查。

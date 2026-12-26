@@ -130,9 +130,22 @@ with tempfile.TemporaryDirectory() as tmp:
             key("Escape")
             time.sleep(0.16)
 
+        def footer(frame, width):
+            rule = frame.splitlines()[-2]
+            assert len(rule) == width and re.fullmatch(r"╰?[─┴]+╯?", rule), rule
+            return rule
+
+        def detail_frame(frame):
+            rule = footer(frame, 190)
+            top = next(line for line in frame.splitlines() if "┬" in line and "───" in line)
+            assert rule.count("┴") == top.count("┬") == 1, (top, rule)
+            x = rule.index("┴")
+            assert top[x] == "┬" and frame.splitlines()[-3][x] == "│", frame
+
         first = snap("list")
-        divider = first.splitlines()[-2]
-        assert divider.count("╰") == divider.count("╯") == 2, divider
+        divider = footer(first, 190)
+        assert divider.startswith("╰") and divider.endswith("╯"), divider
+        assert [i for i, ch in enumerate(divider) if ch == "┴"] == [25, 150], divider
         assert (
             "Inspector" in first
             and "References" in first
@@ -224,11 +237,21 @@ with tempfile.TemporaryDirectory() as tmp:
         click(55, 7)
         compare = snap("compare")
         assert "Compare" in compare
-        divider = compare.splitlines()[-2]
-        assert divider.startswith("╰") and "╯" in divider, divider
+        divider = footer(compare, 190)
+        assert divider.startswith("╰") and divider[56] == "┴", divider
+        assert compare.splitlines()[-3][56] == "│", compare
         hover(10, 4)
         hovered = snap("compare-hover")
         assert hovered.splitlines()[-3] == compare.splitlines()[-3], hovered
+        # Keep code on the last row. Both gutters and the central split
+        # should join the footer even when the minimap takes two columns.
+        tm("resize-window", "-x", "150", "-y", "12")
+        short = snap("compare-short")
+        rule = footer(short, 150)
+        joins = [i for i, ch in enumerate(rule) if ch == "┴"]
+        assert joins == [44, 50, 96, 102], (joins, short)
+        tm("resize-window", "-x", "190", "-y", "34")
+        time.sleep(0.25)
         esc()
         tm("send-keys", "-l", "\033[<0;26;9M")
         time.sleep(0.04)
@@ -245,6 +268,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert text.count("gitoui") == 1
             assert ("Inspector" in text) == (width >= 130)
             assert ("References" in text) == (width >= 180)
+            assert footer(text, width).count("┴") == (width >= 130) + (width >= 180)
         key("F4")
         assert "Inspector" not in snap("zoom")
         key("F4")
@@ -256,8 +280,41 @@ with tempfile.TemporaryDirectory() as tmp:
         key("author")
         time.sleep(0.15)
         key("Enter")
-        assert "Author history" in snap("filter")
+        author = snap("filter")
+        assert "Author history" in author and "River  <r@example.org>" in author, author
+        assert "17 commits" in author and "1 合并" in author and "近 30 天" in author, author
+        if ascii_graph:
+            graph = [line[46:53] for line in author.splitlines()[6:23]]
+            assert "◇" in graph[0] and any("│" in line for line in graph), graph
+            assert any("─" in line for line in graph), graph
+        key("Tab")
+        assert "/16  非合并" in snap("author-no-merges")
+        key("/", "FIX")
+        assert "/4  非合并" in snap("author-search")
+        key("xyz")
+        assert "没有匹配的提交" in snap("author-empty")
+        key("C-u", "Tab", original[:10])
+        assert "1/1  全部" in snap("author-sha")
+        tm("resize-window", "-x", "40", "-y", "9")
+        compact = snap("author-compact")
+        assert "Author history" in compact and original[:7] in compact, compact
+        tm("resize-window", "-x", "190", "-y", "34")
+        time.sleep(0.18)
+        key("F5")
+        assert "Commit inspector" in snap("author-inspect")
         esc()
+        key("C-p", "author")
+        time.sleep(0.15)
+        key("Enter")
+        time.sleep(0.15)
+        key("/", "xyz")
+        esc()
+        restored = snap("author-restored")
+        assert "1/17  全部" in restored, restored
+        row = next(i for i, line in enumerate(restored.splitlines()) if "▸" in line and "MERGE" in line)
+        click(75, row + 1)
+        jumped = snap("author-click")
+        assert "Author history" not in jumped and "" in jumped.splitlines()[3], jumped
         key("C-p")
         key("reset")
         time.sleep(0.13)
@@ -271,9 +328,14 @@ with tempfile.TemporaryDirectory() as tmp:
         key("Home")
         time.sleep(0.15)
         key("Down", "Enter")
-        snap("detail")
+        detail_frame(snap("detail"))
+        key("Tab")
+        detail_frame(snap("detail-preview"))
+        key("Tab")
+        time.sleep(0.2)
         key("Enter")
         text = snap("diff")
+        footer(text, 190)
         assert "Diff:" in text and "def demo()" in text and "lines unchanged" in text
         click(189, 28)
         snap("minimap")

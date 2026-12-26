@@ -1,0 +1,32 @@
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -837,6 +837,7 @@
+                             if let View::List(v) = &self.view {
+                                 v.as_list_state()
+                                     .take_sixel_rows(f.buffer_mut(), &mut sixel_rows);
++                                sixel_rows.append(&mut self.desk.author_sixels);
+                             }
+                         }
+                     })?;
+@@ -3026,7 +3027,7 @@
+ 
+         let content = self.desk.content().intersection(view_area);
+         self.view.render(f, content);
+-        self.desk.draw(f, &self.view);
++        self.desk.draw(f, &self.view, &self.ctx);
+ 
+         // Dir-input dropdown overlays the top of the view content while the
+         // overlay is active. Drawn AFTER the view so it paints on top.
+--- a/src/widget/commit_list.rs
++++ b/src/widget/commit_list.rs
+@@ -957,6 +957,10 @@
+         self.avatars_fully_prepared = false;
+     }
+ 
++    pub(crate) fn graph_cell_width_type(&self) -> crate::graph::CellWidthType {
++        self.graph_image_manager.cell_width_type()
++    }
++
+     pub fn graph(&self) -> &crate::graph::Graph {
+         self.graph_image_manager.graph()
+     }

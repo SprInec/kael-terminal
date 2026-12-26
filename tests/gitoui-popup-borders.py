@@ -111,8 +111,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 ("F5", "Commit inspector", (72, 24)),
                 ("C-p", "Kael  /  Gitoui", (68, 18)),
                 ("F6", "Timeline", (94, 28)),
+                ("author", "Author history", (106, 30)),
             ]:
-                tm("send-keys", key)
+                if key == "author":
+                    tm("send-keys", "C-p", "author")
+                    time.sleep(0.15)
+                    tm("send-keys", "Enter")
+                else:
+                    tm("send-keys", key)
                 for width in (135, size[0] + 2, size[0] - 6, 134, 135):
                     tm("resize-window", "-x", str(width))
                     check(title, width, 34, size)

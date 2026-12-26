@@ -113,3 +113,57 @@ test('Codex column joins meet both rules at odd and fractional cell sizes', () =
         assert.deepEqual(native, ['┬']);
     }
 });
+
+test('usage tiles shade a complete rectangle even on partial repaint, bars stay centered', () => {
+    for (const title of ['MEM · 内存占用分析', 'DSK · 磁盘占用分析']) {
+        const lines = ['┌── ' + title + ' ──────────┐', '', '   ▦  占用分布', '', '', '', '', '', '└'];
+        const reads = new Set();
+        let split = 10;
+        const buffer = { type: 'alternate', viewportY: 0, getLine(y) {
+            return {
+                translateToString: (_, a, b) => lines[y]?.slice(a, b),
+                getCell(x) {
+                    reads.add(y);
+                    return { getChars: () => lines[y]?.[x], isBgDefault: () => false,
+                        getBgColor: () => x < split ? 23 : 24 };
+                }
+            };
+        }};
+        const term = { rows: lines.length, cols: 40, buffer: { active: buffer } };
+        const rects = [], scales = [], stops = [];
+        const ctx = { save() {}, restore() {}, translate() {},
+            scale(...args) { scales.push(args); },
+            createRadialGradient() { return { addColorStop(offset) { stops.push(offset); } }; },
+            fillRect(...args) { rects.push(args); } };
+        const background = () => {};
+        const layer = { _ctx: ctx, _drawBackground: background, _drawChars: assert.fail };
+        const dims = { device: { cell: { width: 8, height: 25 } }, css: { cell: { height: 25 } } };
+        withMonitorBars(term, layer, dims, () => {
+            layer._drawBackground(4, 4);
+            layer._drawChars({ getChars: () => '━', isBold: () => true, isInvisible: () => false,
+                isInverse: () => false, getFgColor: () => 0x85e6bd, isFgRGB: () => true }, 6, 1);
+        });
+        assert.equal(layer._drawBackground, background);
+        assert.equal(scales.length, 2);
+        assert.deepEqual(scales[0], [56, 75]);
+        assert.equal(stops.length, 5);
+        assert.deepEqual(rects[0], [0, 1 / 3, 1, 1 / 3]);
+        assert.deepEqual(rects[2], [48, 36, 8, 4]);
+        reads.clear();
+        const repaint = (first, last) => withMonitorBars(term, layer, dims,
+            () => layer._drawBackground(first, last));
+        repaint(5, 5);
+        assert.deepEqual([...reads], [5]);
+        assert.equal(stops.length, 5);
+        split = 12;
+        repaint(3, 5);
+        assert.deepEqual(scales.at(-2), [72, 75]);
+        const count = rects.length;
+        lines[0] = '';
+        repaint(0, 8);
+        assert.equal(rects.length, count);
+        lines[0] = '┌── ' + title + ' ──────────┐';
+        repaint(0, 8);
+        assert.equal(rects.length, count + 2);
+    }
+});

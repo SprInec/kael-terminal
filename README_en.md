@@ -330,6 +330,12 @@ The breadcrumb trail highlights the repository root in the pane accent and shows
 
 Hover over CPU or GPU for 350 ms to see a grass-green preview of load history, capacity, temperature and power. Move away to dismiss. Load samples, core readings and memory bars use a blue-to-green-to-red percentage scale. Temperature uses its own 30–90°C colour scale for comparison. On multi-NVIDIA systems, the preview shows the busiest device alongside the status bar history. Use `kael-tmux set -g @kael-window-preview off` to disable window, directory, Git and resource previews.
 
+Hover over `MEM` for memory, cache and swap usage or `DSK` for capacity and inode usage on the root filesystem (`/`). The gauge shows the one-minute load average. Hover to compare the 1, 5 and 15 minute averages. A full bar corresponds to the logical CPU count. Hover over the hostname for the local tmux user, kernel and uptime. The date and time share a local calendar with seconds, time zone and brackets around today.
+
+Left-click `MEM` or `DSK` for a read-only breakdown. The ranking and treemap share a selection. Tile area represents usage. Hover to brighten a tile temporarily. Click to keep it highlighted with a dot, or double-click to expand a program or directory. Restart Tabby after updating the plugin to load Canvas shading with lighter tile centers, darker edges and thicker usage bars. Click the grouped remainder to see small entries in the list. Press `Tab` to cycle through split, expanded map and list views. Panels under 15 rows show only the list. Percentages use the listed total, while bars compare each entry with the largest. Expand an executable name to see individual PIDs. Memory uses proportional set size (PSS) where available. RSS estimates can double-count shared pages. GNU du starts at / and counts allocated blocks on one filesystem, including hidden entries. Inaccessible paths and filesystem overhead can cause differences from partition usage.
+
+Select with arrows or the wheel, press `Enter` or double-click to expand, `←` to return, `r` to resample and `q` or `Esc` to close. Use `.`, `~` or `/` for the pane directory, home or root. Right-click either status field for a private btop view. Press `i` to switch between disk I/O and capacity, and `q` to quit.
+
 The CPU preview shows a numbered bar and percentage for each logical CPU, rotating pages every three seconds if needed. The detail panel uses the same heat scale for individual history samples and memory shares. Process CPU usage is relative to one core. The bar and colour saturate at 100%, while the numeric reading can exceed it. The panel keeps live readings at the top and adds a separate history for each logical CPU when space permits. In the CPU view, press `Tab` to collapse the cores and `s` to sort by CPU or resident memory. In the GPU view, use `←` and `→` to switch devices. Set `KAEL_REDUCED_MOTION=1` to disable the monitor sweep and value highlights.
 
 **Moving and resizing popups**　In Git, CPU, GPU and Codex panels, drag the middle of the top border with the left mouse button to move the popup. Drag either side or the bottom to resize one dimension, or a corner to resize both. Press `Esc` to close Gitoui opened from the status bar.
@@ -361,6 +367,12 @@ kael-tmux -V
 Run `tabby` to open the default `/usr/bin/zsh -l` profile. It uses xterm Canvas, the dark `Tabby Default` scheme, an underline cursor, and Sixel. The Kael font supplies color icons and glyphs used by tmux, Yazi, and Neovim. Liberation Mono renders ordinary characters when needed. Press `Ctrl+,` to open Settings. [Tabby configuration](config/tabby/config.yaml)
 
 Drag files, images, or directories from your file manager into the target pane to insert their local absolute paths at the cursor. Multiple paths are separated by spaces in drop order. Paths with spaces or special characters are quoted. Dropping items does not press Enter or upload files. For existing desktop installations, run `./install.sh --only file-drop`, restart Tabby, and run `tmux source-file ~/.config/tmux/independent-borders.conf` inside existing tmux sessions.
+
+**Click paths in Codex CLI output.** In Tabby, only local Kael tmux panes running Codex CLI in the foreground enable this feature. Hover over a path for a blue underline matching the Codex selection color and a hand pointer. Click a directory such as `~/Downloads/` to open the file manager, or `result.png` to launch the default image viewer. Other files open in a Neovim popup. Clicking `src/main.cpp:128` jumps to line 128. Close the popup with `:q`. Dragging retains text selection and Tabby handles web links as usual.
+
+Path clicks work in tiled panes, bordered floating panes and tmux popups. Opening a file inside a popup adds one Neovim layer. Quit the editor to return to the original panel. Relative paths use the clicked pane’s working directory. Keep paths on one screen row and quote paths containing spaces with single quotes, double quotes or backticks. Hover matches the text pattern. Clicking checks existence. Shells, Neovim, Gitoui and the session browser keep their native mouse handling.
+
+For existing desktop installations, run `./install.sh --only path-links` and `vendor/tmux/build.sh "${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/tmux"`. Restart Tabby and start a new Kael tmux server. The updated plugin disables path clicks on older servers that lack foreground markers.
 
 | Key | Action |
 | --- | --- |
@@ -541,8 +553,15 @@ Press `Ctrl+P` to open the context-sensitive palette. Search in Chinese or Engli
 | `F2` / `F3` | Toggle references and inspector. Three columns appear at 180 columns, the graph and inspector at 130–179, and the graph alone on narrower terminals |
 | `F4` / `F5` | Focus or restore the graph / open a floating inspector. Drag an inner divider to resize and double-click to reset |
 | `F6` | Browse by date, expand same-day linear runs and jump to a commit with `Enter` |
+| `F7` | Focus on the selected commit’s first-parent chain. Use `Tab` for all ancestors, `Enter` to jump, `F5` to inspect, and `d` for a diff |
+| `F9` | Search loaded commits with filters such as `author:Kael type:fix since:30d branch:main path:"src/demo file.py"` or `is:merge`, `is:tag`, `is:pushed`, `is:unpushed`. Press `Enter` to run or jump, `/` to edit, and `Ctrl+S` / `Ctrl+R` to save or cycle queries for this session |
+| `F10` | Use `Tab` and `Shift+Tab` for branches, HEAD reflog, stashes and worktrees. Use `/` to filter, `r` to refresh and `Space` to pin branches for this session |
+| `Alt+←` / `Alt+→` | Navigate up to 128 recent locations in the list, details, commit file diffs, history and blame |
+| `F5` then `T` / `H` / `B` | Browse changed files as a tree, follow file history from HEAD or blame the selected version. In file history, `v` previews text up to 2 MiB, `b` opens blame and `Space` on two entries compares them |
 | `F8` | Inspect 90 days of local history, daily activity and added/deleted lines. Use left/right for file churn, author counts and last commit dates. Language shares count tracked files by extension |
 | `/` or `f` | Search commits. Click an author for their history or a SHA to copy the full hash |
+| Author history | View totals and 30-day activity by email across loaded commits. Graph lines can span filtered commits. Press `/` to search titles or SHAs, `Tab` to toggle merges, `Enter` to jump, or `F5` to jump and inspect. During search, `Esc` clears the query. Press it again to close |
+| Commit list rail | Green marks the selection and gold marks search hits. Hover for HEAD, tags, merges and a target preview when space allows. Click to jump or drag to either end of the history |
 | Commit list mouse controls | Click to select, double-click to compare with the first parent and right-click for actions |
 | Click the coloured Diff rail | Jump to changes. Green, red, amber and purple mark additions, deletions, mixed changes and conflicts. Ctrl-drag inside code to omit the gutter and adjacent pane |
 | `Tab` | Toggle Diff layouts. In the combined working-tree diff, focus hunks with left/right and press `Enter` to stage or unstage them. This changes the Git index |

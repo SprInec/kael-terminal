@@ -96,6 +96,25 @@ with tempfile.TemporaryDirectory() as tmp:
             if name == "dismiss":
                 assert uploads == 0, (name, uploads)
             print(f"{name}  {uploads} image rows / {frames} synchronized frames")
+        # Popup starts at x=35. Two cells each for border/padding and cursor.
+        os.write(master, b"\x10author")
+        collect(master, 0.35)
+        os.write(master, b"\r")
+        popup = collect(master, 1.6)
+        graph_row = re.compile(rb"\033\[(\d+);40H\033\[(\d+)X\033P[0-9;]*q")
+        positions = set(graph_row.findall(popup))
+        assert len(positions) == 22, positions
+        os.write(master, b"j")
+        assert len(graph_row.findall(collect(master, 0.6))) == 2
+        os.write(master, b"/row 02")
+        filtered = collect(master, 2.5)
+        updates = [graph_row.findall(frame) for frame in filtered.split(b"\033[?2026h")]
+        assert [len(rows) for rows in updates if rows][-1:] == [1], updates
+        os.write(master, b"\033")
+        assert len(set(graph_row.findall(collect(master, 1.6)))) == 22
+        os.write(master, b"\033")
+        assert not graph_row.search(collect(master, 0.55))
+        print("author graph: 22 rows, one filtered row, restored, dismissed")
         # tmux initially uses 16x32 until the client reports the actual cell
         # size. Keep rows/columns fixed and send neither input nor SIGWINCH.
         for w, h in [(16, 32), (8, 25)]:

@@ -6,6 +6,7 @@ const { TerminalDecorator } = require('tabby-terminal');
 const { attachCapsuleAlignment } = require('./renderer');
 const { attachEffects } = require('./effects');
 const { attachFileDrop } = require('./file-drop');
+const { attachPathLinks } = require('./path-links');
 
 class CapsuleAlignmentDecorator extends TerminalDecorator {
     constructor() {
@@ -19,8 +20,10 @@ class CapsuleAlignmentDecorator extends TerminalDecorator {
         if (adapter) {
             const effects = attachEffects(tab.frontend.xterm, tab.config?.store?.kaelEffects, adapter.visibleFrames);
             const fileDrop = attachFileDrop(tab, adapter.visibleFrames, require('electron').webUtils);
+            const pathLinks = attachPathLinks(tab, adapter.visibleFrames);
             this.adapters.set(tab, { dispose() {
                 fileDrop.dispose();
+                pathLinks?.dispose();
                 effects?.dispose();
                 adapter.dispose();
             } });

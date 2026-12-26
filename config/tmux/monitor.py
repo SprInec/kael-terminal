@@ -751,7 +751,57 @@ def monitor(win, kind):
         stop.set()
 
 
+def btop_panel(kind):
+    """Run btop with a private configuration, including any changes made on exit."""
+    import shutil
+    import tempfile
+
+    binary = shutil.which('btop')
+    if not binary:
+        input('未找到 btop，请安装 btop 后重试。按 Enter 返回。')
+        return 1
+
+    # btop groups disk graphs inside its memory box. Reserve the full width
+    # for that box on disk pages and on terminals too narrow for two boxes.
+    disk = kind == 'disk'
+    boxes = 'mem' if disk or shutil.get_terminal_size().columns < 80 else 'mem proc'
+    with tempfile.TemporaryDirectory(prefix='kael-btop-') as directory:
+        config = Path(directory) / 'btop'
+        themes = config / 'themes'
+        themes.mkdir(parents=True)
+        (config / 'btop.conf').write_text(f'''color_theme = "Kael"
+theme_background = false
+shown_boxes = "{boxes}"
+update_ms = 1000
+proc_sorting = "memory"
+proc_reversed = false
+proc_tree = false
+proc_mem_bytes = true
+mem_graphs = true
+show_swap = true
+swap_disk = false
+show_disks = {str(disk).lower()}
+show_io_stat = true
+io_mode = {str(disk).lower()}
+io_graph_combined = false
+''')
+        colours = dict(main_fg='dce5d3', title='b1e969', hi_fg='85e6bd',
+                       selected_bg='35482c', selected_fg='dce5d3', inactive_fg='687961',
+                       graph_text='dce5d3', proc_misc='85e6bd', mem_box='87bb64',
+                       proc_box='73bba1', div_line='57674b')
+        ramp = ('79bfff', HOVER_ACCENT, 'ff706b')
+        for name in ('used', 'free', 'available', 'cached', 'process'):
+            stops = ramp[::-1] if name in ('free', 'available') else ramp
+            for stop, colour in zip(('start', 'mid', 'end'), stops):
+                colours[f'{name}_{stop}'] = colour
+        (themes / 'Kael.theme').write_text(''.join(
+            f'theme[{key}]="#{value}"\n' for key, value in colours.items()))
+        return subprocess.call([binary], env=dict(os.environ, XDG_CONFIG_HOME=directory))
+
+
 if __name__ == '__main__':
+    if len(sys.argv) == 2 and sys.argv[1] in ('memory', 'disk'):
+        sys.exit(btop_panel(sys.argv[1]))
     if len(sys.argv) in (4, 5) and sys.argv[2] == '--hover':
         try:
             rows = hover(sys.argv[1], *map(int, sys.argv[3:]))

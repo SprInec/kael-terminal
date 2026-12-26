@@ -1,0 +1,618 @@
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1067,6 +1067,15 @@
+                     if m.kind == ratatui::crossterm::event::MouseEventKind::Moved)
+                 {
+                     continue 'main_loop;
++                }
++                if !self.dir_input.active && !self.desk.modal() && self.pr_nav_stack.is_empty() {
++                    if let Some(place) = self.desk.trail.navigate(&self.view, &current_event) {
++                        self.clear_image(Some(terminal))?;
++                        self.restore_visit(place);
++                        self.pending_clear = true;
++                        needs_draw = true;
++                        continue 'main_loop;
++                    }
+                 }
+                 if !self.dir_input.active
+                     && self.desk.input(&mut self.view, &current_event, self.ec)
+@@ -3459,6 +3468,9 @@
+                         remaining -= w;
+                     }
+                 };
++                if let Some((branch, color)) = self.desk.branch_status() {
++                    add(branch, color);
++                }
+                 if total > 0 {
+                     add(
+                         format!("{} / {}", (list.selected_abs + 1).min(total), total),
+@@ -3481,7 +3493,14 @@
+                     add("clean".into(), path_prefix_fg);
+                 }
+                 if left_area.width >= 78 {
+-                    add("F5 details  F8 insights".into(), path_prefix_fg);
++                    if let Some(age) = self.desk.fetch_age() {
++                        add(age, path_prefix_fg);
++                    }
++                    if let Some((hint, color)) = self.desk.rail_hint(list) {
++                        add(hint, color);
++                    } else {
++                        add("F5 details  F7 focus  F8 insights  F9 search  F10 refs".into(), path_prefix_fg);
++                    }
+                 }
+             }
+             f.render_widget(Paragraph::new(Line::from(path_spans)), left_area);
+@@ -4752,8 +4771,14 @@
+     /// in DiffView. Clears the compare mark on the way out so subsequent
+     /// Space starts a fresh selection.
+     fn open_compare_diff(&mut self, from_hash: String, to_hash: String) {
++        let mut path = None;
+         let mut commit_list_state = match self.view {
+             View::List(ref mut view) => view.take_list_state(),
++            View::FileHistory(ref mut view) => {
++                path = Some(view.version_paths(&from_hash, &to_hash));
++                let Some(state) = view.take_list_state() else { return };
++                state
++            }
+             _ => return,
+         };
+         // Mark is consumed on opening, UX described in the plan.
+@@ -4765,7 +4790,9 @@
+         // older one as the diff base. Falls back to (from, to) if either
+         // can't be located (rare, only if hashes drifted out of the loaded
+         // window between marking and confirming).
+-        let (older, newer) = {
++        let (older, newer) = if path.is_some() {
++            (from_hash.clone(), to_hash.clone())
++        } else {
+             let from = self
+                 .repository
+                 .commit(&CommitHash::from(from_hash.as_str()));
+@@ -4796,7 +4823,12 @@
+         // the gap counter update visually but no new lines
+         // appeared. 500 lines per side covers virtually every
+         // realistic file diff while staying bounded.
+-        match DiffEntry::load_for_commit_range(&repo_path, &older, &newer, 500) {
++        let diff = if let Some(paths) = path {
++            DiffEntry::load_range_paths(&repo_path, &from_hash, &to_hash, 500, &paths)
++        } else {
++            DiffEntry::load_for_commit_range(&repo_path, &older, &newer, 500)
++        };
++        match diff {
+             Ok(diff_entries) if !diff_entries.is_empty() => {
+                 // Open the dedicated 2-pane CompareView (file list on the
+                 // left, full diff of the selected file on the right). The
+@@ -4883,6 +4915,50 @@
+         }
+     }
+ 
++    fn restore_visit(&mut self, place: crate::kael::Visit) {
++        use crate::kael::Visit;
++        match &self.view {
++            View::Detail(_) => { self.close_detail(); }
++            View::Diff(_) => self.close_diff(),
++            View::Blame(_) => self.close_blame(),
++            View::FileHistory(_) => self.close_file_history(),
++            _ => {}
++        }
++        let View::List(v) = &mut self.view else { return };
++        let state = v.as_mut_list_state();
++        match place {
++            Visit::History(file, hash) => {
++                self.open_file_history(file);
++                if let View::FileHistory(v) = &mut self.view { v.select_version(&hash); }
++            }
++            Visit::Blame(file, rev) => self.blame_at(file, rev),
++            Visit::List(ref hash) | Visit::Detail(ref hash, _) | Visit::Diff(ref hash, _) => {
++                let target = CommitHash::from(hash.as_str());
++                if hash.is_empty() && state.commits.first().is_some_and(|c| c.is_uncommitted) {
++                    state.select_first();
++                } else if state.commit_hash_to_index.contains_key(&target) {
++                    state.select_commit_hash(&target);
++                } else {
++                    self.ec.send(AppEvent::NotifyWarn("Commit outside loaded history".into()));
++                    return;
++                }
++                match place {
++                    Visit::Detail(_, file) => {
++                        self.open_detail();
++                        if let View::Detail(v) = &mut self.view {
++                            v.select_file_by_path(&file);
++                        }
++                    }
++                    Visit::Diff(hash, file) => {
++                        self.open_detail();
++                        self.open_file_diff(hash, file);
++                    }
++                    _ => {}
++                }
++            }
++        }
++    }
++
+     fn open_file_history(&mut self, file_path: String) {
+         // Load history FIRST, same rationale as `open_blame`: if git log
+         // errors (rare for valid paths, but possible for files outside the
+@@ -4900,8 +4976,10 @@
+         };
+ 
+         let commit_list_state = match self.view {
++            View::List(ref mut view) => Some(view.take_list_state()),
+             View::Diff(ref mut view) => view.take_list_state(),
+             View::Detail(ref mut view) => Some(view.take_list_state()),
++            View::FileHistory(ref mut view) => view.take_list_state(),
+             View::Blame(ref mut view) => view.take_list_state(),
+             View::Uncommitted(ref mut view) => view.take_list_state(),
+             _ => None,
+@@ -4924,14 +5002,33 @@
+         }
+     }
+ 
+-    fn open_blame(&mut self, file_path: String) {
++    fn open_blame(&mut self, mut file_path: String) {
++        let revision = match &self.view {
++            View::FileHistory(v) => v.selected_version().map(|entry| {
++                file_path = entry.path.clone();
++                entry.hash.clone()
++            }),
++            View::Blame(v) => v.revision.clone(),
++            View::List(v) => {
++                let state = v.as_list_state();
++                state.commits.get(state.selected_abs).filter(|c| !c.is_uncommitted)
++                    .map(|c| c.commit.commit_hash.as_str().to_owned())
++            }
++            View::Detail(v) => Some(v.kael_hash().to_owned()),
++            View::Diff(v) => v.kael_hash().map(String::from),
++            _ => None,
++        };
++        self.blame_at(file_path, revision);
++    }
++
++    fn blame_at(&mut self, file_path: String, revision: Option<String>) {
+         // Load the blame BEFORE we touch the source view's state. If git
+         // blame errors (e.g. file doesn't exist in the working tree, like a
+         // path that was renamed or deleted in a later commit), the source
+         // view stays intact, taking its list_state before would leave it in
+         // a half-broken state that panics on the next render.
+         let repo_path = self.repository.path().to_path_buf();
+-        let lines = match crate::git::blame::load_blame(&repo_path, &file_path) {
++        let lines = match crate::git::blame::load_blame(&repo_path, &file_path, revision.as_deref()) {
+             Ok(l) => l,
+             Err(msg) => {
+                 self.ec
+@@ -4941,8 +5038,10 @@
+         };
+ 
+         let commit_list_state = match self.view {
++            View::List(ref mut view) => Some(view.take_list_state()),
+             View::Diff(ref mut view) => view.take_list_state(),
+             View::Detail(ref mut view) => Some(view.take_list_state()),
++            View::Blame(ref mut view) => view.take_list_state(),
+             View::FileHistory(ref mut view) => view.take_list_state(),
+             View::Uncommitted(ref mut view) => view.take_list_state(),
+             _ => None,
+@@ -4954,6 +5053,7 @@
+             self.ctx.clone(),
+             self.ec.sender(),
+         );
++        if let View::Blame(v) = &mut self.view { v.revision = revision; }
+     }
+ 
+     fn close_blame(&mut self) {
+@@ -6140,7 +6240,7 @@
+         // its change list so the user lands exactly where they were looking.
+         let preselect_file: Option<String> = match self.view {
+             View::Blame(ref view) => Some(view.file_path().to_string()),
+-            View::FileHistory(ref view) => Some(view.file_path().to_string()),
++            View::FileHistory(ref view) => view.selected_version().map(|e| e.path.clone()),
+             _ => None,
+         };
+ 
+@@ -7354,6 +7454,7 @@
+     }
+ 
+     fn close_dialog(&mut self) {
++        if !matches!(self.view, View::Dialog(_)) { return; }
+         if let View::Dialog(mut dialog) = std::mem::take(&mut self.view) {
+             self.view = dialog.take_before_view();
+             self.view.clear_graph_images();
+@@ -7794,6 +7895,7 @@
+ 
+         match result {
+             Ok(_) => {
++                self.desk.reload_refs();
+                 if pushed_new_branch {
+                     self.ci.poke();
+                 }
+--- a/src/git/actions.rs
++++ b/src/git/actions.rs
+@@ -834,6 +834,7 @@
+ 
+ #[derive(Debug, Clone)]
+ pub struct FileHistoryEntry {
++    pub path: String,
+     pub hash: String,
+     pub short_hash: String,
+     pub subject: String,
+@@ -846,9 +847,10 @@
+ pub fn file_history(path: &Path, file_path: &str) -> Result<Vec<FileHistoryEntry>, String> {
+     let output = Command::new("git")
+         .args([
+-            "log",
++            "--literal-pathspecs",
++            "log", "-z", "--name-status",
+             "--follow",
+-            "--format=%H|%s|%an|%ae|%ar",
++            "--format=%H%x00%s%x00%an%x00%ae%x00%ar",
+             "--",
+             file_path,
+         ])
+@@ -864,27 +866,39 @@
+     }
+ 
+     let stdout = String::from_utf8_lossy(&output.stdout);
+-    let entries = stdout
+-        .lines()
+-        .filter(|l| !l.is_empty())
+-        .filter_map(|line| {
+-            let parts: Vec<&str> = line.splitn(5, '|').collect();
+-            if parts.len() < 5 {
+-                return None;
+-            }
+-            let hash = parts[0].to_string();
+-            let short_hash = hash[..7.min(hash.len())].to_string();
+-            Some(FileHistoryEntry {
+-                hash,
+-                short_hash,
+-                subject: parts[1].to_string(),
+-                author: parts[2].to_string(),
+-                author_email: parts[3].to_lowercase(),
+-                date: parts[4].to_string(),
+-            })
+-        })
+-        .collect();
+-
++    // NUL fields keep pipes, tabs and newlines in subjects and names intact.
++    // With --follow Git reports the old path first on each rename.
++    let mut fields = stdout.split('\0').peekable();
++    let mut entries = Vec::new();
++    let mut name = file_path.to_owned();
++    while let Some(hash) = fields.next() {
++        if hash.is_empty() { continue; }
++        if hash.len() < 7 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
++            return Err("Unexpected git log record".into());
++        }
++        let mut field = || fields.next().map(String::from).ok_or("Incomplete git log record");
++        let subject = field()?;
++        let author = field()?;
++        let author_email = field()?.to_lowercase();
++        let date = field()?;
++        entries.push(FileHistoryEntry {
++            path: name.clone(),
++            hash: hash.into(),
++            short_hash: hash[..7].into(),
++            subject,
++            author,
++            author_email,
++            date,
++        });
++        while fields.peek().is_some_and(|s| s.starts_with('\n')) {
++            let status = fields.next().unwrap().trim_start();
++            let old = fields.next().ok_or("Missing history path")?;
++            if status.starts_with(['R', 'C']) {
++                let new = fields.next().ok_or("Missing rename target")?;
++                if new == name { name = old.to_owned(); }
++            }
++        }
++    }
+     Ok(entries)
+ }
+ 
+--- a/src/git/blame.rs
++++ b/src/git/blame.rs
+@@ -60,9 +60,11 @@
+     boundary: bool,
+ }
+ 
+-pub fn load_blame(repo_path: &Path, file_path: &str) -> Result<Vec<BlameLine>, String> {
++pub fn load_blame(repo_path: &Path, file_path: &str, revision: Option<&str>) -> Result<Vec<BlameLine>, String> {
+     let output = Command::new("git")
+-        .args(["blame", "--porcelain", "-w", "--", file_path])
++        .args(["--literal-pathspecs", "blame", "--porcelain", "-w"])
++        .args(revision)
++        .args(["--", file_path])
+         .current_dir(repo_path)
+         .output()
+         .map_err(|e| format!("Failed to run git blame: {}", e))?;
+--- a/src/git/diff.rs
++++ b/src/git/diff.rs
+@@ -92,12 +92,23 @@
+         to_hash: &str,
+         context_lines: u32,
+     ) -> Result<Vec<Self>, String> {
++        Self::load_range_paths(repo_path, from_hash, to_hash, context_lines, &[])
++    }
++
++    pub(crate) fn load_range_paths(
++        repo_path: &Path,
++        from_hash: &str,
++        to_hash: &str,
++        context_lines: u32,
++        paths: &[String],
++    ) -> Result<Vec<Self>, String> {
+         let output = Command::new("git")
+             .args([
+-                "diff",
++                "--literal-pathspecs", "diff",
+                 &format!("--unified={}", context_lines),
+-                &format!("{}..{}", from_hash, to_hash),
++                &format!("{}..{}", from_hash, to_hash), "--",
+             ])
++            .args(paths)
+             .current_dir(repo_path)
+             .output()
+             .map_err(|e| format!("Failed to run git diff: {}", e))?;
+@@ -577,7 +588,7 @@
+ }
+ 
+ /// Compute the changed byte ranges within a matched old/new line pair using
+-/// common-prefix + common-suffix analysis. Returns `(old_ranges, new_ranges)`.
++/// bounded character alignment after trimming equal ends. Returns `(old_ranges, new_ranges)`.
+ fn diff_intra_line(
+     old: &str,
+     new: &str,
+@@ -622,21 +633,54 @@
+     let old_end = old.len() - suffix_old_bytes;
+     let new_end = new.len() - suffix_new_bytes;
+ 
+-    let old_range = prefix_old_bytes..old_end;
+-    let new_range = prefix_new_bytes..new_end;
+-
+-    let old_ranges = if !old_range.is_empty() {
+-        vec![old_range]
+-    } else {
+-        vec![]
+-    };
+-    let new_ranges = if !new_range.is_empty() {
+-        vec![new_range]
+-    } else {
+-        vec![]
+-    };
+-
+-    (old_ranges, new_ranges)
++    // Align the changed middle in Unicode scalar values. Retain byte
++    // offsets for both the syntax renderer and the wrapped plain view.
++    let a = &old_rest[..old_rest.len() - suffix_chars];
++    let b = &new_rest[..new_rest.len() - suffix_chars];
++    let mut left = Vec::new();
++    let mut right = Vec::new();
++    let (mut x, mut y) = (prefix_old_bytes, prefix_new_bytes);
++    if !a.is_empty() && !b.is_empty() && a.len().saturating_mul(b.len()) <= 65536 {
++        let stride = b.len() + 1;
++        let mut table = vec![0u16; (a.len() + 1) * stride];
++        for i in (0..a.len()).rev() {
++            for j in (0..b.len()).rev() {
++                let k = i * stride + j;
++                table[k] = if a[i] == b[j] {
++                    1 + table[k + stride + 1]
++                } else {
++                    table[k + stride].max(table[k + 1])
++                };
++            }
++        }
++        let (mut i, mut j, mut u, mut v) = (0, 0, x, y);
++        while i < a.len() && j < b.len() {
++            if a[i] == b[j] {
++                let (start, l, r) = (i, u, v);
++                while i < a.len() && j < b.len() && a[i] == b[j] {
++                    u += a[i].len_utf8();
++                    v += b[j].len_utf8();
++                    i += 1;
++                    j += 1;
++                }
++                // Avoid splitting unrelated words at a lone common letter.
++                if i - start > 1 || !a[start].is_ascii_alphabetic() || (a.len() == b.len() && i == j) {
++                    if x < l { left.push(x..l); }
++                    if y < r { right.push(y..r); }
++                    (x, y) = (u, v);
++                }
++            } else if table[(i + 1) * stride + j] >= table[i * stride + j + 1] {
++                u += a[i].len_utf8();
++                i += 1;
++            } else {
++                v += b[j].len_utf8();
++                j += 1;
++            }
++        }
++    }
++    if x < old_end { left.push(x..old_end); }
++    if y < new_end { right.push(y..new_end); }
++    (left, right)
+ }
+ 
+ impl DiffEntry {
+@@ -663,6 +707,13 @@
+     use super::*;
+ 
+     #[test]
++    fn multiple_edits_preserve_unicode_boundaries() {
++        let (a,b) = diff_intra_line("速度1，距离2", "速度3，距离4");
++        assert_eq!(a, vec![6..7, 16..17]);
++        assert_eq!(a,b);
++    }
++
++    #[test]
+     fn identical_lines_produce_no_ranges() {
+         let (old, new) = diff_intra_line("foo bar", "foo bar");
+         assert!(old.is_empty());
+--- a/src/view/blame.rs
++++ b/src/view/blame.rs
+@@ -60,6 +60,7 @@
+ 
+ #[derive(Debug)]
+ pub struct BlameView<'a> {
++    pub(crate) revision: Option<String>,
+     commit_list_state: Option<CommitListState<'a>>,
+     file_path: String,
+     lines: Vec<BlameLine>,
+@@ -141,6 +142,7 @@
+         let focused_block = if blocks.is_empty() { None } else { Some(0) };
+ 
+         Self {
++            revision: None,
+             commit_list_state,
+             file_path,
+             lines,
+@@ -418,7 +420,7 @@
+             ),
+             Span::raw("  "),
+             Span::styled(
+-                format!("{} lines", self.lines.len()),
++                format!("{} lines  ·  {}", self.lines.len(), self.revision.as_deref().and_then(|r| r.get(..7)).unwrap_or("worktree")),
+                 Style::default().fg(theme.detail_label_fg),
+             ),
+         ]);
+@@ -892,7 +894,7 @@
+         // to the main `fg` on active rows so the dim grey doesn't drown in
+         // the `list_selected_bg` highlight.
+         let hash_fg = self.ctx.color_theme.list_hash_fg;
+-        let author_fg = self.ctx.color_theme.list_name_fg;
++        let author_fg = crate::kael::stable(&bl.author_mail);
+         let date_fg = self.ctx.color_theme.list_date_fg;
+         let subject_fg = self.ctx.color_theme.list_commit_message_fg;
+         // Line-number & separator chrome both use `divider_fg` (dim grey) at
+--- a/src/view/detail.rs
++++ b/src/view/detail.rs
+@@ -1029,6 +1029,9 @@
+ }
+ 
+ impl DetailView<'_> {
++    pub(crate) fn kael_hash(&self) -> &str {
++        self.commit.commit_hash.as_str()
++    }
+     pub(crate) fn kael_path(&self) -> Option<String> {
+         self.changes
+             .get(self.commit_detail_state.selected_file)
+--- a/src/view/diff.rs
++++ b/src/view/diff.rs
+@@ -3749,7 +3749,8 @@
+         let rel_start = abs_start.saturating_sub(chunk_start);
+         let rel_end = abs_end.saturating_sub(chunk_start).min(chunk.len());
+ 
+-        if rel_start >= chunk.len() || rel_start >= rel_end {
++        if rel_start >= chunk.len() || rel_start >= rel_end
++            || !chunk.is_char_boundary(rel_start) || !chunk.is_char_boundary(rel_end) {
+             continue;
+         }
+ 
+@@ -3973,6 +3974,11 @@
+ }
+ 
+ impl DiffView<'_> {
++    pub(crate) fn kael_hash(&self) -> Option<&str> {
++        (self.commit_list_state.is_some() && self.title.starts_with("Diff: ")
++            && !self.commit_hash.is_empty() && self.pr_origin.is_none())
++            .then_some(self.commit_hash.as_str())
++    }
+     pub(crate) fn kael_path(&self) -> Option<String> {
+         self.diff_entries
+             .first()
+--- a/src/view/file_history.rs
++++ b/src/view/file_history.rs
+@@ -30,6 +30,7 @@
+     commit_list_state: Option<CommitListState<'a>>,
+     file_path: String,
+     entries: Vec<FileHistoryEntry>,
++    marked: Option<usize>,
+     selected: usize,
+     /// Row under the mouse cursor (None when mouse is outside the content
+     /// area). Drives the transient row highlight.
+@@ -61,6 +62,7 @@
+             commit_list_state,
+             file_path,
+             entries,
++            marked: None,
+             selected: 0,
+             hovered: None,
+             scroll_offset: 0,
+@@ -77,6 +79,22 @@
+         self.commit_list_state.take()
+     }
+ 
++    pub(crate) fn selected_version(&self) -> Option<&FileHistoryEntry> {
++        self.entries.get(self.selected)
++    }
++
++    pub(crate) fn version_paths(&self, from: &str, to: &str) -> Vec<String> {
++        self.entries.iter().filter(|e| e.hash == from || e.hash == to)
++            .map(|e| e.path.clone()).collect()
++    }
++
++    pub(crate) fn select_version(&mut self, hash: &str) {
++        if let Some(i) = self.entries.iter().position(|entry| entry.hash == hash) {
++            self.selected = i;
++            self.scroll_offset = i.saturating_sub(4);
++        }
++    }
++
+     pub fn file_path(&self) -> &str {
+         &self.file_path
+     }
+@@ -197,6 +215,19 @@
+     }
+ 
+     pub fn handle_event(&mut self, event_with_count: UserEventWithCount, _key: KeyEvent) {
++        if _key.code == ratatui::crossterm::event::KeyCode::Char(' ') && !self.entries.is_empty() {
++            if let Some(i) = self.marked.take() {
++                if i != self.selected {
++                    self.tx.send(AppEvent::OpenCompareDiff {
++                        from_hash: self.entries[i.max(self.selected)].hash.clone(),
++                        to_hash: self.entries[i.min(self.selected)].hash.clone(),
++                    });
++                }
++            } else {
++                self.marked = Some(self.selected);
++            }
++            return;
++        }
+         let event = event_with_count.event;
+         let count = event_with_count.count;
+         match event {
+@@ -303,7 +334,10 @@
+                 self.file_path.clone(),
+                 Style::default().fg(theme.list_hash_fg),
+             ),
+-            Span::raw("  "),
++            Span::styled(
++                self.marked.map(|i| format!("   ◆ {}   ", self.entries[i].short_hash)).unwrap_or_else(|| "  ".into()),
++                Style::default().fg(crate::kael::GREEN),
++            ),
+             Span::styled(
+                 format!("{} {}", self.entries.len(), commits_word),
+                 Style::default().fg(theme.detail_label_fg),
+@@ -601,6 +635,7 @@
+         }
+         if !self.entries.is_empty() {
+             parts.push("↵:open commit".into());
++            parts.push("Space:compare  v:source".into());
+             parts.push(global(crate::event::UserEvent::FullCopy, "msg"));
+             parts.push(global(crate::event::UserEvent::ShortCopy, "hash"));
+         }
+--- a/src/widget/commit_list.rs
++++ b/src/widget/commit_list.rs
+@@ -1757,6 +1757,15 @@
+         }
+     }
+ 
++    pub(crate) fn kael_search_key(&self) -> Option<String> {
++        self.search_case_fuzzy_regex()
++            .map(|flags| format!("{flags:?}{}", self.search_input.value()))
++    }
++
++    pub(crate) fn kael_match(&self, idx: usize) -> bool {
++        self.search_matches.get(idx).is_some_and(|m| m.matched())
++    }
++
+     pub fn search_query_string(&self) -> Option<String> {
+         if let SearchState::Searching { .. } = self.search_state {
+             let query = self.search_input.value();

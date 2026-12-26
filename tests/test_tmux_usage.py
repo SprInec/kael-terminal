@@ -1,0 +1,118 @@
+import sys
+from pathlib import Path
+from queue import Queue
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest import TestCase
+from unittest.mock import patch
+
+with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1] / 'config/tmux'), *sys.path]):
+    import usage
+
+
+class UsageTests(TestCase):
+    def test_program_totals_prefer_pss_and_label_estimates(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for pid in ('1', '2', '3'):
+                task = root / pid
+                task.mkdir()
+                (task / 'comm').write_text('worker\n')
+                (task / 'status').write_text('VmRSS: 100 kB\n')
+                if pid != '3':
+                    (task / 'smaps_rollup').write_text('Pss: 40 kB\n')
+            items, note = usage.memory_items(root)
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0].size, 180 * 1024)
+            self.assertEqual(len(items[0].target), 3)
+            self.assertIn('1 个进程按 RSS', note)
+
+    def test_disk_counts_blocks_once_without_following_links(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nested = root / 'nested'
+            nested.mkdir()
+            data = nested / 'data'
+            data.write_bytes(b'x' * 8192)
+            (nested / 'copy').hardlink_to(data)
+            (root / 'loop').symlink_to(root)
+            (root / 'a\nb').touch()
+            output = Queue()
+            self.assertIn('完成', usage.disk_items(root, output, Event()))
+            rows = {}
+            while not output.empty():
+                rows.update((item.name, item) for item in output.get())
+            self.assertEqual(set(rows), {'nested', 'loop', 'a\nb'})
+            self.assertEqual(rows['nested'].size, (nested.stat().st_blocks + data.stat().st_blocks) * 512)
+            self.assertIsNone(rows['loop'].target)
+
+    def test_treemap_area_and_hits(self):
+        items = [usage.Item(str(n), n, '') for n in (50, 30, 20)]
+        tiles = usage.treemap(items, 100, 100, 20)
+        self.assertEqual([t.w * t.h for t in tiles], [1000, 600, 400])
+        for tile in tiles:
+            self.assertTrue(tile.contains(tile.x, tile.y))
+            self.assertFalse(tile.contains(tile.x + tile.w, tile.y))
+            self.assertFalse(tile.contains(tile.x, tile.y + tile.h))
+
+    def test_treemap_resizes_and_groups_small_entries(self):
+        items = [usage.Item('large', 800, '')] + [usage.Item('small', 1, '')] * 200
+        for width, height in ((42, 4), (150, 26), (1, 1), (1, 35)):
+            tiles = usage.treemap(items, 1000, width, height)
+            self.assertEqual(tiles[-1].rank, -1)
+            self.assertEqual(sum(t.w * t.h for t in tiles), width * height)
+            for y in range(height):
+                for x in range(width):
+                    self.assertEqual(sum(t.contains(x, y) for t in tiles), 1)
+        self.assertEqual(usage.treemap([], 0, 80, 15), [])
+        self.assertEqual(usage.treemap(items, 1000, 80, 0), [])
+
+    def test_compact_labels_preserve_units_and_extensions(self):
+        self.assertEqual(usage.tile_labels('备份文件.zip', 2048, 8192, 9, 3),
+                         ['备份….zip', '2.0 KiB', '25.0%'])
+        self.assertEqual(usage.tile_labels('Downloads', 10, 1000, 3, 2), ['1%'])
+        for width in range(1, 32):
+            for height in range(1, 5):
+                lines = usage.tile_labels('文档 archive.tar.gz', 48, 120000, width, height)
+                self.assertLessEqual(len(lines), height)
+                self.assertTrue(all(usage.cells(line) <= width for line in lines))
+                self.assertTrue(all(line.endswith('%') or line.endswith(' B') for line in lines[1:]))
+
+    def test_selection_does_not_add_tile_edges_or_reverse_backgrounds(self):
+        from unittest.mock import Mock
+        win = Mock()
+        items = [usage.Item('home', 80, '目录'), usage.Item('tmp', 20, '目录')]
+        tiles = usage.treemap(items, 100, 100, 15)
+        styles = [[usage.Style(n, n + 1, 0) for n in (1, 3, 5)] for _ in range(3)]
+        for selected in (0, 1):
+            win.reset_mock()
+            usage.paint_map(win, styles, 0, tiles, items, selected, 100, hovered=1)
+            dots = []
+            for call in win.addstr.call_args_list:
+                y, x, text, attr = call.args
+                tile = next(t for t in tiles if t.contains(x - 2, y))
+                style = styles[tile.rank][2 if tile.rank == selected else tile.rank]
+                self.assertIn(attr & ~usage.curses.A_BOLD, (style.title, style.accent))
+                self.assertFalse(set(text) & set('┏┓┗┛━┃▔▁▏▌'))
+                if text == '●':
+                    dots.append(tile.rank)
+            self.assertEqual(dots, [selected])
+
+    def test_hover_only_writes_changed_tiles_and_detail(self):
+        from unittest.mock import Mock
+        win = Mock()
+        win.getmaxyx.return_value = (34, 104)
+        items = [usage.Item(name, 25, '') for name in ('one', 'two', 'three', 'four')]
+        tiles = usage.treemap(items, 100, 100, 12)
+        styles = [[usage.Style(n, n + 1, 0) for n in (1, 3, 5)] for _ in range(5)]
+        usage.redraw_hover(win, styles, 20, tiles, items, 0, 100, 1, 2)
+        written = set()
+        for call in win.addstr.call_args_list:
+            y, x, text, *_ = call.args
+            if y == 32:
+                continue
+            written.add(next(t.rank for t in tiles if t.contains(x - 2, y - 20)))
+        self.assertEqual(written, {1, 2})
+        self.assertIn('three', win.addstr.call_args.args[2])
+        win.erase.assert_not_called()
+        win.refresh.assert_called_once()

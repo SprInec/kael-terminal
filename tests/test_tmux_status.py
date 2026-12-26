@@ -18,6 +18,31 @@ def plain(rendered):
 
 
 class StatusTest(unittest.TestCase):
+    def test_calendar_keeps_today_in_short_window(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 5, 31, 12, tzinfo=timezone.utc)
+        with patch('datetime.datetime') as clock:
+            clock.now.return_value.astimezone.return_value = now
+            for height in (7, 10, 24):
+                rows = list(map(plain, status.preview_rows('clock', Path('/'), 80, height)))
+                self.assertLessEqual(len(rows), height - 3)
+                self.assertIn('[31]', rows[-1])
+                self.assertTrue(all(status.width(row) <= 28 for row in rows))
+            compact = status.preview_rows('clock', Path('/'), 24, 6)
+            self.assertIn('2026-05-31', plain(compact[0]))
+
+    def test_resource_preview_percentages(self):
+        info = dict(MemTotal=1024, MemAvailable=256, SwapTotal=0)
+        with patch.object(status, 'memory_info', return_value=info), \
+                patch.object(status.shutil, 'disk_usage', return_value=(100, 60, 20)), \
+                patch.object(status.sys, 'path', [str(path.parent), *status.sys.path]):
+            for kind in ('memory', 'disk'):
+                rows = list(map(plain, status.preview_rows(kind, Path('/'), 100, 24)))
+                self.assertIn('75%', rows[0])
+                self.assertTrue(all(status.width(row) <= 36 for row in rows))
+                if kind == 'memory':
+                    self.assertIn('未启用', rows[-2])
+
     def test_history_rate_limit_and_gpu_disappearance(self):
         with tempfile.TemporaryDirectory() as directory, \
                 patch.dict(os.environ, XDG_CACHE_HOME=directory), \

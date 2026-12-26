@@ -191,13 +191,19 @@ def gpu_usage():
     return max(percentages, default=None)
 
 
-def memory_usage():
+def memory_info():
     info = {}
     for line in Path('/proc/meminfo').read_text().splitlines():
         key, value = line.split(':', 1)
         info[key] = int(value.split()[0])
-    total = info['MemTotal']
-    available = info.get('MemAvailable', info.get('MemFree', 0) + info.get('Buffers', 0) + info.get('Cached', 0))
+    info.setdefault('MemAvailable', sum(info.get(k, 0) for k in ('MemFree', 'Buffers', 'Cached')))
+    return info
+
+
+def memory_usage(info=None):
+    if info is None:
+        info = memory_info()
+    total, available = info['MemTotal'], info['MemAvailable']
     return max(0, min(100, round((total - available) * 100 / total)))
 
 
@@ -335,7 +341,8 @@ def human_size(size):
 def preview_rows(kind, path, columns, rows):
     room = max(16, columns - 6)
     if kind != 'path':
-        room = min(60, room)
+        limit = {'git': 60, 'clock': 28}.get(kind, 36)
+        room = min(limit, room)
     height = max(3, min(14, rows - 3))
     accent, text, muted = '#b1e969', '#dce5d3', '#a5bb8b'
 
@@ -344,6 +351,97 @@ def preview_rows(kind, path, columns, rows):
 
     def pair(key, value, colour=text, *, tail=False):
         return paint(key + '  ', muted) + paint(trim(literal(value), room - width(key) - 2, tail=tail), colour)
+
+    if kind == 'clock':
+        import calendar
+        from datetime import datetime
+
+        now = datetime.now().astimezone()
+        weekdays = '一二三四五六日'
+        if room < 28 or height < 4:
+            return [paint(now.strftime('%Y-%m-%d') + ' 周' + weekdays[now.weekday()], accent, True),
+                    pair('时间', now.strftime('%H:%M:%S')), pair('时区', now.strftime('UTC%z'))]
+        result = [paint(now.strftime('%Y-%m-%d  %H:%M:%S'), accent, True) +
+                  paint('  周' + weekdays[now.weekday()], text),
+                  pair('时区', now.strftime('%Z  UTC%z')),
+                  paint(' ' + '  '.join(weekdays[:5]), muted) +
+                  paint('  六  日', '#d7c183')]
+        weeks = calendar.Calendar().monthdayscalendar(now.year, now.month)
+        # Keep today visible even when the last weeks would be clipped.
+        current = next(i for i, week in enumerate(weeks) if now.day in week)
+        count = height - 3
+        start = max(0, current + 1 - count)
+        for week in weeks[start:start + count]:
+            cells = []
+            for i, day in enumerate(week):
+                if day == now.day:
+                    cells.append(paint(f'[{day:2}]', accent, True))
+                else:
+                    cells.append(paint(f' {day:2} ' if day else '    ', text if i < 5 else '#d7c183'))
+            result.append(''.join(cells))
+        return result[:height]
+
+    if kind == 'host':
+        import pwd
+
+        system = os.uname()
+        uid = os.geteuid()
+        try:
+            user = pwd.getpwuid(uid).pw_name
+        except KeyError:
+            user = '—'
+        minutes = int(float(Path('/proc/uptime').read_text().split()[0])) // 60
+        return [pair('用户', user, accent), pair('主机', system.nodename),
+                pair('UID', uid), pair('架构', system.machine),
+                pair('内核', system.release),
+                pair('运行', f'{minutes // 1440} 天 {minutes // 60 % 24} 小时 {minutes % 60} 分')][:height]
+
+    if kind in ('memory', 'disk', 'load'):
+        from monitor import heat_bar, heat_colour
+
+        def gauge(label, percent, value):
+            return (paint(label + '  ', muted) +
+                    heat_bar(percent, max(2, room - width(label) - width(value) - 4)) +
+                    paint('  ' + value, '#' + heat_colour(percent), True))
+
+        if kind == 'load':
+            cores = os.cpu_count() or 1
+            return [pair('逻辑核', cores, accent)] + [
+                gauge(f'{period:2} 分', value * 100 / cores, f'{value:.2f}')
+                for period, value in zip((1, 5, 15), os.getloadavg())
+            ] + [paint('计入可运行和不可中断等待的任务', muted),
+                 paint('满格表示负载达到逻辑核数', muted)]
+
+        if kind == 'disk':
+            total, used, free = shutil.disk_usage(path)
+            percent = round(used * 100 / (used + free))
+            result = [gauge('占用', percent, f'{percent}%'), pair('挂载点', path),
+                      pair('总量', human_size(total)), pair('已用', human_size(used)),
+                      pair('可用', human_size(free), accent)]
+            stat = os.statvfs(path)
+            if stat.f_files:
+                pct = round(100 * (stat.f_files - stat.f_ffree) / stat.f_files)
+                result.append(gauge('Inode', pct, f'{pct}%'))
+            result.append(paint('左键分析目录占用 · 右键实时监控', accent))
+            return result[:height]
+
+        info = memory_info()
+        total, available = info['MemTotal'], info['MemAvailable']
+        percent = memory_usage(info)
+        result = [gauge('内存', percent, f'{percent}%'),
+                  pair('已用', human_size((total - available) * 1024) + ' / ' + human_size(total * 1024)),
+                  pair('可用', human_size(available * 1024), accent),
+                  pair('缓存', human_size(info.get('Cached', 0) * 1024))]
+        swap = info.get('SwapTotal', 0)
+        if swap:
+            used = swap - info['SwapFree']
+            pct = round(100 * used / swap)
+            result.extend([gauge('交换', pct, f'{pct}%'),
+                           pair('已用', human_size(used * 1024) + ' / ' + human_size(swap * 1024))])
+        else:
+            result.append(pair('交换', '未启用'))
+        result.append(paint('左键分析程序占用 · 右键实时监控', accent))
+        return result[:height]
 
     root = git_root(path)
     if kind == 'path':
@@ -709,9 +807,6 @@ def render(path_string, columns, disk, session='', accent='', online=None, busy=
     highlight = '#' + accent if re.fullmatch('[0-9a-fA-F]{6}', accent) else clean
     amber, red = '#d7c183', '#e6a091'
 
-    def segment(text, colour=foreground):
-        return (text, f'#[fg={colour},nobold,noreverse]{text}#[default]')
-
     def resource(icon, label, value, history=None):
         colour = muted
         if value.endswith('%'):
@@ -719,23 +814,22 @@ def render(path_string, columns, disk, session='', accent='', online=None, busy=
             colour = red if percent >= 90 else amber if percent >= 75 else foreground
         title = icon + ' ' + (label + ' ' if columns >= 160 else '')
         chart, styled = sparkline(history, label == 'GPU') if history else ('', '')
-        target = {'CPU': 0, 'GPU': 1}.get(label)
-        start = '' if target is None else f'#[range=control|{target}]'
-        end = '' if target is None else '#[range=right]'
+        target = {'CPU': 0, 'GPU': 1, 'MEM': 5, 'DSK': 6}[label]
         return (title + chart + value,
-                f'{start}#[fg={muted},nobold]{title}{styled}#[fg={colour}]{value}#[default]{end}')
+                f'#[range=control|{target}]#[fg={muted},nobold]{title}{styled}'
+                f'#[fg={colour}]{value}#[default]#[range=right]')
 
     hostname = trim(safe(os.uname().nodename.split('.')[0]), 22)
     clock = time.strftime(' %m-%d   %H:%M' if columns >= 140 else ' %H:%M')
-    clock_part = segment(clock + ' ', path_colour)
+    clock_part = field(9, [(clock + ' ', path_colour)])
     optional = [('cpu', resource('', 'CPU', cpu)),
                 ('memory', resource('', 'MEM', memory)),
                 ('disk', resource('', 'DSK', disk_pct)),
-                ('host', segment(' ' + hostname, muted))]
+                ('host', field(8, [(' ' + hostname, muted)]))]
     if gpu_history:
         optional.insert(1, ('gpu', resource('󰢮', 'GPU', f'{gpu_history[-1]}%')))
     if columns >= 190:
-        optional.insert(-1, ('load', segment(' ' + '%.2f' % os.getloadavg()[0], muted)))
+        optional.insert(-1, ('load', field(7, [(' ' + '%.2f' % os.getloadavg()[0], muted)])))
     # Retain directory/Git first; progressively remove lower-priority telemetry.
     def ending_width():
         return sum(width(part[0]) + 3 for _, part in optional) + width(clock_part[0]) + 3
@@ -797,7 +891,7 @@ def render(path_string, columns, disk, session='', accent='', online=None, busy=
         warning = suffix.split()[0]
         return field(3, [(warning if width(warning) <= budget else '=!', GIT_COLOURS['='], True)])[1]
     if budget < width(clock_part[0]):
-        return segment(trim(time.strftime('%H:%M'), budget), path_colour)[1]
+        return field(9, [(trim(time.strftime('%H:%M'), budget), path_colour)])[1]
     return result + '#[default]'
 
 
@@ -805,8 +899,8 @@ if __name__ == '__main__':
     if len(sys.argv) == 6 and sys.argv[1] == '--hover':
         try:
             rows = preview_rows(sys.argv[2], Path(sys.argv[3]).resolve(), int(sys.argv[4]), int(sys.argv[5]))
-        except (OSError, ValueError):
-            rows = ['暂时无法读取当前目录']
+        except (OSError, ValueError, KeyError, ZeroDivisionError):
+            rows = ['暂时无法读取数据']
         print(int(time.time()), *rows, sep='|')
     elif len(sys.argv) == 3 and sys.argv[1] == '--accent-palette':
         if re.fullmatch(r'[0-9a-fA-F]{6}', sys.argv[2]):

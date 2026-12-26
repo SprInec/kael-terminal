@@ -434,7 +434,7 @@ function attachCapsuleAlignment(frontend, settings) {
     patchRenderer(service._renderer?.value);
     terminal.refresh(0, terminal.rows - 1);
     return {
-        visibleFrames: () => paneBorders?.visibleFrames(0, terminal.rows - 1),
+        visibleFrames: (first = 0, last = terminal.rows - 1) => paneBorders?.visibleFrames(first, last),
         dispose() {
             unpatchRenderer?.();
             motion?.dispose();

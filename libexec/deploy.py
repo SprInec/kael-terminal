@@ -207,6 +207,7 @@ def config_files(headless, tabby_modules, tudo_official=False):
     zsh = os.path.abspath(shutil.which("zsh") or "/usr/bin/zsh")
     tokens = {
         "@@TMUX_STATUS@@": tmux_quote(XDG_CONFIG / "tmux/status.conf"),
+        "@@PATH_HELPER@@": tmux_quote(XDG_CONFIG / "tmux/path_links.py"),
         "@@TMUX_BASE@@": tmux_quote(HOME / ".tmux.conf"),
         "@@TMUX_INDEPENDENT@@": tmux_quote(XDG_CONFIG / "tmux/independent-borders.conf"),
         "@@TMUX_SESSIONX@@": tmux_quote(DATA / "plugins/tmux-sessionx/sessionx.tmux"),
@@ -264,6 +265,7 @@ def config_files(headless, tabby_modules, tudo_official=False):
         "tmux/codex_sessions.py": XDG_CONFIG / "tmux/codex_sessions.py",
         "tmux/status.py": XDG_CONFIG / "tmux/status.py",
         "tmux/monitor.py": XDG_CONFIG / "tmux/monitor.py",
+        "tmux/usage.py": XDG_CONFIG / "tmux/usage.py",
         "nvim/after/plugin/kael-keys.lua": XDG_CONFIG / "nvim/after/plugin/kael-keys.lua",
         "tmux/keyapps.py": XDG_CONFIG / "tmux/keyapps.py",
         "tmux/shortcuts.py": XDG_CONFIG / "tmux/shortcuts.py",
@@ -285,6 +287,9 @@ def config_files(headless, tabby_modules, tudo_official=False):
     }
     mapping.update(nvim_config_files())
     if not headless:
+        mapping["tmux/path_links.py"] = XDG_CONFIG / "tmux/path_links.py"
+        pattern = PLUGINS / "local/tabby-tmux-capsule-alignment/path-patterns.json"
+        files.append(File(XDG_CONFIG / "tmux/path-patterns.json", pattern.read_bytes()))
         mapping["tabby/config.yaml"] = TABBY / "config.yaml"
         for source in sorted(PLUGINS.rglob("*")):
             relative = source.relative_to(PLUGINS)
@@ -382,7 +387,8 @@ def apply(args):
         files = [file for file in files if file.target in handbook]
     elif args.only == "codex-sessions":
         targets = handbook | {XDG_CONFIG / "tmux" / name for name in
-                              ("status.py", "status.conf", "codex_sessions.py", "codex_data.py", "codex_markdown.py", "palette.py")}
+                              ("status.py", "status.conf", "monitor.py", "usage.py", "codex_sessions.py",
+                               "codex_data.py", "codex_markdown.py", "palette.py")}
         targets.update(TABBY / "plugins/local/tabby-tmux-capsule-alignment" / name
                        for name in ("status-motion.js", "monitor-bars.js", "workspace-motion.js", "renderer.js"))
         files = [file for file in files if file.target in targets]
@@ -393,17 +399,20 @@ def apply(args):
                    XDG_CONFIG / "kael-terminal/completion.zsh",
                    XDG_CONFIG / "nvim/after/plugin/kael-keys.lua",
                    *(XDG_CONFIG / "tmux" / name for name in
-                     ("palette.py", "monitor.py", "independent-borders.conf"))}
+                     ("palette.py", "monitor.py", "usage.py", "independent-borders.conf"))}
         files = [file for file in files if file.target in targets]
     elif args.only == "tmux-sessionx":
         plugin_dir = DATA / "plugins/tmux-sessionx"
         files = [file for file in files if file.target == HOME / ".tmux.conf" or
                  file.target in handbook or
-                 file.target in (XDG_CONFIG / "tmux/palette.py", XDG_CONFIG / "tmux/monitor.py") or
+                 file.target in (XDG_CONFIG / "tmux/palette.py", XDG_CONFIG / "tmux/monitor.py", XDG_CONFIG / "tmux/usage.py") or
                  plugin_dir in file.target.parents]
-    elif args.only == "file-drop":
+    elif args.only in ("file-drop", "path-links"):
         plugin = TABBY / "plugins/local/tabby-tmux-capsule-alignment"
         targets = {plugin / "index.js", plugin / "file-drop.js",
+                   plugin / "path-links.js", plugin / "path-patterns.json", plugin / "renderer.js",
+                   plugin / "canvas-pane-borders.js",
+                   XDG_CONFIG / "tmux/path_links.py", XDG_CONFIG / "tmux/path-patterns.json",
                    XDG_CONFIG / "tmux/independent-borders.conf"}
         files = [file for file in files if file.target in targets]
     elif args.only == "blink-icons":
@@ -689,7 +698,7 @@ def main():
     parser.add_argument("--force", action="store_true", help="回滚时允许覆盖后来修改过的配置")
     parser.add_argument("--tabby-modules", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tudo-official", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--only", choices=("codex-sessions", "tmux-sessionx", "completion", "blink-icons", "shortcuts", "kael", "file-drop"),
+    parser.add_argument("--only", choices=("codex-sessions", "tmux-sessionx", "completion", "blink-icons", "shortcuts", "kael", "file-drop", "path-links"),
                         help="仅部署指定组件及其配置")
     parser.add_argument("--incremental", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--bootstrap", action="store_true", help=argparse.SUPPRESS)

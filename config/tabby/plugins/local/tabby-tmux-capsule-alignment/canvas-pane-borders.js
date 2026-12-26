@@ -12,6 +12,9 @@ const topTitleMode = 1;
 const bottomTitleMode = 3;
 const frameModeMask = 3;
 const floatingFrameFlag = 4;
+// Direction refers to the pane relative to this border, not the active pane.
+const codexLeftFlag = 8;
+const codexRightFlag = 16;
 const fallbackBorder = /^[─│┌┐└┘├┤┬┴┼╭╮╰╯╴╵╶╷]$/u;
 
 function readEdge(field, count) {
@@ -30,9 +33,11 @@ function attachPaneBorders(terminal) {
         if (fields.length !== 7 || fields.slice(0, 4).some(field => !/^\d+$/.test(field))) return true;
         const [column, row, count, flags] = fields.slice(0, 4).map(Number);
         if (row >= terminal.rows || count < 1 || column + count > terminal.cols ||
-            flags > (floatingFrameFlag | frameModeMask)) return true;
+            flags > (codexLeftFlag | codexRightFlag | floatingFrameFlag | frameModeMask)) return true;
         const mode = flags & frameModeMask;
         const floating = Boolean(flags & floatingFrameFlag);
+        const codexLeft = Boolean(flags & codexLeftFlag);
+        const codexRight = Boolean(flags & codexRightFlag);
 
         const buffer = service.buffer;
         const line = buffer.lines.get(buffer.ybase + row);
@@ -49,7 +54,7 @@ function attachPaneBorders(terminal) {
             line.loadCell(x, cell);
             const attributes = cell.extended.clone();
             const boxGlyph = titleRow && fallbackBorder.test(cell.getChars());
-            frames.set(attributes, { mode, edges, offset, boxGlyph, floating });
+            frames.set(attributes, { mode, edges, offset, boxGlyph, floating, codexLeft, codexRight });
             // BufferLine replaces this reference on a normal write, including clears and overlays.
             cell.extended = attributes;
             cell.bg |= extendedFlag;

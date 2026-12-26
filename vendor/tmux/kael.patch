@@ -1282,7 +1282,7 @@
  
  	struct grid_cell cached_gc;
  	struct grid_cell cached_active_gc;
-@@ -2283,6 +2304,23 @@
+@@ -2283,6 +2304,28 @@
  	struct redraw_scene	*redraw_scene;
  
  	struct event		 repeat_timer;
@@ -1293,7 +1293,12 @@
 +#define PREVIEW_PATH (UINT_MAX - 2)
 +#define PREVIEW_GIT (UINT_MAX - 3)
 +#define PREVIEW_CODEX (UINT_MAX - 4)
-+#define PREVIEW_FIRST_RESOURCE PREVIEW_CODEX
++#define PREVIEW_MEMORY (UINT_MAX - 5)
++#define PREVIEW_DISK (UINT_MAX - 6)
++#define PREVIEW_LOAD (UINT_MAX - 7)
++#define PREVIEW_HOST (UINT_MAX - 8)
++#define PREVIEW_CLOCK (UINT_MAX - 9)
++#define PREVIEW_FIRST_RESOURCE PREVIEW_CLOCK
 +	char			*resource_text;
 +	u_int			 resource_generation;
 +	u_int			 resource_lines;
@@ -1306,7 +1311,7 @@
  
  	struct event		 click_timer;
  	int			 click_loc;
-@@ -3869,6 +3907,8 @@
+@@ -3869,6 +3912,8 @@
  enum pane_lines	 window_get_pane_lines(struct window *);
  int		 window_get_pane_status(struct window *);
  int		 window_border_type_is_separate(struct window *);
@@ -1315,7 +1320,7 @@
  int		 window_pane_get_pane_status(struct window_pane *);
  struct style_range *window_pane_status_get_range(struct window_pane *, u_int,
  		     u_int);
-@@ -3878,6 +3918,21 @@
+@@ -3878,6 +3923,21 @@
  		     int, int);
  
  /* window-border.c */
@@ -2303,7 +2308,7 @@ index 3e9d56d..192e4e0 100644
  	struct client		*c;
  	struct window		*w;
  	struct redraw_line	*lines;
-@@ -1087,7 +1091,151 @@ redraw_build_cells(struct redraw_build_ctx *bctx)
+@@ -1087,7 +1091,158 @@ redraw_build_cells(struct redraw_build_ctx *bctx)
  	TAILQ_FOREACH_REVERSE(wp, &w->z_index, window_panes_zindex, zentry)
  		redraw_mark_pane(bctx, wp);
  	redraw_mark_two_pane_colours(bctx);
@@ -2334,6 +2339,8 @@ index 3e9d56d..192e4e0 100644
 +	    bctx->sy >= 6 && bctx->w->modal == NULL) {
 +		if (scene->preview >= PREVIEW_FIRST_RESOURCE) {
 +			sx = scene->preview == PREVIEW_GPU ? 44 : 64;
++			if (scene->preview <= PREVIEW_MEMORY)
++				sx = scene->preview == PREVIEW_CLOCK ? 32 : 40;
 +			if (scene->preview == PREVIEW_PATH)
 +				/* Leave room for the title, border and padding. */
 +				sx = c->path_width < 20 ? 24 : c->path_width + 4;
@@ -2387,6 +2394,11 @@ index 3e9d56d..192e4e0 100644
 +	if (scene->preview >= PREVIEW_FIRST_RESOURCE)
 +		label = xstrdup(scene->preview == PREVIEW_PATH ? " 路径  ·  目录概览 " :
 +		    scene->preview == PREVIEW_GIT ? " Git  ·  仓库概览 " :
++		    scene->preview == PREVIEW_MEMORY ? " MEM  ·  内存概览 " :
++		    scene->preview == PREVIEW_DISK ? " DSK  ·  根文件系统 " :
++		    scene->preview == PREVIEW_LOAD ? " 系统  ·  平均负载 " :
++		    scene->preview == PREVIEW_HOST ? " 主机  ·  用户与系统 " :
++		    scene->preview == PREVIEW_CLOCK ? " 时间  ·  本地月历 " :
 +		    scene->preview == PREVIEW_CODEX ? " Codex  ·  会话概览 " :
 +		    scene->preview == PREVIEW_CPU ?
 +		    " CPU  ·  核心概览 " : " GPU  ·  训练概览 ");
@@ -2456,7 +2468,7 @@ index 3e9d56d..192e4e0 100644
  }
  
  /*
-@@ -1119,6 +1264,8 @@ redraw_make_scene(struct client *c)
+@@ -1119,6 +1271,8 @@ redraw_make_scene(struct client *c)
  	redraw_build_cells(&bctx);
  
  	scene = xcalloc(1, sizeof *scene);
@@ -2465,7 +2477,7 @@ index 3e9d56d..192e4e0 100644
  	scene->c = c;
  	scene->w = w;
  	scene->lines = xcalloc(bctx.sy, sizeof *scene->lines);
-@@ -1182,6 +1329,10 @@ redraw_free_scene(struct redraw_scene *scene)
+@@ -1182,6 +1336,10 @@ redraw_free_scene(struct redraw_scene *scene)
  			}
  		}
  	}
@@ -2476,7 +2488,7 @@ index 3e9d56d..192e4e0 100644
  	free(scene->lines);
  	free(scene);
  }
-@@ -1371,6 +1522,12 @@ redraw_get_scene(struct client *c)
+@@ -1371,6 +1529,12 @@ redraw_get_scene(struct client *c)
  	redraw_get_window_offset(c, &ox, &oy, &sx, &sy);
  	if (scene == NULL)
  		reason = "missing";
@@ -2489,7 +2501,7 @@ index 3e9d56d..192e4e0 100644
  	else if (scene->w != w)
  		reason = "window changed";
  	else if (scene->generation != w->redraw_scene_generation)
-@@ -1716,7 +1873,8 @@ redraw_draw_menu_span(struct redraw_draw_ctx *dctx,
+@@ -1716,7 +1880,8 @@ redraw_draw_menu_span(struct redraw_draw_ctx *dctx,
  {
  	struct redraw_scene	*scene = dctx->scene;
  	struct tty		*tty = &scene->c->tty;
@@ -2542,7 +2554,7 @@ diff --git a/server-client.c b/server-client.c
 index 462cd4e..0c8cbbf 100644
 --- a/server-client.c
 +++ b/server-client.c
-@@ -111,6 +111,132 @@ server_client_check_nested(struct client *c)
+@@ -111,6 +111,137 @@ server_client_check_nested(struct client *c)
  	return (0);
  }
  
@@ -2567,6 +2579,11 @@ index 462cd4e..0c8cbbf 100644
 +
 +	option = c->preview_visible == PREVIEW_PATH ? "@kael-path-preview" :
 +	    c->preview_visible == PREVIEW_GIT ? "@kael-git-preview" :
++	    c->preview_visible == PREVIEW_MEMORY ? "@kael-memory-preview" :
++	    c->preview_visible == PREVIEW_DISK ? "@kael-disk-preview" :
++	    c->preview_visible == PREVIEW_LOAD ? "@kael-load-preview" :
++	    c->preview_visible == PREVIEW_HOST ? "@kael-host-preview" :
++	    c->preview_visible == PREVIEW_CLOCK ? "@kael-clock-preview" :
 +	    c->preview_visible == PREVIEW_CODEX ? "@kael-codex-preview" :
 +	    c->preview_visible == PREVIEW_CPU ?
 +	    "@kael-cpu-preview" : "@kael-gpu-preview";
@@ -2675,7 +2692,7 @@ index 462cd4e..0c8cbbf 100644
  /* Set client key table. */
  void
  server_client_set_key_table(struct client *c, const char *name)
-@@ -118,6 +237,7 @@ server_client_set_key_table(struct client *c, const char *name)
+@@ -118,6 +242,7 @@ server_client_set_key_table(struct client *c, const char *name)
  	if (name == NULL)
  		name = server_client_get_key_table(c);
  
@@ -2683,7 +2700,7 @@ index 462cd4e..0c8cbbf 100644
  	key_bindings_unref_table(c->keytable);
  	c->keytable = key_bindings_get_table(name, 1);
  	c->keytable->references++;
-@@ -196,6 +316,8 @@ server_client_create(int fd)
+@@ -196,6 +321,8 @@ server_client_create(int fd)
  	c->keytable = key_bindings_get_table("root", 1);
  	c->keytable->references++;
  
@@ -2692,7 +2709,7 @@ index 462cd4e..0c8cbbf 100644
  	evtimer_set(&c->repeat_timer, server_client_repeat_timer, c);
  	evtimer_set(&c->click_timer, server_client_click_timer, c);
  	evtimer_set(&c->exit_timer, server_client_exit_timer, c);
-@@ -428,6 +550,10 @@ server_client_lost(struct client *c)
+@@ -428,6 +555,10 @@ server_client_lost(struct client *c)
  	free(c->exit_session);
  	free(c->exit_message);
  
@@ -2703,14 +2720,14 @@ index 462cd4e..0c8cbbf 100644
  	evtimer_del(&c->repeat_timer);
  	evtimer_del(&c->click_timer);
  	evtimer_del(&c->exit_timer);
-@@ -976,6 +1102,18 @@ have_event:
+@@ -976,6 +1107,18 @@ have_event:
  
  	if (server_client_check_mouse_status(c, m, type, x, y, &loc) != 0)
  		return (KEYC_UNKNOWN);
 +	if (type == KEYC_TYPE_MOUSEMOVE && w->modal == NULL &&
 +	    server_client_previews_enabled(s->options) && m->statusat >= 0 &&
 +	    y == (u_int)m->statusat && loc >= KEYC_MOUSE_LOCATION_CONTROL0 &&
-+	    loc <= KEYC_MOUSE_LOCATION_CONTROL4)
++	    loc <= KEYC_MOUSE_LOCATION_CONTROL9)
 +		server_client_preview(c, PREVIEW_CPU -
 +		    (loc - KEYC_MOUSE_LOCATION_CONTROL0), x);
 +	else if (type == KEYC_TYPE_MOUSEMOVE && m->w != -1 &&
@@ -2722,7 +2739,7 @@ index 462cd4e..0c8cbbf 100644
  	if (w->modal != NULL && loc != KEYC_MOUSE_LOCATION_NOWHERE)
  		return (KEYC_UNKNOWN);
  
-@@ -1425,6 +1563,9 @@ server_client_key_callback(struct cmdq_item *item, void *data)
+@@ -1425,6 +1568,9 @@ server_client_key_callback(struct cmdq_item *item, void *data)
  		fatal("gettimeofday failed");
  	session_update_activity(s, &c->activity_time);
  
@@ -2732,7 +2749,7 @@ index 462cd4e..0c8cbbf 100644
  	/* Check for mouse keys. */
  	m->valid = 0;
  	if (key == KEYC_MOUSE || key == KEYC_DOUBLECLICK) {
-@@ -1507,6 +1648,11 @@ table_changed:
+@@ -1507,6 +1653,11 @@ table_changed:
  	    key0 == (prefix2 & (KEYC_MASK_KEY|KEYC_MASK_MODIFIERS))) &&
  	    strcmp(table->name, "prefix") != 0) {
  		server_client_set_key_table(c, "prefix");
@@ -2744,7 +2761,7 @@ index 462cd4e..0c8cbbf 100644
  		server_status_client(c);
  		goto out;
  	}
-@@ -1579,6 +1725,7 @@ try_again:
+@@ -1579,6 +1730,7 @@ try_again:
  		 */
  		repeat = server_client_repeat_time(c, bd);
  		if (repeat != 0) {
@@ -2752,7 +2769,7 @@ index 462cd4e..0c8cbbf 100644
  			c->flags |= CLIENT_REPEAT;
  			c->last_key = bd->key;
  
-@@ -1609,7 +1756,12 @@ try_again:
+@@ -1609,7 +1761,17 @@ try_again:
  	 * Binding movement keys is useless since we only turn them on when the
  	 * application requests, so don't let them exit the prefix table.
  	 */
@@ -2762,11 +2779,16 @@ index 462cd4e..0c8cbbf 100644
 +	    key == KEYC_MOUSEMOVE_CONTROL2 ||
 +	    key == KEYC_MOUSEMOVE_CONTROL3 ||
 +	    key == KEYC_MOUSEMOVE_CONTROL4 ||
++	    key == KEYC_MOUSEMOVE_CONTROL5 ||
++	    key == KEYC_MOUSEMOVE_CONTROL6 ||
++	    key == KEYC_MOUSEMOVE_CONTROL7 ||
++	    key == KEYC_MOUSEMOVE_CONTROL8 ||
++	    key == KEYC_MOUSEMOVE_CONTROL9 ||
 +	    key == KEYC_MOUSEMOVE_PANE ||
  	    key == KEYC_MOUSEMOVE_STATUS ||
  	    key == KEYC_MOUSEMOVE_STATUS_LEFT ||
  	    key == KEYC_MOUSEMOVE_STATUS_RIGHT ||
-@@ -2264,7 +2416,8 @@ server_client_reset_state(struct client *c)
+@@ -2264,7 +2426,8 @@ server_client_reset_state(struct client *c)
  					mode |= MODE_MOUSE_ALL;
  			}
  		}
@@ -2776,7 +2798,7 @@ index 462cd4e..0c8cbbf 100644
  		    w->sb == PANE_SCROLLBARS_MODAL ||
  		    w->sb == PANE_SCROLLBARS_AUTOHIDE)
  			mode |= MODE_MOUSE_ALL;
-@@ -2276,6 +2429,9 @@ server_client_reset_state(struct client *c)
+@@ -2276,6 +2439,9 @@ server_client_reset_state(struct client *c)
  	if (prompt)
  		mode &= ~MODE_BRACKETPASTE;
  
@@ -2786,7 +2808,7 @@ index 462cd4e..0c8cbbf 100644
  	/* Set the terminal mode and reset attributes. */
  	tty_update_mode(tty, mode, s);
  	tty_reset(tty);
-@@ -2478,6 +2634,14 @@ server_client_check_redraw(struct client *c)
+@@ -2478,6 +2644,14 @@ server_client_check_redraw(struct client *c)
  
  	if (c->flags & (CLIENT_CONTROL|CLIENT_SUSPENDED))
  		return;
@@ -2918,3 +2940,400 @@ index 0333894..b266e6d 100644
  /* cmd-wait-for.c */
  void	cmd_wait_for_client_lost(struct client *);
  void	cmd_wait_for_flush(void);
+--- a/tmux.h
++++ b/tmux.h
+@@ -1484,6 +1484,7 @@
+ 	struct window_pane	*active;
+ 	struct window_pane	*modal;
+ 	struct window_pane	*modal_last;
++	struct window_pane	*modal_parent;
+ 	struct window_pane	*was_zoomed;
+ 	struct window_panes 	 last_panes;
+ 	struct window_panes      z_index;
+--- a/server-client.c
++++ b/server-client.c
+@@ -1007,6 +1007,67 @@
+ 	return (0);
+ }
+ 
++/*
++ * A modal popup can block its client's command queue. Handle Tabby's
++ * completed path clicks directly, using the visible grid for exact byte
++ * offsets even with wide glyphs, tabs, combining marks or copy mode.
++ */
++static void
++server_client_path_click(struct client *c, struct window_pane *wp,
++    struct mouse_event *m)
++{
++	struct session		*s = c->session;
++	struct grid		*gd = wp->screen->grid;
++	struct grid_cell	 gc;
++	u_int			 x, y, i, offset = 0;
++	char			*argv[9], *line, *cwd, *remote;
++	char			 pane[32], column[32];
++
++	if (cmd_mouse_at(wp, m, &x, &y, 0) != 0 || wp->fd == -1)
++		return;
++	y += gd->hsize;
++	if (x >= grid_line_length(gd, y))
++		return;
++	remote = format_single(NULL,
++	    "#{m/r:^(ssh|adb|mosh-client|dbclient)$,#{pane_current_command}}",
++	    c, s, s->curw, wp);
++	if (*remote != '0') {
++		free(remote);
++		return;
++	}
++	free(remote);
++	cwd = osdep_get_cwd(wp->fd);
++	if (cwd == NULL || *cwd != '/')
++		return;
++	while (x > 0) {
++		grid_get_cell(gd, x, y, &gc);
++		if (~gc.flags & GRID_FLAG_PADDING)
++			break;
++		x--;
++	}
++	for (i = 0; i < x; i++) {
++		grid_get_cell(gd, i, y, &gc);
++		if (~gc.flags & GRID_FLAG_PADDING)
++			offset += (gc.flags & GRID_FLAG_TAB) ? 1 : gc.data.size;
++	}
++	line = format_grid_line(gd, y);
++	if (line == NULL)
++		return;
++	xsnprintf(pane, sizeof pane, "%%%u", wp->id);
++	xsnprintf(column, sizeof column, "%u", offset);
++	argv[0] = "python3";
++	argv[1] = (char *)options_get_string(s->options, "@kael-path-helper");
++	argv[2] = (char *)c->name;
++	argv[3] = pane;
++	argv[4] = cwd;
++	argv[5] = column;
++	argv[6] = line;
++	argv[7] = wp == wp->window->modal ? "codex-modal" : "codex-pane";
++	argv[8] = NULL;
++	job_run(NULL, 8, argv, NULL, s, NULL, NULL, NULL, NULL, NULL, 0, -1, -1);
++	free(line);
++}
++
+ /* Check for mouse keys. */
+ static key_code
+ server_client_check_mouse(struct client *c, struct key_event *event)
+@@ -1019,6 +1080,9 @@
+ 	u_int				 b, bn;
+ 	int				 ignore = 0;
+ 	int				 modal_drag = 0;
++	int				 path_click = m->sgr_b == MOUSE_MASK_MODIFIERS &&
++	    (m->sgr_type == 'M' || m->sgr_type == 'm') &&
++	    options_get(s->options, "@kael-path-helper") != NULL;
+ 	key_code			 key;
+ 	struct timeval			 tv;
+ 	struct style_range		*sr;
+@@ -1035,8 +1099,13 @@
+ 			log_debug("%s mouse last pane %%%u", c->name, lwp->id);
+ 	}
+ 
+-	/* What type of event is this? */
+-	if (event->key == KEYC_DOUBLECLICK) {
++	/* Tabby already distinguished clicks from drags. Do not coalesce. */
++	if (path_click) {
++		if (m->sgr_type == 'm')
++			return (KEYC_UNKNOWN);
++		type = KEYC_TYPE_MOUSEDOWN;
++		x = m->x, y = m->y, b = m->b;
++	} else if (event->key == KEYC_DOUBLECLICK) {
+ 		type = KEYC_TYPE_DOUBLECLICK;
+ 		x = m->x, y = m->y, b = m->b;
+ 		ignore = 1;
+@@ -1164,6 +1233,8 @@
+ 		py = py + m->oy;
+ 		if (w->modal != NULL &&
+ 		    !window_pane_contains(w->modal, px, py)) {
++			if (path_click)
++				return (KEYC_UNKNOWN);
+ 			if (lwp == w->modal &&
+ 			    c->tty.mouse_drag_flag != 0 &&
+ 			    (type == KEYC_TYPE_MOUSEDRAG ||
+@@ -1232,6 +1303,13 @@
+ 	} else
+ 		server_client_update_scrollbar_hover(c, type, -1, -1);
+ 
++	if (path_click) {
++		if (loc == KEYC_MOUSE_LOCATION_PANE &&
++		    (wp = window_pane_find_by_id(m->wp)) != NULL)
++			server_client_path_click(c, wp, m);
++		return (KEYC_UNKNOWN);
++	}
++
+ 	/* Reset click type or add a click timer if needed. */
+ 	if (type == KEYC_TYPE_MOUSEDOWN ||
+ 	    type == KEYC_TYPE_SECONDCLICK ||
+--- a/cmd-display-menu.c
++++ b/cmd-display-menu.c
+@@ -56,8 +56,8 @@
+ 	.description = "Create a floating pane (compatibility command).",
+ 	.alias = "popup",
+ 
+-	.args = { "Bb:Cc:d:e:Eh:ks:S:t:T:w:x:y:", 0, -1, NULL },
+-	.usage = "[-BCEk] [-b border-lines] [-c target-client] "
++	.args = { "Bb:Cc:d:e:Eh:kNs:S:t:T:w:x:y:", 0, -1, NULL },
++	.usage = "[-BCEkN] [-b border-lines] [-c target-client] "
+ 		 "[-d start-directory] [-e environment] [-h height] "
+ 		 "[-s style] [-S border-style] " CMD_TARGET_PANE_USAGE
+ 		 " [-T title] [-w width] [-x position] [-y position] "
+@@ -463,6 +463,7 @@
+ 	char			*cause = NULL, *title = NULL;
+ 	enum pane_lines		 lines = PANE_LINES_SINGLE;
+ 	int			 close_on_esc = 0;
++	struct window_pane	*parent = w->modal, *previous = w->modal_last;
+ 	u_int			 px, py, sx, sy, count = args_count(args);
+ 	struct args_value	*av;
+ 	long long		 ll;
+@@ -474,7 +475,11 @@
+ 	}
+ 	if (tc->flags & CLIENT_CONTROL)
+ 		return (CMD_RETURN_NORMAL);
+-	if (w->modal != NULL)
++	/* -N permits exactly one child of the targeted, still active popup. */
++	if (args_has(args, 'N')) {
++		if (parent != wp || parent == NULL || w->modal_parent != NULL)
++			return (CMD_RETURN_NORMAL);
++	} else if (parent != NULL)
+ 		return (CMD_RETURN_NORMAL);
+ 
+ 	value = args_get(args, 'b');
+@@ -557,7 +562,16 @@
+ 		av = args_next_value(av);
+ 	}
+ 
++	w->modal = NULL;
+ 	new_wp = spawn_pane(&sc, &cause);
++	if (parent != NULL) {
++		if (new_wp == NULL)
++			w->modal = parent;
++		else {
++			w->modal_parent = parent;
++			w->modal_last = previous;
++		}
++	}
+ 	if (new_wp == NULL) {
+ 		cmdq_error(item, "create pane failed: %s", cause);
+ 		free(cause);
+--- a/window.c
++++ b/window.c
+@@ -1239,6 +1239,8 @@
+ 		server_clear_marked();
+ 	if (wp == w->modal_last)
+ 		w->modal_last = NULL;
++	if (wp == w->modal_parent)
++		w->modal_parent = NULL;
+ 	if (wp == w->was_zoomed)
+ 		w->was_zoomed = NULL;
+ 	window_pane_stack_remove(&w->last_panes, wp);
+@@ -1257,9 +1259,14 @@
+ 	if (wp == w->active) {
+ 		lastwp = NULL;
+ 		if (wp == w->modal) {
+-			lastwp = w->modal_last;
+-			w->modal = NULL;
+-			w->modal_last = NULL;
++			if (w->modal_parent != NULL) {
++				lastwp = w->modal = w->modal_parent;
++				w->modal_parent = NULL;
++				lastwp->flags |= PANE_REDRAW;
++			} else {
++				lastwp = w->modal_last;
++				w->modal = w->modal_last = NULL;
++			}
+ 		}
+ 		if (lastwp != NULL && window_has_pane(w, lastwp))
+ 			w->active = lastwp;
+@@ -1277,7 +1284,7 @@
+ 			window_update_focus(w);
+ 		}
+ 	} else if (wp == w->modal)
+-		w->modal = w->modal_last = NULL;
++		w->modal = w->modal_parent = w->modal_last = NULL;
+ }
+ 
+ void
+--- a/tmux.h
++++ b/tmux.h
+@@ -1374,6 +1374,7 @@
+ 	int		 status;
+ 	struct timeval	 dead_time;
+ 	struct cmdq_item *wait_item;
++	int		 codex_foreground;
+ 	struct spawn_editor_state *editor;
+ 
+ 	uint64_t	 output_generation;
+@@ -3869,6 +3870,7 @@
+ enum prompt_key_result window_pane_prompt_key(struct window_pane *,
+ 		     struct client *, key_code, struct mouse_event *);
+ int		 window_pane_is_visible(struct window_pane *);
++int		 window_pane_is_codex(struct window_pane *);
+ int		 window_pane_exited(struct window_pane *);
+ u_int		 window_pane_search(struct window_pane *, const char *, int,
+ 		     int);
+--- a/window.c
++++ b/window.c
+@@ -2220,6 +2220,54 @@
+ 	return (0);
+ }
+ 
++/* Trust the foreground executable, never a pane title or printed text. */
++int
++window_pane_is_codex(struct window_pane *wp)
++{
++#ifdef __linux__
++	char		 path[64], buf[4096], *name, *arg;
++	ssize_t		 n;
++	pid_t		 pgid;
++	int		 fd;
++
++	if (window_pane_exited(wp) || (pgid = tcgetpgrp(wp->fd)) <= 0)
++		return (0);
++	xsnprintf(path, sizeof path, "/proc/%lld/exe", (long long)pgid);
++	n = readlink(path, buf, sizeof buf);
++	if (n <= 0 || (size_t)n >= sizeof buf)
++		return (0);
++	buf[n] = '\0';
++	name = strrchr(buf, '/');
++	if (name == NULL)
++		return (0);
++	name++;
++	if (strcmp(name, "codex") == 0 || strcmp(name, "codex.exe") == 0)
++		return (1);
++
++	/* npm's launcher may remain the process group leader. */
++	if (strcmp(name, "node") != 0 && strcmp(name, "nodejs") != 0 &&
++	    strcmp(name, "bun") != 0)
++		return (0);
++	xsnprintf(path, sizeof path, "/proc/%lld/cmdline", (long long)pgid);
++	if ((fd = open(path, O_RDONLY)) == -1)
++		return (0);
++	n = read(fd, buf, sizeof buf);
++	close(fd);
++	if (n <= 0 || (arg = memchr(buf, '\0', n)) == NULL)
++		return (0);
++	arg++;
++	if (memchr(arg, '\0', buf + n - arg) == NULL)
++		return (0);
++	name = strrchr(arg, '/');
++	name = name == NULL ? arg : name + 1;
++	return (strcmp(name, "codex") == 0 ||
++	    (strcmp(name, "codex.js") == 0 &&
++	    strstr(arg, "/@openai/codex/") != NULL));
++#else
++	return (0);
++#endif
++}
++
+ int
+ window_pane_is_visible(struct window_pane *wp)
+ {
+--- a/server.c
++++ b/server.c
+@@ -192,6 +192,11 @@
+ 			if (wp->transfer.progress != 0 || wp->navigation.source != 0)
+ 				window_pane_transfer_refresh(wp);
+ 			window_pane_border_notice_tick(wp, now);
++			if (window_border_is_compact(wp->window) &&
++			    wp->codex_foreground != window_pane_is_codex(wp)) {
++				wp->codex_foreground = !wp->codex_foreground;
++				server_redraw_window_borders(wp->window);
++			}
+ 		}
+ 		last_check = now;
+ 	}
+--- a/server-client.c
++++ b/server-client.c
+@@ -1020,7 +1020,7 @@
+ 	struct grid		*gd = wp->screen->grid;
+ 	struct grid_cell	 gc;
+ 	u_int			 x, y, i, offset = 0;
+-	char			*argv[9], *line, *cwd, *remote;
++	char			*argv[9], *line, *cwd;
+ 	char			 pane[32], column[32];
+ 
+ 	if (cmd_mouse_at(wp, m, &x, &y, 0) != 0 || wp->fd == -1)
+@@ -1028,14 +1028,9 @@
+ 	y += gd->hsize;
+ 	if (x >= grid_line_length(gd, y))
+ 		return;
+-	remote = format_single(NULL,
+-	    "#{m/r:^(ssh|adb|mosh-client|dbclient)$,#{pane_current_command}}",
+-	    c, s, s->curw, wp);
+-	if (*remote != '0') {
+-		free(remote);
++	/* Recheck after a foreground change, even before the next redraw. */
++	if (!window_pane_is_codex(wp))
+ 		return;
+-	}
+-	free(remote);
+ 	cwd = osdep_get_cwd(wp->fd);
+ 	if (cwd == NULL || *cwd != '/')
+ 		return;
+@@ -1056,7 +1051,7 @@
+ 	xsnprintf(pane, sizeof pane, "%%%u", wp->id);
+ 	xsnprintf(column, sizeof column, "%u", offset);
+ 	argv[0] = "python3";
+-	argv[1] = (char *)options_get_string(s->options, "@kael-path-helper");
++	argv[1] = (char *)options_get_string(s->options, "@kael-codex-path-helper");
+ 	argv[2] = (char *)c->name;
+ 	argv[3] = pane;
+ 	argv[4] = cwd;
+@@ -1082,7 +1077,7 @@
+ 	int				 modal_drag = 0;
+ 	int				 path_click = m->sgr_b == MOUSE_MASK_MODIFIERS &&
+ 	    (m->sgr_type == 'M' || m->sgr_type == 'm') &&
+-	    options_get(s->options, "@kael-path-helper") != NULL;
++	    options_get(s->options, "@kael-codex-path-helper") != NULL;
+ 	key_code			 key;
+ 	struct timeval			 tv;
+ 	struct style_range		*sr;
+--- a/screen-redraw.c
++++ b/screen-redraw.c
+@@ -112,6 +112,8 @@
+ #define REDRAW_END_ISOLATE "\342\201\251"
+ 
+ #define REDRAW_FRAME_FLOATING 0x4
++#define REDRAW_CODEX_LEFT 0x8
++#define REDRAW_CODEX_RIGHT 0x10
+ 
+ enum redraw_frame_side {
+ 	REDRAW_FRAME_UPPER,
+@@ -1947,14 +1949,29 @@
+ 	else if (data->b.flags & REDRAW_BORDER_IS_ARROW)
+ 		mode = 2; /* Keep the indicator. */
+ 
+-	message = xmalloc(size);
+-	p = message + xsnprintf(message, size, "\033]7757;%u;%u;%u;%d",
+-	    x, y, width, mode | frame_flags);
+ 	wx = (int)x - (int)dctx->side_left + dctx->scene->ox;
+ 	wy = y + dctx->scene->oy;
+ 	if (dctx->flags & REDRAW_STATUS_TOP)
+ 		wy -= dctx->status_lines;
+ 
++	/* A divider can border two different foreground applications. */
++	if (mask[REDRAW_FRAME_VERTICAL] && wy >= 0 &&
++	    options_get(c->session->options, "@kael-codex-path-helper") != NULL) {
++		if (wx > 0) {
++			wp = window_get_active_at(dctx->scene->w, wx - 1, wy);
++			if (wp != NULL && wp->codex_foreground &&
++			    wp->xoff + wp->sx == (u_int)wx)
++				frame_flags |= REDRAW_CODEX_LEFT;
++		}
++		wp = window_get_active_at(dctx->scene->w, wx + 1, wy);
++		if (wp != NULL && wp->codex_foreground &&
++		    wp->xoff == (u_int)wx + 1)
++			frame_flags |= REDRAW_CODEX_RIGHT;
++	}
++	message = xmalloc(size);
++	p = message + xsnprintf(message, size, "\033]7757;%u;%u;%u;%d",
++	    x, y, width, mode | frame_flags);
++
+ 	for (side = 0; side < REDRAW_FRAME_SIDES; side++) {
+ 		*p++ = ';';
+ 		if (mask[side] == 0)

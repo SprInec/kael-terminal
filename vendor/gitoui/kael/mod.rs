@@ -1,5 +1,10 @@
 // Kael's workspace owns presentation state only; repository actions stay in Gitoui.
+mod author_graph;
 mod data;
+mod explore;
+mod navigation;
+mod workspace;
+pub(crate) use navigation::Visit;
 mod panels;
 use crate::{
     event::{AppEvent as E, DialogKind as D, EventController, UserEvent as U, UserEventWithCount},
@@ -76,6 +81,23 @@ fn clip_left_edge(buf: &mut ratatui::buffer::Buffer, area: Rect) {
         if symbol.contains('\x1b') || Span::raw(symbol).width() > 1 {
             cell.reset();
         }
+    }
+}
+
+/// Join a known pane edge to the shared footer without consuming a data row.
+/// Full-width diff banners and blank rows have no vertical stroke to extend.
+pub(crate) fn join_footer(f: &mut Frame, x: u16, y: u16) {
+    let area = f.area();
+    if x <= area.left()
+        || x >= area.right().saturating_sub(1)
+        || y <= area.top()
+        || y >= area.bottom()
+    {
+        return;
+    }
+    let buf = f.buffer_mut();
+    if buf[(x, y - 1)].symbol() == "│" && matches!(buf[(x, y)].symbol(), "─" | "╰" | "╯") {
+        buf[(x, y)].set_symbol("┴");
     }
 }
 
@@ -165,6 +187,8 @@ fn spawn<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Receive
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Panel {
+    Snapshot,
+    Explore,
     Palette,
     Menu,
     History,
@@ -175,6 +199,15 @@ enum Panel {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Smart,
+    Focus,
+    FileTree,
+    FileLog,
+    Blame,
+    Branches,
+    Reflog,
+    Stashes,
+    Trees,
     Inspect,
     Refs,
     Checkout,
@@ -237,11 +270,68 @@ const COMMANDS: &[(Action, &str, &str)] = &[
     (Push, "推送分支…", "push branch"),
     (Delete, "删除本地分支…", "delete local branch"),
     (Reset, "重置到选中提交…", "reset"),
+    (Focus, "分支聚焦", "branch focus F7"),
+    (Smart, "组合搜索", "smart search F9"),
+    (FileTree, "变更文件树", "file tree"),
+    (FileLog, "文件历史", "file history"),
+    (Blame, "代码溯源", "git blame"),
+    (Branches, "分支管理", "branch manager F10"),
+    (Reflog, "引用变更记录", "reflog"),
+    (Stashes, "储藏管理", "stash manager"),
+    (Trees, "工作树管理", "worktree manager"),
     (Help, "快捷键", "help"),
 ];
 
 #[derive(Debug)]
+struct AuthorHistory {
+    name: String,
+    email: String,
+    indices: Vec<usize>,
+    days: std::collections::BTreeMap<chrono::NaiveDate, u64>,
+    merges: usize,
+    hide_merges: bool,
+    searching: bool,
+}
+
+impl AuthorHistory {
+    fn new(s: &State, selected: &CommitInfo) -> Self {
+        let mut author = Self {
+            name: clean(&selected.commit.author_name),
+            email: selected.commit.author_email.clone(),
+            indices: vec![],
+            days: Default::default(),
+            merges: 0,
+            hide_merges: false,
+            searching: false,
+        };
+        for (idx, c) in s.commits.iter().enumerate() {
+            if c.is_uncommitted || c.commit.author_email != author.email {
+                continue;
+            }
+            author.indices.push(idx);
+            let day = c
+                .commit
+                .author_date
+                .with_timezone(&chrono::Local)
+                .date_naive();
+            *author.days.entry(day).or_default() += 1;
+            author.merges += usize::from(c.commit.parent_commit_hashes.len() > 1);
+        }
+        author
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Drag {
+    LeftPane,
+    RightPane,
+    Rail,
+}
+
+#[derive(Debug)]
 pub struct Desk {
+    ws: workspace::Workspace,
+    pub(crate) trail: navigation::Trail,
     pub force_clear: bool,
     root: PathBuf,
     refs: data::Refs,
@@ -265,7 +355,7 @@ pub struct Desk {
     side_transition: Option<(Instant, u16, u16)>,
     rapid: bool,
     modal_time: Instant,
-    drag: i8,
+    drag: Option<Drag>,
     last_click: Option<(u16, u16, Instant)>,
     ref_scroll: usize,
     file_scroll: usize,
@@ -275,7 +365,8 @@ pub struct Desk {
     cursor: usize,
     recent: Vec<Action>,
     history: Vec<(usize, usize)>,
-    author: Option<String>,
+    author: Option<AuthorHistory>,
+    pub(crate) author_sixels: Vec<u8>,
     expanded: Option<usize>,
     hover: Option<(u16, u16)>,
     pub(crate) focused: bool,
@@ -294,6 +385,8 @@ impl Desk {
         let repo = root.to_owned();
         let start = Instant::now();
         Self {
+            ws: Default::default(),
+            trail: Default::default(),
             force_clear: false,
             root: repo.clone(),
             refs: data::Refs::default(),
@@ -317,7 +410,7 @@ impl Desk {
             side_transition: None,
             rapid: false,
             modal_time: start,
-            drag: 0,
+            drag: None,
             last_click: None,
             ref_scroll: 0,
             file_scroll: 0,
@@ -328,6 +421,7 @@ impl Desk {
             recent: vec![],
             history: vec![],
             author: None,
+            author_sixels: vec![],
             expanded: None,
             hover: None,
             focused: true,
@@ -343,7 +437,13 @@ impl Desk {
         }
     }
     pub fn ticking(&self) -> bool {
-        self.side_transition.is_some()
+        self.ws.source.as_ref().is_some_and(|v| v.pending.is_some())
+            || self
+                .ws
+                .explorer
+                .as_ref()
+                .is_some_and(|e| e.pending.is_some())
+            || self.side_transition.is_some()
             || self.panel.is_some() && self.motion && self.modal_time.elapsed().as_millis() < 150
             || self.ref_rx.is_some()
             || self.stats_rx.is_some()
@@ -391,6 +491,7 @@ impl Desk {
         self.center
     }
     pub fn layout(&mut self, view: &View, area: Rect) -> Rect {
+        self.ws.rail = Rect::default();
         self.area = area;
         self.center = area;
         self.left = Rect::default();
@@ -444,6 +545,14 @@ impl Desk {
             area.width - left - right,
             area.height,
         );
+        if self.center.width >= 78
+            && Self::list(view).is_some_and(|s| s.commits.len() > area.height as usize)
+        {
+            // The two empty cells keep the track clear of dates and the
+            // Inspector resize handle. All three cells accept pointer input.
+            self.center.width -= 3;
+            self.ws.rail = Rect::new(self.center.right(), area.y + 1, 3, area.height - 1);
+        }
         self.center
     }
     fn show(&mut self, p: Panel) {
@@ -453,17 +562,22 @@ impl Desk {
         self.cursor = 0;
         self.query.clear();
         self.hover = None;
-        self.drag = 0;
+        self.drag = None;
         self.items = Rect::default();
     }
     fn close(&mut self) {
         self.panel = None;
+        self.author = None;
+        self.ws.source = None;
+        self.ws.explorer = None;
+        self.ws.graph = None;
         self.confirm = None;
         self.branch = None;
         self.cursor = 0;
         self.hover = None;
     }
     pub(crate) fn reload_refs(&mut self) {
+        self.ws.marks.clear();
         let root = self.root.clone();
         self.ref_rx = Some(spawn(move || refs(&root)));
     }
@@ -511,16 +625,27 @@ impl Desk {
     }
     fn history_rows(&mut self, s: &State) {
         self.history.clear();
+        if let Some(author) = &self.author {
+            let query = self.query.trim().to_lowercase();
+            for &idx in &author.indices {
+                let Some(c) = s.commits.get(idx) else {
+                    continue;
+                };
+                if author.hide_merges && c.commit.parent_commit_hashes.len() > 1 {
+                    continue;
+                }
+                if query.is_empty()
+                    || c.commit.commit_hash.as_str().contains(&query)
+                    || c.commit.commit_message.to_lowercase().contains(&query)
+                {
+                    self.history.push((idx, 1));
+                }
+            }
+            return;
+        }
         let mut i = 0;
         while i < s.commits.len() {
             let c = &s.commits[i];
-            if let Some(a) = &self.author {
-                if !c.is_uncommitted && &c.commit.author_email == a {
-                    self.history.push((i, 1))
-                }
-                i += 1;
-                continue;
-            }
             let mut end = i + 1;
             while end < s.commits.len()
                 && !c.is_uncommitted
@@ -586,7 +711,7 @@ impl Desk {
                                 | Diff
                                 | Copy
                                 | Compare
-                                | Author
+                                | Focus | FileTree | Author
                                 | Create
                                 | Tag
                                 | Reset
@@ -597,6 +722,8 @@ impl Desk {
             })
             .filter(|(a, _, _)| match a {
                 Insights | Help => true,
+                FileLog | Blame => matches!(view,View::Detail(_)|View::Diff(_)|View::Uncommitted(_)) || list.is_some(),
+                Focus => commit,
                 Edit => {
                     matches!(
                         view,
@@ -694,16 +821,58 @@ impl Desk {
                     self.stats_rx = Some(spawn(move || insights(&root)));
                 }
             }
+            Smart | Focus | Branches | Reflog | Stashes | Trees | FileTree => {
+                if let Some(s) = Self::list(view) {
+                    self.explore(a, s, String::new());
+                }
+            }
+            FileLog | Blame => {
+                let path = match view {
+                    View::Diff(v) => v.kael_path(),
+                    View::Detail(v) => v.kael_path(),
+                    View::Uncommitted(v) => v.selected_path().map(String::from),
+                    _ => self
+                        .cache
+                        .get(&target)
+                        .and_then(|d| {
+                            let index = self
+                                .hover
+                                .filter(|&(x, y)| hit(self.items, x, y))
+                                .map(|(_, y)| self.file_scroll + (y - self.items.y) as usize)
+                                .unwrap_or(self.file_scroll);
+                            d.files.get(index)
+                        })
+                        .map(|f| f.path.clone()),
+                };
+                if let Some(file_path) = path {
+                    ec.send(if a == FileLog {
+                        E::OpenFileHistory { file_path }
+                    } else {
+                        E::OpenBlame { file_path }
+                    });
+                } else if let Some(s) = Self::list(view) {
+                    self.explore(FileTree, s, String::new());
+                } else {
+                    ec.send(E::NotifyWarn("请选择文件".into()));
+                }
+            }
             History | Author => {
                 if let Some(s) = Self::list(view) {
+                    self.show(Panel::History);
                     self.author = if a == Author {
-                        c.map(|v| v.commit.author_email.clone())
+                        c.map(|v| AuthorHistory::new(s, v))
                     } else {
                         None
                     };
                     self.expanded = None;
                     self.history_rows(s);
-                    self.show(Panel::History);
+                    if self.author.is_some() {
+                        self.cursor = self
+                            .history
+                            .iter()
+                            .position(|v| v.0 == s.selected_abs)
+                            .unwrap_or(0);
+                    }
                 }
             }
             Diff => {
@@ -771,6 +940,10 @@ impl Desk {
     }
     fn activate(&mut self, view: &mut View, ec: &EventController) {
         match self.panel {
+            Some(Panel::Snapshot) => {}
+            Some(Panel::Explore) => {
+                self.explore_key(KeyEvent::new(K::Enter, Mod::NONE), view, ec);
+            }
             Some(Panel::Palette | Panel::Menu) => {
                 if let Some(a) = self.actions(view).get(self.cursor).copied() {
                     self.execute(a, view, ec)
@@ -824,14 +997,80 @@ impl Desk {
         self.focused = focused;
         if !focused {
             self.hover = None;
-            self.drag = 0;
+            self.drag = None;
             self.last_click = None;
         }
     }
+    fn author_key(&mut self, k: &KeyEvent, view: &mut View) -> bool {
+        let Some(author) = &mut self.author else {
+            return false;
+        };
+        match k.code {
+            K::Char('/') if !author.searching => {
+                author.searching = true;
+                return true;
+            }
+            K::Esc if author.searching => {
+                author.searching = false;
+                self.query.clear();
+            }
+            K::Tab => author.hide_merges = !author.hide_merges,
+            K::Backspace if author.searching => {
+                self.query.pop();
+            }
+            K::Char('u') if author.searching && k.modifiers.contains(Mod::CONTROL) => {
+                self.query.clear()
+            }
+            K::Char(ch) if author.searching && !k.modifiers.intersects(Mod::CONTROL | Mod::ALT) => {
+                self.query.push(ch)
+            }
+            K::F(5) => {
+                if let (Some(&(idx, _)), View::List(v)) = (self.history.get(self.cursor), view) {
+                    Self::jump(v.as_mut_list_state(), idx);
+                    self.close();
+                    self.show(Panel::Inspect);
+                }
+                return true;
+            }
+            _ => return false,
+        }
+        if let Some(s) = Self::list(view) {
+            let selected = self
+                .history
+                .get(self.cursor)
+                .map_or(s.selected_abs, |row| row.0);
+            self.history_rows(s);
+            self.cursor = self
+                .history
+                .iter()
+                .position(|row| row.0 == selected)
+                .unwrap_or(0);
+        }
+        true
+    }
     pub fn input(&mut self, view: &mut View, e: &E, ec: &EventController) -> bool {
+        if matches!(e, E::DialogCancel | E::CloseDialog) {
+            self.ws.stash_target = None;
+        }
+        if let E::ExecuteGitAction {
+            target,
+            action: crate::event::GitAction::PopStash | crate::event::GitAction::DropStash,
+        } = e
+        {
+            if let Some((slot, hash)) = self.ws.stash_target.take() {
+                if &slot != target
+                    || !data::git(&self.root, &["rev-parse", "--verify", target])
+                        .is_ok_and(|v| String::from_utf8_lossy(&v).trim() == hash)
+                {
+                    ec.send(E::DialogCancel);
+                    ec.send(E::NotifyWarn("Stash 已变化，操作已取消".into()));
+                    return true;
+                }
+            }
+        }
         if matches!(e, E::Resize(..)) {
             self.hover = None;
-            self.drag = 0;
+            self.drag = None;
         }
         if matches!(
             e,
@@ -863,9 +1102,32 @@ impl Desk {
             }
             return matches!(e, E::Key(_) | E::Mouse(_));
         }
+        if let View::FileHistory(v) = view {
+            if self.panel.is_none() {
+                if let E::Key(k) = e {
+                    if matches!(k.code, K::Home | K::End) {
+                        let event = if k.code == K::Home {
+                            U::GoToTop
+                        } else {
+                            U::GoToBottom
+                        };
+                        v.handle_event(UserEventWithCount::from_event(event), *k);
+                        return true;
+                    }
+                }
+                if matches!(e,E::Key(k) if k.code==K::Char('v') && k.modifiers.is_empty()) {
+                    if let Some(entry) = v.selected_version() {
+                        self.snapshot(&entry.hash, &entry.path);
+                    }
+                    return true;
+                }
+                return false;
+            }
+        }
         if !matches!(
             view,
             View::List(_)
+                | View::FileHistory(_)
                 | View::Detail(_)
                 | View::Diff(_)
                 | View::Uncommitted(_)
@@ -876,9 +1138,44 @@ impl Desk {
         }
         if let E::Key(k) = e {
             self.hover = None;
-            self.drag = 0;
+            self.drag = None;
             self.last_click = None;
             if let Some(panel) = self.panel {
+                if panel == Panel::Explore && self.explore_key(*k, view, ec) {
+                    return true;
+                }
+                if panel == Panel::Inspect {
+                    match k.code {
+                        K::Char('t' | 'T') => {
+                            self.execute(FileTree, view, ec);
+                            return true;
+                        }
+                        K::Char('h' | 'H' | 'b' | 'B') => {
+                            if let Some(c) =
+                                Self::list(view).and_then(|s| s.commits.get(s.selected_abs))
+                            {
+                                if let Some(file) = self
+                                    .cache
+                                    .get(&sha(c))
+                                    .and_then(|d| d.files.get(self.cursor))
+                                {
+                                    let file_path = file.path.clone();
+                                    self.close();
+                                    ec.send(if matches!(k.code, K::Char('h' | 'H')) {
+                                        E::OpenFileHistory { file_path }
+                                    } else {
+                                        E::OpenBlame { file_path }
+                                    });
+                                }
+                            }
+                            return true;
+                        }
+                        _ => {}
+                    }
+                }
+                if panel == Panel::History && self.author_key(k, view) {
+                    return true;
+                }
                 match k.code {
                     K::Esc => self.close(),
                     K::Enter => self.activate(view, ec),
@@ -934,6 +1231,9 @@ impl Desk {
                     self.show(Panel::Palette);
                     return true;
                 }
+                K::F(7) if matches!(view, View::List(_)) => Focus,
+                K::F(9) if matches!(view, View::List(_)) => Smart,
+                K::F(10) if matches!(view, View::List(_)) => Branches,
                 K::F(8) => Insights,
                 K::F(2) if matches!(view, View::List(_)) => Left,
                 K::F(3) if matches!(view, View::List(_)) => Right,
@@ -974,21 +1274,28 @@ impl Desk {
         }
         let View::List(v) = view else { return false };
         let (x, y) = (m.column, m.row);
-        if self.drag != 0 {
+        if let Some(drag) = self.drag {
             if m.kind == M::Drag(B::Left) {
-                if self.drag < 0 {
-                    self.lw = x.saturating_sub(self.area.x).clamp(16, 70)
-                } else {
-                    self.rw = self.area.right().saturating_sub(x).clamp(26, 88)
+                match drag {
+                    Drag::LeftPane => self.lw = x.saturating_sub(self.area.x).clamp(16, 70),
+                    Drag::RightPane => self.rw = self.area.right().saturating_sub(x).clamp(26, 88),
+                    Drag::Rail => self.seek_rail(v.as_mut_list_state(), y, true),
                 }
             } else {
-                self.drag = 0
+                self.drag = None;
+                self.hover = None;
             }
             return true;
         }
         if !hit(self.area, x, y) {
             self.hover = None;
             return m.kind == M::Moved;
+        }
+        if hit(self.ws.rail, x, y) && m.kind == M::Down(B::Left) {
+            self.last_click = None;
+            self.drag = Some(Drag::Rail);
+            self.seek_rail(v.as_mut_list_state(), y, false);
+            return true;
         }
         let l = hit(self.left, x, y);
         let r = hit(self.right, x, y);
@@ -1026,7 +1333,7 @@ impl Desk {
                 self.lw = 26;
                 self.rw = 40
             } else {
-                self.drag = if l { -1 } else { 1 }
+                self.drag = Some(if l { Drag::LeftPane } else { Drag::RightPane })
             }
             return true;
         }
@@ -1127,8 +1434,11 @@ impl Desk {
     pub fn prepare(&mut self, view: &mut View) {
         // Apply completed ref scans before preparing cached graph images.
         self.poll();
+        self.trail.record(view);
         if let View::List(v) = view {
             let s = v.as_mut_list_state();
+            self.poll_explorer(s);
+            self.index_rail(s);
             let target = (!self.classic).then_some(s.selected_abs);
             s.kael_accents(target, |hash| self.refs.unpushed(hash));
         }

@@ -1,0 +1,145 @@
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -3031,7 +3031,7 @@
+ 
+         // Draw the footer divider first so side panes can share its row.
+         let sep_style = Style::default().fg(self.ctx.color_theme.divider_fg);
+-        let sep_span = Span::styled("-".repeat(divider_area.width as usize), sep_style);
++        let sep_span = Span::styled("─".repeat(divider_area.width as usize), sep_style);
+         f.render_widget(Paragraph::new(Line::from(sep_span)), divider_area);
+ 
+         let content = self.desk.content().intersection(view_area);
+--- a/src/view/compare.rs
++++ b/src/view/compare.rs
+@@ -355,23 +355,21 @@
+         }
+     }
+ 
+-    pub fn render(&mut self, f: &mut Frame, area: Rect) {
+-        // Unified header (title + divider) above the body.
+-        let [header_area, body_area] =
++    fn areas(area: Rect) -> [Rect; 3] {
++        let [header, body] =
+             Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(area);
+-
+-        self.render_header(f, header_area);
+-
+-        // 30/70 horizontal split. On terminals narrower than 80 cols, fall
+-        // back to a wider files pane (40%) since absolute width matters more
+-        // than ratio there.
+-        let files_pct = if body_area.width < 80 { 40 } else { 30 };
+-        let [files_area, diff_area] = Layout::horizontal([
++        let files_pct = if body.width < 80 { 40 } else { 30 };
++        let [files, diff] = Layout::horizontal([
+             Constraint::Percentage(files_pct),
+             Constraint::Percentage(100 - files_pct),
+         ])
+-        .areas(body_area);
+-
++        .areas(body);
++        [header, files, diff]
++    }
++
++    pub fn render(&mut self, f: &mut Frame, area: Rect) {
++        let [header_area, files_area, diff_area] = Self::areas(area);
++        self.render_header(f, header_area);
+         self.files_area = files_area;
+         self.diff_area = diff_area;
+ 
+@@ -381,6 +379,9 @@
+             frame.height += 1;
+         }
+         self.render_files(f, frame);
++        if files_area.width > 1 && frame.height > files_area.height {
++            crate::kael::join_footer(f, files_area.right() - 1, files_area.bottom());
++        }
+ 
+         if let Some(pane) = &mut self.diff_pane {
+             pane.render(f, diff_area);
+@@ -582,21 +583,7 @@
+     }
+ 
+     pub fn update_layout(&mut self, area: Rect) {
+-        // The header takes 1 row; the rest is the body. We don't actually
+-        // need the precise files area height ahead of time, render_files
+-        // computes it from `inner.height`. But forwarding the area to the
+-        // inner DiffView lets it precompute viewport-dependent state.
+-        let body_area = if area.height >= 1 {
+-            Rect::new(area.x, area.y + 1, area.width, area.height - 1)
+-        } else {
+-            area
+-        };
+-        let files_pct = if body_area.width < 80 { 40 } else { 30 };
+-        let [_files_area, diff_area] = Layout::horizontal([
+-            Constraint::Percentage(files_pct),
+-            Constraint::Percentage(100 - files_pct),
+-        ])
+-        .areas(body_area);
++        let [_, _, diff_area] = Self::areas(area);
+         if let Some(pane) = &mut self.diff_pane {
+             pane.update_layout(diff_area);
+         }
+--- a/src/view/detail.rs
++++ b/src/view/detail.rs
+@@ -490,9 +490,8 @@
+         let preview_path = self.load_preview();
+         // The preview rows, built by the diff page for the width of the right
+         // half (less its border and padding) and the diff mode in use.
+-        let width = self.detail_widget().columns(detail_area)[1]
+-            .width
+-            .saturating_sub(2);
++        let right = self.detail_widget().columns(detail_area)[1];
++        let width = right.width.saturating_sub(2);
+         let mode = self.ctx.diff_mode();
+         if let Some(PreviewDiff::Diff { page, rows }) = preview_path
+             .as_deref()
+@@ -526,6 +525,12 @@
+         .with_diff_layout(self.ctx.detail_panel() == DetailPanel::Diff)
+         .with_diff_preview(preview);
+         f.render_stateful_widget(commit_detail, detail_area, &mut self.commit_detail_state);
++        // The two panels share one rule. Use the actual split, which moves
++        // when Tab switches between actions and a file preview.
++        if !right.is_empty() && right.x > detail_area.x {
++            f.buffer_mut()[(right.x, right.y)].set_symbol(if right.height > 1 { "┬" } else { "─" });
++            crate::kael::join_footer(f, right.x, right.bottom());
++        }
+     }
+ 
+     pub fn update_layout(&mut self, area: Rect) {
+--- a/src/view/diff.rs
++++ b/src/view/diff.rs
+@@ -1163,6 +1163,25 @@
+         }
+         self.overview
+             .render(f, content_area, self.scroll_offset, !self.title.is_empty());
++
++        // The minimap has already been removed from content_area. Only
++        // join structural columns, never box-drawing glyphs in source code.
++        let mode = self.ctx.diff_mode();
++        let mid = content_area.width.saturating_sub(1) / 2;
++        let mut join = |offset: u16| {
++            if offset < content_area.width && !content_area.is_empty() {
++                crate::kael::join_footer(f, content_area.x + offset, content_area.bottom());
++            }
++        };
++        if mode.is_side_by_side() {
++            join(mid);
++        }
++        if matches!(mode, DiffMode::Enhanced | DiffMode::SideBySideEnhanced) {
++            join(5);
++            if mode == DiffMode::SideBySideEnhanced {
++                join(mid + 1 + 5);
++            }
++        }
+     }
+ 
+     pub fn update_layout(&mut self, area: Rect) {
+@@ -1253,7 +1272,7 @@
+         let diff_height = ideal_diff_height
+             .min(available_height.saturating_sub(3))
+             .max(8);
+-        let list_height = available_height - diff_height;
++        let list_height = available_height.saturating_sub(diff_height);
+ 
+         Layout::vertical([
+             Constraint::Length(list_height),

@@ -3,9 +3,9 @@
 const panelTitle = /[╭┌]─+\s*(?:CPU|GPU)\s*(?:·\s*(?:核心|训练)(?:概览|监控)|─)/;
 
 const codexTitle = /[╭┌]─+\s*Codex\s*·\s*(?:项目与会话|会话概览)/;
-function monitorBounds(term, buffer, title = panelTitle) {
+function monitorBounds(term, buffer, title = panelTitle, first = 0, last = term.rows - 1) {
     const line = y => buffer.getLine(buffer.viewportY + y);
-    for (let top = 0; top < term.rows - 1; top++) {
+    for (let top = first; top <= last && top < term.rows - 1; top++) {
         const header = line(top);
         if (!title.test(header?.translateToString(true))) continue;
         // Cell indices differ from string offsets when the title contains CJK.
@@ -154,13 +154,154 @@ function divider(ctx, col, row, bounds, width, height, glyph, buffer) {
     return true;
 }
 
+const usageTitle = /[╭┌]─+\s*(?:MEM\s*·\s*内存|DSK\s*·\s*磁盘)占用分析/;
+
+// Cache by canvas layer, never across terminals. Header discovery on ordinary
+// shell output only needs to inspect the rows xterm has marked dirty.
+const usageCache = new WeakMap();
+function usagePanel(layer, term, buffer, first, last) {
+    let state = usageCache.get(layer);
+    if (!state || state.buffer !== buffer || state.viewport !== buffer.viewportY ||
+        state.rows !== term.rows || state.cols !== term.cols) {
+        state = { buffer, viewport: buffer.viewportY, rows: term.rows, cols: term.cols };
+        usageCache.set(layer, state);
+        first = 0;
+        last = term.rows - 1;
+    }
+    const old = state.bounds;
+    if (!old || (first <= old.top && last >= old.top) || (first <= old.bottom && last >= old.bottom)) {
+        const bounds = monitorBounds(term, buffer, usageTitle, old ? 0 : first, old ? term.rows - 1 : last);
+        if (!bounds || !old || bounds.top !== old.top || bounds.bottom !== old.bottom ||
+            bounds.left !== old.left || bounds.right !== old.right) {
+            state.bounds = bounds;
+            state.mapTop = undefined;
+            state.runs = [];
+        }
+    }
+    return state;
+}
+
+function usageRuns(line, left, right, cell) {
+    const runs = [];
+    let previous = null;
+    for (let x = left; x < right; x++) {
+        const c = line?.getCell(x, cell);
+        const bg = c?.isBgDefault?.() ? null : c?.getBgColor?.();
+        const color = bg == null ? null : (c.isBgRGB?.() ? 0x1000000 + bg : bg);
+        if (color === previous) continue;
+        if (previous !== null) runs[runs.length - 1].right = x;
+        if (color !== null) runs.push({ left: x, right, color });
+        previous = color;
+    }
+    return runs;
+}
+
+// Keep full tile geometry for partial repaints, even when only its last row
+// changes. Unchanged rows don't require reading any xterm cells.
+function usageTiles(buffer, state, first, last) {
+    const { bounds } = state;
+    const line = row => buffer.getLine(buffer.viewportY + row);
+    const left = bounds.left + 3, right = bounds.right - 2, bottom = bounds.bottom - 2;
+    if (state.mapTop === undefined || first <= state.mapTop) {
+        let top = bounds.top + 1;
+        while (top < bottom && !line(top)?.translateToString(true, left, right)?.startsWith('▦  占用分布')) top++;
+        if (top !== state.mapTop) {
+            state.mapTop = top;
+            state.runs = [];
+            state.tiles = null;
+        }
+    }
+    if (last <= state.mapTop || first >= bottom) return [];
+    const scratch = buffer.getNullCell?.();
+    for (let row = state.mapTop + 1; row < bottom; row++) {
+        const old = state.runs[row];
+        if (old && (row < first || row > last)) continue;
+        const runs = usageRuns(line(row), left, right, scratch);
+        if (old && old.length === runs.length && old.every((r, i) =>
+            r.left === runs[i].left && r.right === runs[i].right && r.color === runs[i].color)) continue;
+        state.runs[row] = runs;
+        state.tiles = null;
+    }
+    if (state.tiles) return state.tiles;
+    const tiles = [];
+    let previous = new Map();
+    for (let row = state.mapTop + 1; row < bottom; row++) {
+        const current = new Map();
+        for (const run of state.runs[row]) {
+            let tile = previous.get(run.left);
+            if (!tile || tile.right !== run.right || tile.color !== run.color) {
+                tile = { ...run, top: row };
+                tiles.push(tile);
+            }
+            tile.bottom = row + 1;
+            current.set(run.left, tile);
+        }
+        previous = current;
+    }
+    state.tiles = tiles;
+    return tiles;
+}
+
+// Canvas gradients use the transform in effect at paint time. Share a single
+// normalised light field across tiles, including after resizing.
+const cushions = new WeakMap();
+function cushion(ctx) {
+    let glow = cushions.get(ctx);
+    if (!glow) {
+        glow = ctx.createRadialGradient(.38, .30, .04, .47, .45, .73);
+        glow.addColorStop(0, 'rgba(228,255,246,.12)');
+        glow.addColorStop(.36, 'rgba(196,230,255,.025)');
+        glow.addColorStop(.62, 'rgba(12,23,40,.105)');
+        glow.addColorStop(.82, 'rgba(7,16,29,.23)');
+        glow.addColorStop(1, 'rgba(4,10,20,.37)');
+        cushions.set(ctx, glow);
+    }
+    return glow;
+}
+
+function shadeUsage(ctx, tiles, width, height, first, last) {
+    for (const tile of tiles) {
+        if (tile.top > last || tile.bottom <= first) continue;
+        const x = Math.round(tile.left * width), y = Math.round(tile.top * height);
+        const w = Math.round(tile.right * width) - x, h = Math.round(tile.bottom * height) - y;
+        const start = Math.round(Math.max(first, tile.top) * height);
+        const end = Math.round(Math.min(last + 1, tile.bottom) * height);
+        ctx.save();
+        try {
+            // Normalise each tile independently, including long thin rectangles.
+            ctx.translate(x, y);
+            ctx.scale(w, h);
+            ctx.fillStyle = cushion(ctx);
+            ctx.fillRect(0, (start - y) / h, 1, (end - start) / h);
+        } finally { ctx.restore(); }
+    }
+}
+
 function withMonitorBars(term, layer, dimensions, draw) {
     const buffer = term.buffer.active;
     const { width, height } = dimensions.device.cell;
-    if (buffer.type !== 'alternate' || term.hasSelection?.() || width < 4 || height < 6) return draw();
+    if (buffer.type !== 'alternate' || term.hasSelection?.() || width < 4 || height < 6) {
+        usageCache.delete(layer);
+        return draw();
+    }
     const native = layer._drawChars;
     const scale = height / dimensions.css.cell.height;
-    let bounds, codex;
+    let bounds, codex, usage;
+    const background = layer._drawBackground;
+    const usageBounds = () => {
+        if (usage === undefined) usage = monitorBounds(term, buffer, usageTitle);
+        return usage;
+    };
+    if (background && layer._ctx?.createRadialGradient) {
+        layer._drawBackground = function (first, last) {
+            background.call(this, first, last);
+            const state = usagePanel(layer, term, buffer, first, last);
+            usage = state.bounds;
+            if (!usage || last <= usage.top || first >= usage.bottom) return;
+            const tiles = usageTiles(buffer, state, first, last);
+            shadeUsage(layer._ctx, tiles, width, height, first, last);
+        };
+    }
     const meters = new Map();
     layer._drawChars = function (cell, col, row) {
         const glyph = cell.getChars();
@@ -171,6 +312,23 @@ function withMonitorBars(term, layer, dimensions, draw) {
         }
         if ((glyph === '╺' || glyph === '━' || glyph === '╸') &&
             !cell.isInverse() && !cell.isInvisible()) {
+            if (glyph === '━' && cell.isBold?.() && usageBounds() &&
+                col > usage.left && col < usage.right && row > usage.top && row < usage.bottom) {
+                const fg = cell.getFgColor();
+                const color = cell.isFgRGB() ? '#' + fg.toString(16).padStart(6, '0') :
+                    layer._themeService?.colors?.ansi?.[fg]?.css;
+                if (color) {
+                    const ctx = layer._ctx;
+                    const thickness = Math.max(3, Math.round(height * .16));
+                    const x = Math.round(col * width);
+                    ctx.save();
+                    ctx.fillStyle = color;
+                    ctx.fillRect(x, Math.round((row + .5) * height - thickness / 2),
+                        Math.round((col + 1) * width) - x, thickness);
+                    ctx.restore();
+                    return;
+                }
+            }
             if (codex === undefined) codex = monitorBounds(term, buffer, codexTitle);
             if (codex && col > codex.left && col < codex.right && row > codex.top && row < codex.bottom) {
                 let meter = meters.get(row);
@@ -199,7 +357,10 @@ function withMonitorBars(term, layer, dimensions, draw) {
         if (!color) return native.apply(this, arguments);
         drawSegment(layer._ctx, col * width, row * height, width, height, scale, glyph === '▰', color);
     };
-    try { return draw(); } finally { layer._drawChars = native; }
+    try { return draw(); } finally {
+        layer._drawChars = native;
+        if (background) layer._drawBackground = background;
+    }
 }
 
 module.exports = { withMonitorBars, monitorBounds, contextMeter, drawContextMeter, codexTitle };

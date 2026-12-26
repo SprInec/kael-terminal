@@ -134,10 +134,8 @@ with tempfile.TemporaryDirectory() as tmp:
         'chatgpt_plan_type': 'plus', 'chatgpt_account_id': 'test-account', 'chatgpt_user_id': 'test-user'}}
     payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip('=')
     (root / 'auth.json').write_text(json.dumps({'tokens': {'id_token': f'header.{payload}.signature'}}))
-    (root / 'btop').write_text('#!/bin/sh\npwd > "$HOME/launch-dir"\n')
-    (root / 'btop').chmod(0o755)
     # Keep the child alive through Escape so only tmux can dismiss it.
-    (root / 'gitoui').write_text('#!/bin/sh\necho git-popup-ready\nexec cat\n')
+    (root / 'gitoui').write_text('#!/bin/sh\npwd -P > "$HOME/popup-cwd"\necho git-popup-ready\nexec cat\n')
     (root / 'gitoui').chmod(0o755)
     (root / 'tmux').symlink_to(config)
     base = (config / 'tmux.conf').read_text().replace('@@TMUX_STATUS@@', str(config / 'status.conf'))
@@ -288,6 +286,70 @@ with tempfile.TemporaryDirectory() as tmp:
         def mouse(button, column, row=24, final='M'):
             keys('-l', f'\033[<{button};{column};{row}{final}')
 
+        run('outer', 'resize-window', '-x', '270')
+        wait_for(lambda rows: '' in rows[-1])
+        for icon, heading, detail in [('', '内存概览', '交换'), ('', '根文件系统', '可用'),
+                                      ('', '平均负载', '15 分'), ('', '用户与系统', '内核'),
+                                      ('', '本地月历', '时区'), ('', '本地月历', '时区')]:
+            mouse(35, screen()[-1].index(icon) + 2)
+            wait_for(lambda rows: heading in ''.join(rows) and detail in ''.join(rows))
+            mouse(35, 30, 5)
+            wait_for(lambda rows: heading not in ''.join(rows))
+        for icon, title in [('', '内存占用分析'), ('', '磁盘占用分析')]:
+            pos = screen()[-1].index(icon) + 2
+            mouse(0, pos)
+            mouse(0, pos, final='m')
+            wait_for(lambda rows: title in ''.join(rows))
+            if icon == '':
+                keys('.')
+                wait_for(lambda rows: '占用分布' in ''.join(rows) and '扫描完成' in ''.join(rows))
+                keys('Tab')
+                wait_for(lambda rows: sum('━' in row for row in rows) == 1)
+                keys('Tab')
+                wait_for(lambda rows: '占用分布' not in ''.join(rows) and 'status.py' in ''.join(rows))
+                keys('Tab')
+                wait_for(lambda rows: '占用分布' in ''.join(rows))
+            else:
+                wait_for(lambda rows: 'PSS 分摊' in ''.join(rows) and '占用分布' in ''.join(rows))
+                rows = screen()
+                y = next(i for i, row in enumerate(rows) if '占用分布' in row) + 1
+                if '●' not in rows[y]:
+                    y += 1
+                x = rows[y].index('●') + 2
+                keys('Down')
+                wait_for(lambda rows: rows[y][x - 2] != '●')
+                def tile_line():
+                    return run('outer', 'capture-pane', '-p', '-e').splitlines()[y + 1]
+
+                idle = tile_line()
+                mouse(35, x, y + 2)
+                wait_for(lambda rows: tile_line() != idle and rows[y][x - 2] != '●' and '悬停' in ''.join(rows))
+                mouse(35, x, y - 1)
+                wait_for(lambda rows: tile_line() == idle and '悬停' not in ''.join(rows))
+                mouse(0, x, y + 2)
+                mouse(0, x, y + 2, 'm')
+                wait_for(lambda rows: '●' in rows[y] and rows[y].index('●') == x - 2)
+                keys('Enter')
+                wait_for(lambda rows: 'PID ' in ''.join(rows))
+                keys('Left')
+                wait_for(lambda rows: '按程序汇总' in ''.join(rows))
+            keys('q')
+            wait_for(lambda rows: title not in ''.join(rows))
+        if shutil.which('btop'):
+            for icon, title, marker in [('', '内存监控', 'memory'), ('', '磁盘监控', 'IO%')]:
+                pos = screen()[-1].index(icon) + 2
+                mouse(2, pos)
+                mouse(2, pos, final='m')
+                wait_for(lambda rows: title in ''.join(rows) and marker in ''.join(rows))
+                if icon == '':
+                    keys('i')
+                    wait_for(lambda rows: any('Free:' in row[135:] for row in rows))
+                keys('q')
+                wait_for(lambda rows: title not in ''.join(rows))
+            assert not (root / 'btop/btop.conf').exists()
+        run('outer', 'resize-window', '-x', '205')
+        wait_for(lambda rows: 'CPU' in rows[-1] and len(rows[-1]) <= 205)
+
         def check_popup_drag():
             def geometry():
                 return tuple(map(int, run('inner', 'display', '-p',
@@ -338,6 +400,25 @@ with tempfile.TemporaryDirectory() as tmp:
         check_popup_drag()
         keys('Escape')
         wait_for(lambda rows: len(run('inner', 'list-panes').splitlines()) == 1)
+        # Open from a different repository than the client/session start
+        # directory, then change directories inside the same live pane.
+        repo = root / 'popup repo'
+        nested = repo / "user's files"
+        nested.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', '-b', 'popup-check', str(repo)], check=True, env=env)
+        pane = run('inner', 'split-window', '-hP', '-F', '#{pane_id}', '-c', str(repo), 'bash --norc')
+        run('inner', 'send-keys', '-t', pane, f'cd "{nested.name}"', 'Enter')
+        wait_for(lambda rows: 'popup-check' in rows[-1] and
+                 run('inner', 'display', '-pt', pane, '#{pane_current_path}') == str(nested))
+        pos = screen()[-1].index('') + 2
+        mouse(0, pos)
+        mouse(0, pos, final='m')
+        wait_for(lambda rows: 'git-popup-ready' in ''.join(rows))
+        actual = (root / 'popup-cwd').read_text().rstrip('\n')
+        assert actual == str(nested), (actual, nested)
+        keys('Escape')
+        wait_for(lambda rows: 'git-popup-ready' not in ''.join(rows))
+        run('inner', 'kill-pane', '-t', pane)
         uid = '01234567-1234-1234-1234-0123456789ab'
         db = sqlite3.connect(root / 'state_5.sqlite')
         db.execute('create table threads(id, cwd, title, updated_at, archived, source, rollout_path, model, reasoning_effort)')
@@ -388,6 +469,8 @@ with tempfile.TemporaryDirectory() as tmp:
         keys('q')
         wait_for(lambda rows: '全部项目' not in ''.join(rows))
         time.sleep(.35)
+        # Clearing unread badges can move the Codex field.
+        pos = screen()[-1].index('󸂀 0') + 2
         mouse(35, pos)
         wait_for(lambda rows: '会话概览' in ''.join(rows) and '待确认' in ''.join(rows)
                  and 'demo@example.org' in ''.join(rows) and 'ChatGPT Plus' in ''.join(rows))
@@ -567,6 +650,8 @@ with tempfile.TemporaryDirectory() as tmp:
         keys('t')
         wait_for(lambda rows: '窗格 ' in ''.join(rows) and '1 / 1' in ''.join(rows))
         assert target not in ''.join(screen())
+        # The online pane need not occupy the former conversation's row.
+        y = next(i for i, line in enumerate(screen(), 1) if '在线' in line and '窗格 ' in line)
         for _ in range(2):
             time.sleep(.09)
             mouse(0, 95, y)
@@ -654,6 +739,8 @@ with tempfile.TemporaryDirectory() as tmp:
         cwd = run('inner', 'display', '-p', '#{pane_current_path}')
         keys('C-b', 'Space')
         wait_for(lambda rows: 'Kael Command Palette' in ''.join(rows))
+        (root / 'btop').write_text('#!/bin/sh\npwd > "$HOME/launch-dir"\n')
+        (root / 'btop').chmod(0o755)
         keys('monitor')
         wait_for(lambda rows: 'btop' in ''.join(rows) and '新建窗口' not in ''.join(rows))
         keys('Enter')
