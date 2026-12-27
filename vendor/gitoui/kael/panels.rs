@@ -103,7 +103,7 @@ impl Desk {
                 self.decorate(f, s);
                 self.rail(f, s);
                 if self.left.width > 0 {
-                    self.branches(f, self.left, false, ctx.color_theme.list_ref_tag_fg);
+                    self.branches(f, self.left, false, Some(s), ctx.color_theme.list_ref_tag_fg);
                     join_footer(f, self.left.right() - 1, self.area.bottom());
                 }
                 if self.right.width > 0 {
@@ -135,7 +135,7 @@ impl Desk {
                 }
                 Panel::Branches => {
                     let r = self.popup(f, 58, 22, "Checkout · branches", GREEN);
-                    self.branches(f, r, true, ctx.color_theme.list_ref_tag_fg)
+                    self.branches(f, r, true, Self::list(view), ctx.color_theme.list_ref_tag_fg)
                 }
                 Panel::Insights => self.insights(f),
                 Panel::History => {
@@ -216,7 +216,14 @@ impl Desk {
             .min(count.saturating_sub(r.height as usize));
         self.list_offset
     }
-    fn branches(&mut self, f: &mut Frame, r: Rect, modal: bool, tag_color: Color) {
+    fn branches(
+        &mut self,
+        f: &mut Frame,
+        r: Rect,
+        modal: bool,
+        state: Option<&State>,
+        tag_color: Color,
+    ) {
         let r = if modal {
             r
         } else {
@@ -246,7 +253,11 @@ impl Desk {
             } else {
                 ref_icon(tag.is_some(), head)
             };
-            let tone = if name.starts_with("refs/remotes/") {
+            let tone = if tag.is_some() {
+                // Annotated tags have already been peeled to their target SHA.
+                state.and_then(|s| s.graph_color_of(&crate::git::CommitHash::from(h.as_str())))
+                    .unwrap_or(tag_color)
+            } else if name.starts_with("refs/remotes/") {
                 stable(label.split_once('/').map_or(label, |(_, b)| b))
             } else {
                 stable(label)
@@ -274,8 +285,7 @@ impl Desk {
             );
             // The symbol has a spare cell on each side for bold icon fonts.
             if r.width >= 4 {
-                let accent = if tag.is_some() { tag_color } else { tone };
-                f.buffer_mut()[(r.x + 1, r.y + i as u16)].set_style(strong(accent));
+                f.buffer_mut()[(r.x + 1, r.y + i as u16)].set_style(strong(tone));
             }
         }
         if count == 0 {
@@ -755,17 +765,32 @@ impl Desk {
         if matches == 0 {
             put(f, rows, 0, "没有匹配的提交", style(GOLD));
         }
-        let mut previous = None;
-        for (i, &(idx, _)) in self
-            .history
-            .iter()
-            .skip(off)
-            .take(rows.height as usize)
-            .enumerate()
-        {
-            let Some(c) = s.commits.get(idx) else {
-                continue;
+        // Size both badge columns from this viewport. An off-screen release
+        // tag or REFACTOR must not take space away from visible subjects.
+        let mut tag_cells = 0usize;
+        let mut type_width = 0u16;
+        let mut visible = Vec::with_capacity(rows.height as usize);
+        for &(idx, _) in self.history.iter().skip(off).take(rows.height as usize) {
+            let Some(c) = s.commits.get(idx) else { continue };
+            let cells = author_tags(c)
+                .map(|name| 5 + crate::text_fit::width(name))
+                .sum();
+            tag_cells = tag_cells.max(cells);
+            let msg = c.commit.commit_message.as_str();
+            let kind = if !wide {
+                None
+            } else if c.commit.parent_commit_hashes.len() > 1 {
+                Some(CommitBadge { name: "MERGE", accent: LILAC, title: msg })
+            } else {
+                badge(msg)
             };
+            if let Some(kind) = &kind {
+                type_width = type_width.max(kind.width() as u16);
+            }
+            visible.push((c, kind));
+        }
+        let mut previous = None;
+        for (i, (c, kind)) in visible.into_iter().enumerate() {
             let selected = self.cursor == off + i;
             let mut row = Rect::new(rows.x, rows.y + i as u16, rows.width, 1);
             put(
@@ -806,40 +831,49 @@ impl Desk {
             if text_width >= 24 {
                 column(9, short(c), GOLD);
             }
-            // Use the commit list's reference layout before the type badge.
-            // Keep at least half of the message column for the type and subject.
-            let budget = usize::from(row.width / 2);
-            if budget >= 6 && !c.refs.is_empty() {
-                let refs = s.author_refs(c, &ctx.color_theme, budget);
-                let width = refs.width() as u16;
-                if width > 0 {
-                    let slot = Rect::new(row.x, row.y, width, 1);
-                    if selected {
-                        f.buffer_mut().set_style(slot, Style::default().bg(SEL));
-                    }
-                    f.render_widget(refs, slot);
-                    row.x += width;
-                    row.width -= width;
-                }
-            }
-            let msg = &c.commit.commit_message;
-            let mut title = msg.as_str();
-            if wide {
-                let tag = if c.commit.parent_commit_hashes.len() > 1 {
-                    Some(CommitBadge {
-                        name: "MERGE",
-                        accent: LILAC,
-                        title,
-                    })
-                } else {
-                    badge(msg)
-                };
-                // Align subjects even when a row has no type or uses REFACTOR.
-                let slot = Rect::new(row.x, row.y, row.width.min(11), 1);
+            // Reserve the same tag slot on every row, including untagged
+            // commits. Keep the type and at least 12 cells of title visible.
+            let room = row.width.saturating_sub(type_width + 12);
+            let tag_width = tag_cells.min(usize::from(room.min(row.width / 3))) as u16;
+            if tag_width >= 6 {
+                let slot = Rect::new(row.x, row.y, tag_width, 1);
                 if selected {
                     f.buffer_mut().set_style(slot, Style::default().bg(SEL));
                 }
-                if let Some(tag) = tag {
+                let mut spans = Vec::new();
+                let mut left = usize::from(tag_width);
+                let mut tags = author_tags(c).peekable();
+                while let Some(name) = tags.next() {
+                    if left < 6 {
+                        if left >= 2 {
+                            spans.push(Span::styled("… ", style(DIM)));
+                        }
+                        break;
+                    }
+                    let label = if tags.peek().is_some() && crate::text_fit::width(name) + 7 > left {
+                        format!("{name}…")
+                    } else {
+                        name.to_owned()
+                    };
+                    let label = crate::text_fit::ellipsize_end(&label, left - 5);
+                    left -= 5 + crate::text_fit::width(&label);
+                    let color = self.ws.graph.as_ref()
+                        .and_then(|graph| graph.node_color(ctx, &c.commit.commit_hash))
+                        .unwrap_or(c.graph_color);
+                    spans.push(Span::styled(format!(" {BOOKMARK} {label}"), strong(color)));
+                    spans.push(Span::raw("  "));
+                }
+                f.render_widget(ratatui::text::Line::from(spans), slot);
+                row.x += tag_width;
+                row.width -= tag_width;
+            }
+            let mut title = c.commit.commit_message.as_str();
+            if type_width > 0 {
+                let slot = Rect::new(row.x, row.y, type_width, 1);
+                if selected {
+                    f.buffer_mut().set_style(slot, Style::default().bg(SEL));
+                }
+                if let Some(tag) = kind {
                     title = tag.title;
                     let line = ratatui::text::Line::from(Vec::from(tag.spans(selected)));
                     f.render_widget(line, slot);

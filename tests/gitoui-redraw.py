@@ -221,3 +221,42 @@ with tempfile.TemporaryDirectory() as tmp:
         proc.terminate()
         proc.wait(timeout=4)
         os.close(master)
+
+    # A merge on the first page uses two lanes. Filtering out the side
+    # branch leaves a single lane in the exact same screen rows.
+    repo = Path(tmp) / "merge-gap"
+    repo.mkdir()
+    git("init", "-b", "main")
+    git("config", "user.name", "test")
+    git("config", "user.email", "test@example.org")
+    git("commit", "--allow-empty", "-qm", "base")
+    git("switch", "-qc", "gap-side")
+    git("commit", "--allow-empty", "-qm", "side path")
+    git("switch", "-q", "main")
+    git("commit", "--allow-empty", "-qm", "straight path")
+    git("merge", "-q", "--no-ff", "gap-side", "-m", "straight merge")
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 124, 992, 800))
+    proc = subprocess.Popen(
+        [binary, "--no-update-check", "--graph-renderer", "sixel"],
+        stdin=slave, stdout=slave, stderr=slave, cwd=repo, env=env,
+    )
+    os.close(slave)
+    try:
+        collect(master, 1)
+        os.write(master, b"\x10author")
+        collect(master, 0.3)
+        os.write(master, b"\r")
+        before = collect(master, 1)
+        os.write(master, b"/straight")
+        after = collect(master, 1.5)
+        # The graph starts in column 5. Its two 2-cell lanes contract
+        # to one. ECH must include the two blank cells before the date.
+        placement = re.compile(rb"\033\[(\d+);5H\033\[(\d+)X\033P")
+        assert (b"14", b"6") in placement.findall(before), placement.findall(before)
+        assert placement.findall(after)[-2:] == [(b"14", b"4"), (b"15", b"4")], placement.findall(after)
+        print("author merge: two lanes to one, both gutter cells erased")
+    finally:
+        proc.terminate()
+        proc.wait(timeout=4)
+        os.close(master)

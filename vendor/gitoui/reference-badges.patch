@@ -1,33 +1,6 @@
 --- a/src/widget/commit_list.rs
 +++ b/src/widget/commit_list.rs
-@@ -1511,6 +1511,26 @@
-         }
-     }
- 
-+    // The author popup owns its row clicks and search independently of the list.
-+    pub(crate) fn author_refs<'b>(
-+        &'b self,
-+        commit: &'b CommitInfo,
-+        theme: &'b ColorTheme,
-+        budget: usize,
-+    ) -> Line<'b> {
-+        let (spans, _) = refs_spans(
-+            budget,
-+            commit,
-+            self.head,
-+            &FxHashMap::default(),
-+            theme,
-+            &self.branch_color_map,
-+            None,
-+            None,
-+        );
-+        Line::from(spans)
-+    }
-+
-     pub fn branch_at_position(&self, col: u16, row: u16) -> Option<String> {
-         self.ref_hit_areas.iter().find_map(|hit| {
-             if !hit.is_tag && hit.row == row && col >= hit.col_start && col < hit.col_end {
-@@ -2522,7 +2542,8 @@
+@@ -2522,7 +2522,8 @@
                  items.push(self.render_uncommitted_commit_message(i, commit_info, state));
                  continue;
              }
@@ -37,7 +10,7 @@
                  commit_info,
                  state.head,
                  &state.search_matches[state.offset + i].refs,
-@@ -2532,25 +2553,6 @@
+@@ -2532,25 +2533,6 @@
                  state.hovered_tag.as_deref(),
              );
  
@@ -63,19 +36,15 @@
              // Store hit areas with absolute positions
              let base_x = area.x + 1; // +1 for leading space in to_commit_list_item
              for hit in hit_areas {
-@@ -3070,9 +3072,10 @@
+@@ -3070,6 +3052,7 @@
  
  #[allow(unused_assignments)]
  fn refs_spans<'a>(
 +    budget: usize,
      commit_info: &'a CommitInfo,
      head: &'a Head,
--    refs_matches: &'a FxHashMap<String, SearchMatchPosition>,
-+    refs_matches: &FxHashMap<String, SearchMatchPosition>,
-     color_theme: &'a ColorTheme,
-     branch_color_map: &'a FxHashMap<String, Color>,
-     hovered_branch: Option<&str>,
-@@ -3085,7 +3088,8 @@
+     refs_matches: &'a FxHashMap<String, SearchMatchPosition>,
+@@ -3085,7 +3068,8 @@
              return (
                  vec![
                      Span::raw("⌧ ").fg(color_theme.list_ref_stash_fg).bold(),
@@ -85,7 +54,7 @@
                      Span::raw(" "),
                  ],
                  vec![],
-@@ -3097,9 +3101,6 @@
+@@ -3097,9 +3081,6 @@
      let mut hit_areas = Vec::new();
      let mut current_width = 0;
  
@@ -95,7 +64,17 @@
      // Collect ref info first
      let mut ref_infos: Vec<(Vec<&'a str>, Color, bool)> = Vec::new();
      {
-@@ -3191,16 +3192,21 @@
+@@ -3144,8 +3125,7 @@
+                     remote_branches.push((name.as_str(), base, fg));
+                 }
+                 Ref::Tag { name, .. } => {
+-                    let fg = color_theme.list_ref_tag_fg;
+-                    tags.push((name.as_str(), fg));
++                    tags.push((name.as_str(), commit_info.graph_color));
+                 }
+                 Ref::Stash { .. } => {}
+             }
+@@ -3191,16 +3171,21 @@
  
      if let Head::Detached { target } = head {
          if commit_info.commit.commit_hash == *target {
@@ -123,7 +102,7 @@
          let display_name = if names.len() == 2 {
              let remote_prefix = names[1].split_once('/').map(|(p, _)| p).unwrap_or("");
              format!("{}|{}", names[0], remote_prefix)
-@@ -3214,44 +3220,14 @@
+@@ -3214,44 +3199,14 @@
              hovered_branch.is_some_and(|hb| names.contains(&hb))
          };
  
@@ -175,7 +154,7 @@
          let icon_width = icon.width();
  
          // Hit area starts at the icon (icon + name are both clickable)
-@@ -3263,11 +3239,6 @@
+@@ -3263,11 +3218,6 @@
              .get(display_name.as_str())
              .or_else(|| refs_matches.get(names[0]))
              .map(|pos| {
@@ -187,7 +166,7 @@
                  highlighted_spans(
                      Span::raw(&display_name),
                      pos.clone(),
-@@ -3277,19 +3248,21 @@
+@@ -3277,19 +3227,21 @@
                      false,
                  )
              })
@@ -222,7 +201,7 @@
          for span in &name_spans {
              current_width += span.width();
          }
-@@ -3302,21 +3275,13 @@
+@@ -3302,21 +3254,13 @@
              is_tag: *is_tag,
          });
  

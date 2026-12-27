@@ -162,6 +162,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert " ⎇ topic|origin  PERF" in first, first
         assert "  v1.1  DOCS" in first, first
         colors = tm("capture-pane", "-p", "-e").splitlines()
+        def icon_color(line, icon):
+            # tmux may insert style resets between the icon and its label.
+            prefix = line.split(icon, 1)[0]
+            return re.findall(r"38;2;(\d+;\d+;\d+)m", prefix)[-1]
+
+        head_color = icon_color(colors[2], " main")
+        assert icon_color(colors[2], " v2.0") == head_color, colors[2]
+        sidebar_tag = next(row for row in colors if "" in row and "  v2.0" in row)
+        assert icon_color(sidebar_tag, "") == head_color, sidebar_tag
         topic = next(row for row in colors if "topic|origin" in row)
         # Inactive branch text uses half of each theme channel, rounded up.
         assert "38;2;110;115;106m optimize" in topic, topic
@@ -294,9 +303,34 @@ with tempfile.TemporaryDirectory() as tmp:
             assert "◇" in graph[0] and any("│" in line for line in graph), graph
             assert any("─" in line for line in graph), graph
         assert "MERGE" in author and "FIX" in author, author
-        assert "  main    v2.0  MERGE" in author, author
-        assert "  v1.1  DOCS" in author, author
-        assert " ⎇ topic|origin  PERF" in author, author
+        # Inspect only the popup, not the main list visible behind it.
+        def author_columns(frame):
+            rows = frame.splitlines()
+            start = next(i for i, line in enumerate(rows) if "/17  全部" in line) + 1
+            # Two marker cells, two full lanes and a two-cell gap before the date.
+            first = rows[start]
+            lane = 3 if ascii_graph else 2
+            date_x = (190 - 124) // 2 + 2 + 2 + 2 * lane + 2
+            assert first[date_x - 2:date_x + 5] == "  Today", first
+            messages = []
+            for ref in ("v2.0", "v1.1", "topic"):
+                sha = git("rev-parse", ref)[:7]
+                row = next(line for line in rows[start:] if sha in line)
+                messages.append(row.split(sha, 1)[1].split("│", 1)[0])
+            merge, docs, perf = messages
+            assert " v2.0" in merge and " v1.1" in docs and "" not in perf, messages
+            assert all("" not in row and "⎇" not in row for row in messages), messages
+            # Match the single-cell gaps in the main commit list.
+            assert " v2.0  MERGE Merge branch" in merge, merge
+            assert merge.index("") == docs.index("")
+            assert merge.index("MERGE") == docs.index("DOCS") == perf.index("PERF")
+            assert merge.index("Merge branch") == docs.index("usage") == perf.index("optimize")
+            return merge.index("MERGE")
+
+        type_column = author_columns(author)
+        history_colors = tm("capture-pane", "-p", "-e").splitlines()
+        merge_row = next(row for row in history_colors if "MERGE" in row and " v2.0" in row)
+        assert icon_color(merge_row, " v2.0") == head_color, merge_row
         assert "17 次提交" in author, author
         heading = next(i for i, line in enumerate(author.splitlines()) if "近 30 天" in line)
         assert "按星期提交" in author.splitlines()[heading], author
@@ -328,7 +362,11 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "近 30 天" in snap("author-recent")
         key("Tab")
         assert "/16  非合并" in snap("author-no-merges")
-        key("/", "FIX")
+        key("/", "PERF")
+        untagged = snap("author-no-tags")
+        topic_sha = git("rev-parse", "topic")[:7]
+        assert f"{topic_sha}  PERF optimize" in untagged, untagged
+        key("C-u", "FIX")
         assert "/4  非合并" in snap("author-search")
         key("xyz")
         assert "没有匹配的提交" in snap("author-empty")
@@ -382,6 +420,7 @@ with tempfile.TemporaryDirectory() as tmp:
         key("0")
         restored = snap("author-reset")
         assert author_width(restored) == 124
+        assert author_columns(restored) == type_column
         row = next(i for i, line in enumerate(restored.splitlines()) if "▸" in line and "MERGE" in line)
         click(75, row + 1)
         jumped = snap("author-click")

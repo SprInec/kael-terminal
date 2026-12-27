@@ -8,6 +8,8 @@ use crate::{
 use std::io::Write;
 
 const WINDOW: usize = 512;
+// Leave a blank cell before the date even when a lane indicator is visible.
+const GRAPH_GAP: u16 = 2;
 type Ancestors = [u64; WINDOW.div_ceil(64)];
 
 // Only keep the closest visible commits on each independent path. A merge
@@ -95,6 +97,23 @@ pub(super) struct AuthorGraph {
     placement: Option<(Rect, usize, usize, usize)>,
     pixels: (u32, u32),
     images: GraphImageManager,
+}
+
+impl AuthorGraph {
+    // Author filtering can change both the lane and the topology colour.
+    pub(super) fn node_color(&self, ctx: &AppContext, hash: &CommitHash) -> Option<Color> {
+        let graph = self.images.graph();
+        let &(x, _) = graph.commit_pos_map.get(hash)?;
+        let smooth = ctx.image_protocol == ImageProtocol::Sixel
+            && !ctx.core_config.graph_renderer().is_ascii()
+            && self.images.graph_style() == GraphStyle::Smooth;
+        let lane = if smooth {
+            graph.commit_color_map.get(hash).copied().unwrap_or(x)
+        } else {
+            x
+        };
+        Some(ctx.graph_color_set.get(lane).to_ratatui_color())
+    }
 }
 
 impl Desk {
@@ -205,11 +224,12 @@ impl Desk {
             // pixels when filtering, moving or dismissing the popup.
             let ink = Style::default().fg(Color::Indexed(237));
             f.buffer_mut().set_style(
-                Rect::new(area.x, area.y, area.width + 1, 1),
+                Rect::new(area.x, area.y, area.width + GRAPH_GAP, 1),
                 if accent.selected { ink.bg(SEL) } else { ink },
             );
             let node = images.graph().commit_pos_map[hash].0 * lane;
-            if node < scroll || node >= scroll + width {
+            let clipped = node < scroll || node >= scroll + width;
+            if clipped {
                 f.buffer_mut()[(area.right(), area.y)]
                     .set_symbol(if node < scroll { "‹" } else { "›" })
                     .set_fg(DIM);
@@ -246,12 +266,29 @@ impl Desk {
                     if let (true, Color::Rgb(r, g, b)) = (accent.selected, SEL) {
                         write!(self.author_sixels, "\x1b[48;2;{r};{g};{b}m").unwrap();
                     }
+                    // A former lane and the new gap are both blank in
+                    // Ratatui's text buffer. Explicitly erase their pixels
+                    // when the graph contracts, stopping before the date.
+                    // Keep the off-screen indicator drawn by Ratatui.
+                    let erase = if clipped {
+                        write!(
+                            self.author_sixels,
+                            "\x1b[{};{}H\x1b[{}X",
+                            area.y + 1,
+                            area.right() + 2,
+                            GRAPH_GAP - 1,
+                        )
+                        .unwrap();
+                        area.width
+                    } else {
+                        area.width + GRAPH_GAP
+                    };
                     write!(
                         self.author_sixels,
                         "\x1b[{};{}H\x1b[{}X{}",
                         area.y + 1,
                         area.x + 1,
-                        width,
+                        erase,
                         symbol
                     )
                     .unwrap();
@@ -290,7 +327,7 @@ impl Desk {
                     .set_fg(cell.color);
             }
         }
-        width as u16 + 1
+        width as u16 + GRAPH_GAP
     }
 }
 

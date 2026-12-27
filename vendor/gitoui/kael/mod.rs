@@ -346,6 +346,13 @@ struct AuthorHistory {
     searching: bool,
 }
 
+fn author_tags(c: &CommitInfo) -> impl Iterator<Item = &str> {
+    c.refs.iter().filter_map(|reference| match reference {
+        crate::git::Ref::Tag { name, .. } => Some(name.as_str()),
+        _ => None,
+    })
+}
+
 impl AuthorHistory {
     fn new(s: &State, selected: &CommitInfo) -> Self {
         let mut author = Self {
