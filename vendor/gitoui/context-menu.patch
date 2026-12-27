@@ -1,0 +1,192 @@
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1884,7 +1884,12 @@
+                         self.check_abort_operation();
+                     }
+                     // Phase 2 - Git Actions
+-                    AppEvent::OpenDialog(kind) => self.open_dialog(kind),
++                    AppEvent::OpenDialog(kind) => {
++                        self.open_dialog(kind);
++                        // A queued mouse release can suppress the menu action's redraw.
++                        needs_draw = true;
++                        continue 'main_loop;
++                    }
+                     AppEvent::CloseDialog | AppEvent::DialogCancel => {
+                         // Over the Actions page the dialog leaves stale cells
+                         // behind (the page repaints only what it changed):
+@@ -7773,6 +7778,7 @@
+                 return;
+             }
+             GitAction::Reset { mode } => (actions::reset(repo_path, &target, &mode), None),
++            GitAction::DeleteRemoteBranch => (actions::delete_tracking_branch(repo_path, &target), None),
+             GitAction::DeleteBranch { force } => {
+                 (actions::delete_branch(repo_path, &target, force), None)
+             }
+@@ -7789,6 +7795,9 @@
+                     None,
+                 )
+             }
++            GitAction::PullBranch { rebase } if target.starts_with("refs/remotes/") => {
++                (actions::pull_tracking_branch(repo_path, &target["refs/remotes/".len()..], rebase), None)
++            }
+             GitAction::PullBranch { rebase: _ } => {
+                 let remote = actions::branch_upstream(repo_path, &target)
+                     .ok()
+@@ -7798,7 +7807,7 @@
+             }
+             GitAction::Fetch => (actions::fetch(repo_path), None),
+             GitAction::DeleteTag => (actions::delete_tag(repo_path, &target), None),
+-            GitAction::PushTag => (actions::push_commit(repo_path, &target), None),
++            GitAction::PushTag => (actions::push_tag(repo_path, &target), None),
+             GitAction::ApplyStash => (actions::apply_stash(repo_path, &target), None),
+             GitAction::PopStash => (actions::pop_stash(repo_path, &target), None),
+             GitAction::DropStash => (actions::drop_stash(repo_path, &target), None),
+--- a/src/event.rs
++++ b/src/event.rs
+@@ -845,6 +845,7 @@
+         mode: String,
+     },
+     // Branch actions
++    DeleteRemoteBranch,
+     DeleteBranch {
+         force: bool,
+     },
+--- a/src/git/actions.rs
++++ b/src/git/actions.rs
+@@ -258,7 +258,15 @@
+ // --- Commit Actions ---
+ 
+ pub fn checkout_commit(path: &Path, commit_hash: &str) -> GitResult {
+-    run_git(path, &["checkout", commit_hash])
++    if let Some(name) = commit_hash.strip_prefix("refs/remotes/") {
++        let (remote, _) = tracking_target(path, name)?;
++        let local = &name[remote.len() + 1..];
++        if branch_upstream(path, local).as_deref() == Ok(name) {
++            return run_git(path, &["switch", "--", local]);
++        }
++        return run_git(path, &["switch", "--track", commit_hash]);
++    }
++    run_git(path, &["checkout", commit_hash, "--"])
+ }
+ 
+ pub fn checkout_branch(path: &Path, branch: &str) -> GitResult {
+@@ -291,7 +299,7 @@
+ }
+ 
+ pub fn delete_tag(path: &Path, name: &str) -> GitResult {
+-    run_git(path, &["tag", "-d", name])
++    run_git(path, &["tag", "-d", "--", name])
+ }
+ 
+ pub fn cherry_pick(
+@@ -387,6 +395,37 @@
+ 
+ // --- Remote Actions ---
+ 
++// Only operate on configured remotes. A stale tracking ref must never
++// turn into a push to an arbitrary path or a deletion of a local branch.
++fn tracking_target(path: &Path, name: &str) -> Result<(String, String), String> {
++    let remote = get_remotes(path)?
++        .into_iter()
++        .filter(|r| name.starts_with(&format!("{r}/")))
++        .max_by_key(String::len)
++        .ok_or_else(|| format!("No configured remote for {name}"))?;
++    let branch = &name[remote.len() + 1..];
++    if branch.is_empty() || branch == "HEAD" {
++        return Err(format!("Invalid remote branch: {name}"));
++    }
++    Ok((remote, format!("refs/heads/{branch}")))
++}
++
++pub fn delete_tracking_branch(path: &Path, name: &str) -> GitResult {
++    let (remote, branch) = tracking_target(path, name)?;
++    run_git(path, &["push", "--delete", "--", &remote, &branch])
++}
++
++pub fn pull_tracking_branch(path: &Path, name: &str, rebase: bool) -> GitResult {
++    let (remote, branch) = tracking_target(path, name)?;
++    let mode = if rebase { "--rebase" } else { "--no-rebase" };
++    run_git(path, &["pull", mode, "--", &remote, &branch])
++}
++
++pub fn push_tag(path: &Path, name: &str) -> GitResult {
++    let tag = format!("refs/tags/{name}");
++    run_git(path, &["push", "--no-follow-tags", "origin", &format!("{tag}:{tag}")])
++}
++
+ pub fn get_remotes(path: &Path) -> Result<Vec<String>, String> {
+     let output = run_git(path, &["remote"])?;
+     Ok(output
+--- a/src/view/dialog.rs
++++ b/src/view/dialog.rs
+@@ -75,9 +75,8 @@
+             // merging a PR in a team workflow.
+             DialogKind::MergePullRequest { .. } => (vec![], 1),
+             DialogKind::PushBranch { .. } => (vec![false], 0),
+-            DialogKind::Checkout { .. } => (vec![false], 0),
+             DialogKind::RenameBranch { .. } => (vec![], 0),
+-            DialogKind::DeleteBranch { .. } => (vec![false], 0),
++            DialogKind::DeleteBranch { is_remote: false, .. } => (vec![false], 0),
+             DialogKind::PullBranch { .. } => (vec![false], 0),
+             DialogKind::CreateBranchFromStash { .. } => (vec![false], 0),
+             DialogKind::StashWithMessage => (vec![false], 0),
+@@ -982,13 +981,16 @@
+                 };
+                 lines.extend(info_line(kind_str, branch, dim_fg, yellow, inner_width));
+                 lines.push(Line::from(""));
+-                self.checkbox_rows.push(lines.len());
+-                lines.push(self.checkbox_line(0, "Force delete"));
++                if !is_remote {
++                    self.checkbox_rows.push(lines.len());
++                    lines.push(self.checkbox_line(0, "Force delete"));
++                }
+             }
+             DialogKind::DeleteTag { tag } => {
+                 lines.extend(info_line("Tag:", tag, dim_fg, yellow, inner_width));
+             }
+             DialogKind::PushTag { tag } => {
++                lines.extend(info_line("Remote:", "origin", dim_fg, yellow, inner_width));
+                 lines.extend(info_line("Tag:", tag, dim_fg, yellow, inner_width));
+             }
+             DialogKind::PushBranch { branch } => {
+@@ -2647,6 +2649,9 @@
+                     },
+                 )
+             }
++            DialogKind::DeleteBranch { branch, is_remote: true } => {
++                (branch.clone(), GitAction::DeleteRemoteBranch)
++            }
+             DialogKind::DeleteBranch { branch, .. } => {
+                 let force = self.checkboxes.first().copied().unwrap_or(false);
+                 (branch.clone(), GitAction::DeleteBranch { force })
+--- a/src/widget/commit_list.rs
++++ b/src/widget/commit_list.rs
+@@ -3247,12 +3247,26 @@
+         }
+         spans.extend(name_spans);
+ 
++        // In a combined local|remote badge the remote suffix has its own target.
++        let split = if names.len() == 2 {
++            (name_start + icon_width + Span::raw(names[0]).width() + 1).min(current_width)
++        } else {
++            current_width
++        };
+         hit_areas.push(RefHitAreaRel {
+             start: name_start,
+-            end: current_width,
+-            names: names.iter().map(|s| s.to_string()).collect(),
++            end: split,
++            names: vec![names[0].to_string()],
+             is_tag: *is_tag,
+         });
++        if split < current_width {
++            hit_areas.push(RefHitAreaRel {
++                start: split,
++                end: current_width,
++                names: vec![names[1].to_string()],
++                is_tag: false,
++            });
++        }
+ 
+         spans.push(Span::raw("  "));
+         current_width += 2;

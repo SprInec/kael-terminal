@@ -175,6 +175,74 @@ function referenceBadge(line, col, icon, cell, cols) {
     }
 }
 
+// Menu rows reserve the same three cells as References. Coordinates are in
+// the shared 16-unit icon box, with the origin at the centre of the row.
+const menuIcons = new Set('↶⇄↩↑↓✓');
+function drawMenuPath(ctx, icon) {
+    const line = (x, y, ...points) => {
+        ctx.moveTo(x, y);
+        for (let i = 0; i < points.length; i += 2) ctx.lineTo(points[i], points[i + 1]);
+    };
+    const node = (x, y) => {
+        ctx.moveTo(x + 1.9, y);
+        ctx.arc(x, y, 1.9, 0, 2 * Math.PI);
+    };
+    switch (icon) {
+        case '':
+            line(-2.5, -2.5, 6, -2.5, 6, 6, -2.5, 6);
+            ctx.closePath();
+            line(-6, 2, -6, -6, 2, -6);
+            break;
+        case '↶':
+            ctx.arc(0, 0, 5.8, Math.PI * 0.86, -Math.PI * 0.9, true);
+            line(-6.5, -6, -5.6, -1.8, -1.5, -2.7);
+            break;
+        case '⇄':
+            line(-6, -3, 6, -3, 3, -6);
+            line(6, 3, -6, 3, -3, 6);
+            break;
+        case '':
+            ctx.moveTo(3.6, 0);
+            ctx.arc(0, 0, 3.6, 0, 2 * Math.PI);
+            line(-7, 0, -3.6, 0); line(3.6, 0, 7, 0);
+            break;
+        case '↩':
+            line(-2.5, -6, -6, -2.5, -2.5, 1);
+            line(-6, -2.5, 2, -2.5);
+            ctx.bezierCurveTo(7.5, -2.5, 7.5, 5.5, 2, 5.5);
+            ctx.lineTo(-2.5, 5.5);
+            break;
+        case '':
+            node(-4, -5); node(-4, 5); node(4.5, 3.5);
+            line(-4, -3.1, -4, 3.1);
+            ctx.moveTo(-4, -3.1);
+            ctx.bezierCurveTo(-4, 0.5, 4.5, -2, 4.5, 1.6);
+            break;
+        case '↑':
+        case '↓': {
+            const d = icon === '↑' ? 1 : -1;
+            line(0, -6 * d, 0, 2 * d);
+            line(-3.5, -2.5 * d, 0, -6 * d, 3.5, -2.5 * d);
+            line(-6, 2 * d, -6, 5.5 * d, 6, 5.5 * d, 6, 2 * d);
+            break;
+        }
+        case '':
+            line(-6, -4, 6, -4);
+            line(-2, -4, -2, -6.5, 2, -6.5, 2, -4);
+            line(-4.5, -4, -3.8, 6, 3.8, 6, 4.5, -4);
+            line(-1.4, -1, -1.4, 3); line(1.4, -1, 1.4, 3);
+            break;
+        case '':
+            line(-6.5, 5, -6.5, -5, -1.5, -5, 0.5, -3, 6.5, -3, 6.5, 5);
+            ctx.closePath();
+            break;
+        case '✓':
+            line(-6, 0, -2, 4, 6, -5);
+            break;
+    }
+    ctx.stroke();
+}
+
 function drawReferenceIcon(ctx, icon, x, y, size, ink = '#111820') {
     ctx.save();
     ctx.translate(x, y);
@@ -183,7 +251,9 @@ function drawReferenceIcon(ctx, icon, x, y, size, ink = '#111820') {
     ctx.lineJoin = ctx.lineCap = 'round';
     ctx.strokeStyle = ink;
     ctx.beginPath();
-    if (icon === '') {
+    if (menuIcons.has(icon)) {
+        drawMenuPath(ctx, icon);
+    } else if (icon === '') {
         // GitHub outline with open space between the tail and the body.
         ctx.lineWidth = 1.45;
         ctx.moveTo(2.6, 7);
@@ -252,7 +322,7 @@ function drawReferencePanel(ctx, icon, accent, x, top, split, h) {
     drawReferenceIcon(ctx, icon, x + split / 2, top + h / 2, Math.min(split, h) * 0.72);
 }
 
-// References and Checkout have a bordered left edge and two spaces before
+// References, Checkout and context menus have a border and two spaces before
 // the name. Draw only inside the three cells reserved for the icon.
 function isReferenceRow(line, col) {
     const at = i => i < 0 ? '' : line?.getCell(i)?.getChars();
@@ -434,8 +504,9 @@ function withGitouiIcons(term, layer, dimensions, draw) {
         const statusArrow = icon === '' || icon === '' || (icon === '' && !cell.isBold());
         const branch = icon === '⎇' || icon === '';
         const provider = icon === '' || icon === '';
+        const menu = menuIcons.has(icon);
         const cap = icon === '';
-        if ((!cap && !statusArrow && ((!branch && !provider && !icons.has(icon)) || !cell.isBold())) || !cell.isFgRGB() ||
+        if ((!cap && !statusArrow && ((!branch && !provider && !menu && !icons.has(icon)) || !cell.isBold())) || !cell.isFgRGB() ||
             cell.isInverse() || cell.isInvisible()) {
             return native.apply(this, arguments);
         }
@@ -443,8 +514,9 @@ function withGitouiIcons(term, layer, dimensions, draw) {
         const before = col > 0 ? line?.getCell(col - 1)?.getChars() || ' ' : ' ';
         const next = line?.getCell(col + 1);
         const reference = branch || icon === '';
-        const sidebar = (reference || provider) && isReferenceRow(line, col);
-        if (provider && !sidebar) return native.apply(this, arguments);
+        const sidebar = (reference || provider || menu) && isReferenceRow(line, col);
+        if ((provider || menu) && !sidebar) return native.apply(this, arguments);
+        if (menu && line.getCell(col - 2)?.getChars() !== '│') return native.apply(this, arguments);
         const ref = reference && !sidebar && referenceBadge(line, col, icon, cell, term.cols);
         if (branch && !sidebar && (!ref || (icon === '' && gitouiHeader.test(line.translateToString(true)))))
             return native.apply(this, arguments);

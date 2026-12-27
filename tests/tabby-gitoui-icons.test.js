@@ -360,3 +360,41 @@ test('Gitoui status arrows share a stroke, follow the text baseline and stay sco
     assert.equal(new Set(strokes.map(s => s[2])).size, 1);
     assert.deepEqual(native, ['']);
 });
+
+test('Context menu icons use the References scale, stroke and centre only in Gitoui gutters', () => {
+    const icons = [...'↶⇄↩↑↓✓'];
+    for (const scale of [1, 1.25, 1.5, 2]) {
+        const w = Math.round(9 * scale), h = Math.round(24 * scale);
+        const sizes = [], centres = [], strokes = [], native = [];
+        const ctx = {
+            save() {}, restore() {}, beginPath() {}, closePath() {}, arc() {}, roundRect() {},
+            moveTo() {}, lineTo() {}, quadraticCurveTo() {}, bezierCurveTo() {}, fill() {},
+            scale(x, y) { sizes.push([x, y]); },
+            translate(x, y) { centres.push([x, y]); },
+            stroke() { strokes.push([this.lineWidth, this.strokeStyle]); },
+        };
+        const layer = { _ctx: ctx, _drawChars(cell) { native.push(cell.getChars()); } };
+        const rows = ['◆ gitoui', '│  ⎇  topic', ...icons.map(c => ' │ ' + c + '  操作'), '   ↑  outside'];
+        const buffer = { type: 'alternate', viewportY: 0, getLine: y => ({
+            translateToString: () => rows[y],
+            getCell: x => ({ getChars: () => [...rows[y]][x], isBold: () => true,
+                isFgRGB: () => true, getFgColor: () => 0x85e6bd,
+                isInvisible: () => false, isInverse: () => false }),
+        }) };
+        const term = { cols: 80, buffer: { active: buffer } };
+        const dims = { device: { cell: { width: w, height: h } }, css: { cell: { height: 24 } } };
+        const draw = () => rows.slice(1).forEach((_, i) =>
+            layer._drawChars(buffer.getLine(i + 1).getCell(3), 3, i + 1));
+        withGitouiIcons(term, layer, dims, draw);
+        assert.deepEqual(native, ['↑']);
+        assert.equal(strokes.length, icons.length + 1);
+        for (let i = 1; i <= icons.length; i++) {
+            assert.deepEqual(sizes[i], sizes[0]);
+            assert.deepEqual(strokes[i], strokes[0]);
+            assert.deepEqual(centres[i], [3.5 * w, (i + 1.5) * h]);
+        }
+        rows[0] = 'shell';
+        withGitouiIcons(term, layer, dims, draw);
+        assert.equal(native.length, rows.length);
+    }
+});

@@ -40,7 +40,9 @@ for patch in \
     workspace-tools.patch \
     joined-borders.patch \
     status-arrows.patch \
-    reference-badges.patch
+    reference-badges.patch \
+    context-menu.patch \
+    detail-refs.patch
 do
     patch --directory "$work/source" --strip=1 --batch --forward --fuzz=0 --input "$src/$patch"
 done

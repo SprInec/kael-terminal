@@ -1,0 +1,174 @@
+--- a/src/widget/commit_detail.rs
++++ b/src/widget/commit_detail.rs
+@@ -408,9 +408,7 @@
+         if has_parent(self.commit) {
+             lines.push(self.parents_line());
+         }
+-        if has_refs(self.refs) {
+-            lines.push(self.refs_line());
+-        }
++        lines.extend(self.ref_rows(usize::MAX));
+         let body = self
+             .commit
+             .body
+@@ -712,8 +710,10 @@
+             add(parent_label, self.parents_line());
+         }
+ 
+-        if has_refs(self.refs) {
+-            add("     Refs: ", self.refs_line());
++        for (i, row) in self.ref_rows(vw).into_iter().enumerate() {
++            let label = if i == 0 { "     Refs: " } else { "" };
++            label_lines.push(Line::from(label).fg(label_fg));
++            value_lines.push(row);
+         }
+ 
+         // Divider before message
+@@ -825,124 +825,13 @@
+         Line::from(spans)
+     }
+ 
+-    fn refs_line(&self) -> Line<'_> {
+-        let mut compacted_branches: std::collections::BTreeMap<String, Vec<String>> =
+-            std::collections::BTreeMap::new();
+-        let mut tags: Vec<String> = Vec::new();
+-
+-        for r in self.refs.iter() {
+-            match r {
+-                Ref::Branch { name, .. } => {
+-                    compacted_branches
+-                        .entry(name.clone())
+-                        .or_default()
+-                        .push(name.clone());
+-                }
+-                Ref::RemoteBranch { name, .. } => {
+-                    if name.ends_with("/HEAD") {
+-                        continue;
+-                    }
+-                    let short_name = name
+-                        .split_once('/')
+-                        .map(|(_, rest)| rest.to_string())
+-                        .unwrap_or_else(|| name.clone());
+-                    compacted_branches
+-                        .entry(short_name)
+-                        .or_default()
+-                        .push(name.clone());
+-                }
+-                Ref::Tag { name, .. } => {
+-                    tags.push(name.clone());
+-                }
+-                _ => {}
+-            }
+-        }
+-
+-        let mut spans = Vec::new();
+-        let mut first = true;
+-
+-        // HEAD indicator first, like in commit list
+-        if let Some(ref head_name) = self.head_branch_name {
+-            if compacted_branches.contains_key(head_name) {
+-                let fg = self.ctx.color_theme.list_head_fg;
+-                spans.push(Span::styled(
+-                    "಄ ",
+-                    Style::default().fg(fg).add_modifier(Modifier::BOLD),
+-                ));
+-                spans.push(Span::styled(
+-                    "HEAD -> ",
+-                    Style::default().fg(fg).add_modifier(Modifier::BOLD),
+-                ));
+-            }
+-        }
+-
+-        // The branch HEAD points to comes first, right after `HEAD -> `.
+-        let mut ordered: Vec<(&String, &Vec<String>)> = compacted_branches.iter().collect();
+-        ordered.sort_by_key(|(name, _)| self.head_branch_name.as_deref() != Some(name.as_str()));
+-        for (short_name, full_names) in ordered {
+-            if !first {
+-                spans.push(Span::raw(", "));
+-            }
+-            first = false;
+-
+-            let is_local = full_names.iter().any(|n| !n.contains('/'));
+-            let remotes: Vec<&str> = full_names
+-                .iter()
+-                .filter(|n| n.contains('/'))
+-                .map(|n| n.split_once('/').map(|(r, _)| r).unwrap_or(n))
+-                .collect();
+-
+-            // Like the commit list: the label has the color of the commit's
+-            // graph lane, and only the `HEAD ->` marker is the HEAD color.
+-            let fg = if let Some(lane_color) = self.graph_color {
+-                lane_color
+-            } else if is_local {
+-                self.ctx
+-                    .branch_color_map
+-                    .get(short_name)
+-                    .copied()
+-                    .unwrap_or(self.ctx.color_theme.list_ref_branch_fg)
+-            } else {
+-                self.ctx
+-                    .branch_color_map
+-                    .get(short_name)
+-                    .copied()
+-                    .unwrap_or(self.ctx.color_theme.list_ref_remote_branch_fg)
+-            };
+-
+-            let display = if remotes.is_empty() {
+-                short_name.clone()
+-            } else {
+-                format!("{}|{}", short_name, remotes.join("|"))
+-            };
+-
+-            spans.push(Span::styled(
+-                "⎇ ",
+-                Style::default().fg(fg).add_modifier(Modifier::BOLD),
+-            ));
+-            spans.push(Span::styled(
+-                display,
+-                Style::default().fg(fg).add_modifier(Modifier::BOLD),
+-            ));
+-        }
+-
+-        for tag_name in tags.iter() {
+-            if !first {
+-                spans.push(Span::raw(", "));
+-            }
+-            first = false;
+-            let fg = self.ctx.color_theme.list_ref_tag_fg;
+-            spans.push(Span::styled(
+-                "🏷  ",
+-                Style::default().fg(fg).add_modifier(Modifier::BOLD),
+-            ));
+-            spans.push(Span::styled(
+-                tag_name.clone(),
+-                Style::default().fg(fg).add_modifier(Modifier::BOLD),
+-            ));
+-        }
+-
+-        Line::from(spans)
++    fn ref_rows(&self, width: usize) -> Vec<Line<'static>> {
++        crate::kael::detail_refs(
++            self.refs,
++            self.head_branch_name.as_deref(),
++            self.graph_color.unwrap_or(self.ctx.color_theme.list_ref_tag_fg),
++            width,
++        )
+     }
+ 
+     fn changes_lines(&self, width: usize) -> Vec<Line<'_>> {
+@@ -1021,15 +910,6 @@
+     !commit.parent_commit_hashes.is_empty()
+ }
+ 
+-fn has_refs(refs: &[Ref]) -> bool {
+-    refs.iter().any(|r| {
+-        matches!(
+-            r,
+-            Ref::Branch { .. } | Ref::RemoteBranch { .. } | Ref::Tag { .. }
+-        )
+-    })
+-}
+-
+ #[cfg(test)]
+ mod tests {
+     use super::*;

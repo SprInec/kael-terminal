@@ -156,6 +156,7 @@ impl Desk {
                                 format!("Reset · {mode} · 移动当前分支指针")
                             }
                             GitAction::PushBranch { .. } => "Force push · 覆盖远端分支历史".into(),
+                            GitAction::DeleteRemoteBranch => "Delete remote branch · 删除远程分支".into(),
                             GitAction::DeleteBranch { force } => format!(
                                 "Delete branch · 删除分支{}",
                                 if *force { "（强制）" } else { "" }
@@ -168,7 +169,8 @@ impl Desk {
                         put(f, r, 3, "Y  执行     N / Esc  取消", strong(GOLD));
                     }
                 }
-                Panel::Palette | Panel::Menu => self.palette(f, view, panel == Panel::Menu),
+                Panel::Palette => self.palette(f, view),
+                Panel::Menu => self.draw_menu(f),
             }
         }
         if self.motion
@@ -569,20 +571,10 @@ impl Desk {
             }
         }
     }
-    fn palette(&mut self, f: &mut Frame, view: &View, menu: bool) {
+    fn palette(&mut self, f: &mut Frame, view: &View) {
         let commands = self.actions(view);
-        let mut r = self.popup(
-            f,
-            68,
-            18,
-            if menu {
-                "Commit actions"
-            } else {
-                "Kael  /  Gitoui"
-            },
-            GREEN,
-        );
-        if !menu {
+        let mut r = self.popup(f, 68, 18, "Kael  /  Gitoui", GREEN);
+        {
             let mut query = self.query.as_str();
             while !query.is_empty() && console::measure_text_width(query) + 4 > r.width as usize {
                 query = &query[query.chars().next().unwrap().len_utf8()..];
@@ -623,7 +615,7 @@ impl Desk {
                 &text,
                 if off + i == self.cursor {
                     active()
-                } else if matches!(a, Reset | Delete) {
+                } else if matches!(a, Reset) {
                     style(RED)
                 } else {
                     style(TEXT)

@@ -2,8 +2,11 @@
 mod author_graph;
 mod calendar;
 mod data;
+mod detail_refs;
+pub(crate) use detail_refs::detail_refs;
 mod explore;
 mod navigation;
+mod menu;
 mod workspace;
 pub(crate) use navigation::Visit;
 mod panels;
@@ -91,6 +94,16 @@ fn clip_left_edge(buf: &mut ratatui::buffer::Buffer, area: Rect) {
             cell.reset();
         }
     }
+}
+
+/// Connect the detail split to both horizontal rules without adding a row.
+pub(crate) fn join_detail(f: &mut Frame, area: Rect, right: Rect) {
+    if right.is_empty() || right.x <= area.x {
+        return;
+    }
+    let top = if right.height > 1 { "┬" } else { "─" };
+    f.buffer_mut()[(right.x, right.y)].set_symbol(top);
+    join_footer(f, right.x, right.bottom());
 }
 
 /// Join a known pane edge to the shared footer without consuming a data row.
@@ -284,7 +297,6 @@ enum Action {
     Terminal,
     Help,
     Reset,
-    Delete,
     Push,
     Sort,
     Next,
@@ -321,7 +333,6 @@ const COMMANDS: &[(Action, &str, &str)] = &[
     (Unstage, "撤回暂存", "unstage"),
     (Sort, "切换差异视图", "diff mode"),
     (Push, "推送分支…", "push branch"),
-    (Delete, "删除本地分支…", "delete local branch"),
     (Reset, "重置到选中提交…", "reset"),
     (Focus, "分支聚焦", "branch focus F7"),
     (Smart, "组合搜索", "smart search F9"),
@@ -442,7 +453,7 @@ pub struct Desk {
     flash: Option<Instant>,
     pub approved: Option<(String, crate::event::GitAction)>,
     confirm: Option<(String, crate::event::GitAction)>,
-    branch: Option<String>,
+    menu: Option<menu::Menu>,
     insight_tab: usize,
 }
 impl Desk {
@@ -499,7 +510,7 @@ impl Desk {
             flash: None,
             approved: None,
             confirm: None,
-            branch: None,
+            menu: None,
             insight_tab: 0,
         }
     }
@@ -640,7 +651,7 @@ impl Desk {
         self.ws.explorer = None;
         self.ws.graph = None;
         self.confirm = None;
-        self.branch = None;
+        self.menu = None;
         self.cursor = 0;
         self.hover = None;
     }
@@ -740,7 +751,7 @@ impl Desk {
         use crate::event::GitAction::*;
         if !matches!(
             action,
-            Reset { .. } | DeleteBranch { .. } | PushBranch { force: true }
+            Reset { .. } | DeleteBranch { .. } | DeleteRemoteBranch | PushBranch { force: true }
         ) {
             return false;
         }
@@ -765,29 +776,6 @@ impl Desk {
         use fuzzy_matcher::FuzzyMatcher;
         let mut commands: Vec<_> = COMMANDS
             .iter()
-            .filter(|(a, _, _)| {
-                self.panel != Some(Panel::Menu)
-                    || if self.branch.is_some() {
-                        matches!(
-                            a,
-                            Checkout | Create | Delete | Push | Copy | Inspect | Diff | Compare
-                        )
-                    } else {
-                        matches!(
-                            a,
-                            Inspect
-                                | Diff
-                                | Copy
-                                | Compare
-                                | Focus | FileTree | Author
-                                | Create
-                                | Tag
-                                | Reset
-                                | Work
-                                | Edit
-                        )
-                    }
-            })
             .filter(|(a, _, _)| match a {
                 Insights | Help => true,
                 FileLog | Blame => matches!(view,View::Detail(_)|View::Diff(_)|View::Uncommitted(_)) || list.is_some(),
@@ -803,11 +791,7 @@ impl Desk {
                 Unstage => matches!(view,View::Uncommitted(v) if v.section()==crate::widget::uncommitted::UncommittedSection::Staged && v.selected_path().is_some()),
                 Next | Prev | Sort => matches!(view, View::Diff(_)),
                 Inspect | Diff | Copy | Author | Create | Tag | Reset | Compare => commit,
-                Delete => self
-                    .branch
-                    .as_ref()
-                    .is_some_and(|b| b != &self.refs.current),
-                Push => list.is_some() && (!self.refs.current.is_empty() || self.branch.is_some()),
+                Push => list.is_some() && !self.refs.current.is_empty(),
                 _ => list.is_some(),
             })
             .filter_map(|(a, cn, en)| {
@@ -826,10 +810,6 @@ impl Desk {
         if matches!(a, Left | Right | Zoom) {
             self.side_transition = Some((Instant::now(), self.left.width, self.right.width));
         }
-        let branch = self
-            .branch
-            .clone()
-            .unwrap_or_else(|| self.refs.current.clone());
         self.close();
         self.recent.retain(|v| *v != a);
         self.recent.insert(0, a);
@@ -864,20 +844,9 @@ impl Desk {
             Refs => ec.send(E::OpenRefs),
             Create => ec.send(E::OpenDialog(D::CreateBranch { target })),
             Tag => ec.send(E::OpenDialog(D::AddTag { target })),
-            Checkout => {
-                if branch.is_empty() || branch == self.refs.current {
-                    self.show(Panel::Branches)
-                } else {
-                    ec.send(E::OpenDialog(D::Checkout {
-                        target: branch,
-                        is_branch: true,
-                    }))
-                }
-            }
-            Push => ec.send(E::OpenDialog(D::PushBranch { branch })),
-            Delete => ec.send(E::OpenDialog(D::DeleteBranch {
-                branch,
-                is_remote: false,
+            Checkout => self.show(Panel::Branches),
+            Push => ec.send(E::OpenDialog(D::PushBranch {
+                branch: self.refs.current.clone(),
             })),
             Reset => ec.send(E::OpenDialog(D::Reset { target })),
             Inspect => self.show(Panel::Inspect),
@@ -1012,7 +981,8 @@ impl Desk {
             Some(Panel::Explore) => {
                 self.explore_key(KeyEvent::new(K::Enter, Mod::NONE), view, ec);
             }
-            Some(Panel::Palette | Panel::Menu) => {
+            Some(Panel::Menu) => self.run_menu(ec),
+            Some(Panel::Palette) => {
                 if let Some(a) = self.actions(view).get(self.cursor).copied() {
                     self.execute(a, view, ec)
                 }
@@ -1388,6 +1358,33 @@ impl Desk {
                 return true;
             }
         }
+        if let Some(menu) = &self.menu {
+            let item = menu.at(self.items, m.column, m.row);
+            match m.kind {
+                M::Moved => {
+                    if let Some(i) = item {
+                        self.cursor = i;
+                    }
+                }
+                M::Down(B::Left) if hit(self.items, m.column, m.row) => {
+                    if let Some(i) = item {
+                        self.cursor = i;
+                        self.run_menu(ec);
+                    }
+                }
+                M::ScrollDown => self.cursor = self.cursor.saturating_add(1),
+                M::ScrollUp => self.cursor = self.cursor.saturating_sub(1),
+                M::Down(_) => self.close(),
+                _ => {}
+            }
+            if m.kind != M::Down(B::Right) {
+                return true;
+            }
+            // A second context click replaces the popup without leaving modal mode.
+            if let View::List(v) = view {
+                v.as_mut_list_state().uncover(self.overlay);
+            }
+        }
         if self.panel.is_some() {
             match m.kind {
                 M::Moved if self.panel == Some(Panel::History) && self.author.is_some() => {
@@ -1404,7 +1401,7 @@ impl Desk {
                 }
                 M::Moved
                     if hit(self.items, m.column, m.row)
-                        && matches!(self.panel, Some(Panel::Palette | Panel::Menu)) =>
+                        && self.panel == Some(Panel::Palette) =>
                 {
                     self.cursor = self.list_offset + (m.row - self.items.y) as usize;
                 }
@@ -1478,6 +1475,14 @@ impl Desk {
         if !matches!(m.kind, M::Down(B::Left | B::Right)) {
             return false;
         }
+        if m.kind == M::Down(B::Right)
+            && (r
+                || y == self.area.y
+                || (l && x + 1 == self.left.right())
+                || hit(self.ws.rail, x, y))
+        {
+            return true;
+        }
         let double = self
             .last_click
             .is_some_and(|(a, b, t)| a == x && b == y && t.elapsed().as_millis() < 330);
@@ -1513,16 +1518,25 @@ impl Desk {
                 .get(self.ref_scroll + (y - self.left.y - 1) as usize)
             {
                 let target = crate::git::CommitHash::from(h.as_str());
-                if !state.commit_hash_to_index.contains_key(&target) {
+                if state.commit_hash_to_index.contains_key(&target) {
+                    state.select_commit_hash(&target);
+                } else if m.kind != M::Down(B::Right) {
                     ec.send(E::NotifyWarn(
                         "Reference outside loaded history · Tab opens all refs".into(),
                     ));
                     return true;
                 }
-                state.select_commit_hash(&target);
                 if m.kind == M::Down(B::Right) {
-                    self.branch = name.strip_prefix("refs/heads/").map(String::from);
-                    self.show(Panel::Menu);
+                    for (prefix, kind) in [
+                        ("refs/heads/", menu::Kind::Local),
+                        ("refs/remotes/", menu::Kind::Remote),
+                        ("refs/tags/", menu::Kind::Tag),
+                    ] {
+                        if let Some(label) = name.strip_prefix(prefix) {
+                            self.open_menu(x, y, kind, label.to_owned());
+                            break;
+                        }
+                    }
                 } else if double {
                     if let Some(b) = name.strip_prefix("refs/heads/") {
                         ec.send(E::OpenBranchDetail {
@@ -1562,7 +1576,8 @@ impl Desk {
         }
         Self::jump(state, idx);
         if m.kind == M::Down(B::Right) {
-            self.show(Panel::Menu);
+            let (kind, name) = menu::Menu::badge(&state.commits[idx], state, x, y);
+            self.open_menu(x, y, kind, name);
             return true;
         }
         if let Some(name) = state
@@ -1698,6 +1713,7 @@ mod tests {
             GitAction::PushBranch { force: true },
             GitAction::DeleteBranch { force: false },
             GitAction::DeleteBranch { force: true },
+            GitAction::DeleteRemoteBranch,
             GitAction::Reset {
                 mode: "hard".into(),
             },

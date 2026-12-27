@@ -106,6 +106,19 @@ with tempfile.TemporaryDirectory() as tmp:
             time.sleep(1)
             original = text_under_popup()
             assert any("边" in row for row in original), renderer
+            # Cover both halves of wide glyphs. A second right-click moves
+            # the menu to the lower edge without an intervening close.
+            for x, y in [(23, 6), (24, 30)]:
+                tm("send-keys", "-l", f"\033[<2;{x+1};{y+1}M\033[<2;{x+1};{y+1}m")
+                time.sleep(0.4)
+                frame = capture()
+                top = y if y == 6 else y - 13
+                assert "复制提交哈希" in "".join(frame[top+1]), frame[top+1]
+                assert "".join(r[x] for r in frame[top:top+14]) == "╭" + "│"*12 + "╰"
+                assert sum("复制提交哈希" in "".join(r) for r in frame) == 1
+            tm("send-keys", "Escape")
+            time.sleep(0.4)
+            assert text_under_popup() == original, (renderer, "menu content not restored")
             for key, title, size in [
                 ("F8", "Repository Insights", (98, 32)),
                 ("F5", "Commit inspector", (72, 24)),

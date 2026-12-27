@@ -93,16 +93,11 @@
          let mode = self.ctx.diff_mode();
          if let Some(PreviewDiff::Diff { page, rows }) = preview_path
              .as_deref()
-@@ -526,6 +525,12 @@
+@@ -526,6 +525,7 @@
          .with_diff_layout(self.ctx.detail_panel() == DetailPanel::Diff)
          .with_diff_preview(preview);
          f.render_stateful_widget(commit_detail, detail_area, &mut self.commit_detail_state);
-+        // The two panels share one rule. Use the actual split, which moves
-+        // when Tab switches between actions and a file preview.
-+        if !right.is_empty() && right.x > detail_area.x {
-+            f.buffer_mut()[(right.x, right.y)].set_symbol(if right.height > 1 { "┬" } else { "─" });
-+            crate::kael::join_footer(f, right.x, right.bottom());
-+        }
++        crate::kael::join_detail(f, detail_area, right);
      }
  
      pub fn update_layout(&mut self, area: Rect) {
@@ -143,3 +138,56 @@
  
          Layout::vertical([
              Constraint::Length(list_height),
+--- a/src/widget/uncommitted.rs
++++ b/src/widget/uncommitted.rs
+@@ -299 +299,5 @@
++pub(crate) fn columns(area: Rect) -> [Rect; 2] {
++    Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(area)
++}
++
+ fn banner_text(conflict_count: usize) -> String {
+@@ -314,4 +318,3 @@
+     }
+-    let [files, _] = Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
+-        .areas(Rect::new(0, 0, detail_width, 1));
++    let [files, _] = columns(Rect::new(0, 0, detail_width, 1));
+     crate::text_fit::wrap_plain(&banner_text(conflict_count), files.width as usize).len()
+@@ -324,3 +327 @@
+-        let [files_area, action_bar_area] =
+-            Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
+-                .areas(area);
++        let [files_area, action_bar_area] = columns(area);
+--- a/src/view/uncommitted.rs
++++ b/src/view/uncommitted.rs
+@@ -10,3 +10,3 @@
+     widget::uncommitted::{
+-        UncommittedFile, UncommittedSection, UncommittedState, UncommittedWidget,
++        columns, UncommittedFile, UncommittedSection, UncommittedState, UncommittedWidget,
+     },
+@@ -250,2 +250,3 @@
+         f.render_stateful_widget(widget, detail_area, &mut self.state);
++        crate::kael::join_detail(f, detail_area, columns(detail_area)[1]);
+         self.detail_area = Some(detail_area);
+@@ -271,5 +272,3 @@
+         if let Some(detail_area) = self.detail_area {
+-            if col >= detail_area.x + (detail_area.width as f32 * 0.6) as u16
+-                && row >= detail_area.y
+-            {
++            if col >= columns(detail_area)[1].x && row >= detail_area.y {
+                 let action_bar_row = (row - detail_area.y).saturating_sub(4) as usize;
+@@ -301,2 +300,2 @@
+-            let files_area_x_end = detail_area.x + (detail_area.width as f32 * 0.6) as u16;
++            let files_area_x_end = columns(detail_area)[1].x;
+             let mut clicked_on_file = false;
+@@ -403,5 +402,3 @@
+             // Action bar hover (right side)
+-            if col >= detail_area.x + (detail_area.width as f32 * 0.6) as u16
+-                && row >= detail_area.y
+-            {
++            if col >= columns(detail_area)[1].x && row >= detail_area.y {
+                 let action_bar_row = (row - detail_area.y).saturating_sub(4) as usize;
+@@ -416,3 +413,3 @@
+             // Files area hover (left side)
+-            let files_area_x_end = detail_area.x + (detail_area.width as f32 * 0.6) as u16;
++            let files_area_x_end = columns(detail_area)[1].x;
+             if col >= detail_area.x && col < files_area_x_end && row >= detail_area.y {

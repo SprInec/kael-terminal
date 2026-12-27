@@ -135,8 +135,8 @@ with tempfile.TemporaryDirectory() as tmp:
             assert len(rule) == width and re.fullmatch(r"╰?[─┴]+╯?", rule), rule
             return rule
 
-        def detail_frame(frame):
-            rule = footer(frame, 190)
+        def detail_frame(frame, width=190):
+            rule = footer(frame, width)
             top = next(line for line in frame.splitlines() if "┬" in line and "───" in line)
             assert rule.count("┴") == top.count("┬") == 1, (top, rule)
             x = rule.index("┴")
@@ -242,9 +242,69 @@ with tempfile.TemporaryDirectory() as tmp:
         click(12, 3, 2)
         assert "删除本地分支" in snap("branches")
         esc()
-        click(55, 8, 2)
-        assert "Commit actions" in snap("menu")
+        # A combined badge has distinct local and remote click targets.
+        topic_y, topic_row = next(
+            (i, row) for i, row in enumerate(first.splitlines()) if "topic|origin" in row
+        )
+        topic_x = topic_row.index("topic|origin")
+        click(topic_x, topic_y, 2)
+        local = snap("local-menu")
+        assert "删除本地分支" in local and "合并 topic 到当前分支" in local, local
         esc()
+        click(topic_x + 7, topic_y, 2)
+        remote = snap("remote-menu")
+        assert "删除远程分支" in remote and "拉取到当前分支" in remote, remote
+        assert "合并 origin/topic 到当前分支" in remote, remote
+        key("Down", "Enter")
+        delete = snap("remote-delete")
+        assert "Remote branch" in delete and "origin/topic" in delete, delete
+        key("Enter")
+        assert "删除远程分支" in snap("remote-confirm")
+        esc()
+        assert git("rev-parse", "origin/topic") == git("rev-parse", "topic")
+        click(first.splitlines()[2].index(" main"), 2, 2)
+        current = snap("head-menu")
+        assert "推送分支" in current and "删除本地分支" not in current, current
+        tag_x = first.splitlines()[2].index(" v2.0")
+        click(tag_x, 2, 2)
+        tag = snap("tag-menu")
+        assert all(label in tag for label in ("推送标签", "删除标签", "复制标签名")), tag
+        click(tag_x + 4, 5)  # separator
+        assert "推送标签" in snap("tag-separator")
+        click(tag_x + 4, 3)
+        push_tag = snap("push-tag")
+        assert "Push Tag" in push_tag and "v2.0" in push_tag, push_tag
+        key("Enter")
+        refreshed = snap("pushed-tag")
+        for _ in range(6):
+            if "origin/topic" in refreshed:
+                break
+            refreshed = snap("refreshing-refs")
+        assert "origin/topic" in refreshed, refreshed
+        assert git("--git-dir", str(base / "remote.git"), "tag") == "v2.0\n"
+        assert git("rev-parse", "origin/main") != original
+        click(55, 8, 2)
+        commit_menu = snap("menu")
+        assert all(label in commit_menu for label in (
+            "复制提交哈希", "复制提交信息", "重置分支", "创建分支", "添加标签",
+            "Checkout", "Cherry Pick", "Revert", "到当前分支",
+        )), commit_menu
+        # Kael's active row, border and reference icons share the list palette.
+        menu_colors = tm("capture-pane", "-p", "-e").splitlines()
+        assert "38;2;177;233;105" in menu_colors[8], menu_colors[8]
+        assert "48;2;41;51;34" in menu_colors[9], menu_colors[9]
+        assert "  创建分支" in commit_menu and "  添加标签" in commit_menu
+        assert "38;2;72;83;62" in menu_colors[11], menu_colors[11]
+        hover(62, 17)  # Cherry Pick, below two dividers
+        time.sleep(0.15)
+        key("Enter")
+        cherry = snap("pick-target")
+        assert "Cherry Pick" in cherry and first.splitlines()[8].split("River")[1].split()[0] in cherry, cherry
+        esc()
+        click(55, 8, 2)
+        assert "复制提交哈希" in snap("reopen")
+        click(10, 10)
+        assert "复制提交哈希" not in snap("outside")
         click(55, 7)
         time.sleep(0.12)
         click(55, 7)
@@ -432,12 +492,23 @@ with tempfile.TemporaryDirectory() as tmp:
         key("n")
         time.sleep(0.23)
         assert git("rev-parse", "HEAD") == original
-        key("Home")
-        time.sleep(0.15)
-        key("Down", "Enter")
-        detail_frame(snap("detail"))
+        click(76, 2)
+        time.sleep(0.2)
+        key("Enter")
+        head_detail = snap("head-detail")
+        detail_frame(head_detail)
+        assert "Refs:   main    v2.0" in head_detail and "HEAD ->" not in head_detail, head_detail
+        esc()
+        click(76, 3)
+        time.sleep(0.2)
+        key("Enter")
+        detail = snap("detail")
+        detail_frame(detail)
+        assert "Refs:   v1.1" in detail, detail
         key("Tab")
-        detail_frame(snap("detail-preview"))
+        preview = snap("detail-preview")
+        detail_frame(preview)
+        assert "Refs:   v1.1" in preview, preview
         key("Tab")
         time.sleep(0.2)
         key("Enter")
@@ -451,7 +522,10 @@ with tempfile.TemporaryDirectory() as tmp:
         esc()
         esc()
         if ascii_graph:
-            key("Home", "P")
+            # Move the selection off v1.1 so its normal graph node is visible.
+            click(76, 2)
+            time.sleep(0.2)
+            key("P")
             pushed = snap("push")
             assert git("rev-parse", "refs/remotes/origin/main") == original, pushed
             assert " v1.1" in pushed.splitlines()[3] and "●" in pushed.splitlines()[3], pushed
@@ -462,5 +536,21 @@ with tempfile.TemporaryDirectory() as tmp:
             snap("tiny" + str(width))
             esc()
         assert not git("status", "--porcelain")
+
+        pending = d / "pending.txt"
+        pending.write_text("new file\n")
+        tm("resize-window", "-x", "190", "-y", "34")
+        tm(
+            "new-window", "-c", str(d), binary,
+            "--graph-renderer", "ascii" if ascii_graph else "sixel",
+            "--no-update-check",
+        )
+        snap("dirty-list")
+        key("Home", "Enter")
+        for width in (190, 183):
+            tm("resize-window", "-x", str(width), "-y", "34")
+            frame = snap(f"uncommitted-{width}")
+            assert "Uncommitted Details" in frame and "Git Actions" in frame, frame
+            detail_frame(frame, width)
     finally:
         sp.run(["tmux", "-S", tmp + "/test", "kill-server"], env=e, stderr=sp.DEVNULL)

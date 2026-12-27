@@ -5,6 +5,8 @@
 | 文件 | 维护内容 |
 | --- | --- |
 | `kael-workspace.patch` | 连接 Gitoui 事件循环、图形缓存、提交列表、Diff、Compare 和冲突编辑器 |
+| `context-menu.patch`、`kael/menu.rs` | 提交、分支、标签和工作区的右键菜单，组合徽标的命中范围、远程分支操作与标签推送。菜单沿用 Kael 的选中态和分隔线。图标使用与引用栏一致的粗体字符和两侧留白，Tabby 的 `gitoui-icons.js` 统一绘制尺寸、线宽与中心位置。独立边框版 tmux 在 `config/tmux/independent-borders.conf` 中为 gitoui 转发右键 |
+| `detail-refs.patch`、`kael/detail_refs.rs` | 提交详情的引用徽标沿用列表图标与颜色，当前分支在前，按完整徽标换行。仅在同一提交有对应本地分支时合并远程名称 |
 | `reference-badges.patch` | 主列表的分支与标签布局、截断规则和点击范围。Git 标签跟随对应节点的颜色，作者历史使用筛选后分支图的配色。作者历史在 `kael/panels.rs` 中按行紧排 Git 标签、提交类型与标题，隐藏分支名。Tabby 的 `gitoui-icons.js` 绘制图标、名称和描边 |
 | `graph-dimming.patch` | 未选中分支的线条和节点保留原色，使用 35% 不透明度。提交信息、标记、作者、SHA 和日期使用原前景色的 50% RGB 强度 |
 | `visible-graph-width.patch` | 按可见节点和连线收紧图列，保留一格间隔，宽图支持横向滚动 |
