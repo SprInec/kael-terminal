@@ -69,7 +69,7 @@ packages=(ca-certificates curl git zsh zsh-autosuggestions zsh-syntax-highlighti
           file fd-find ripgrep jq tree unzip xz-utils util-linux
           libdbus-1-dev libglib2.0-bin openssh-client perl)
 if (( desktop )); then
-    packages+=(fontconfig fonts-liberation xclip wl-clipboard chafa)
+    packages+=(fontconfig fonts-liberation xclip wl-clipboard chafa python3-pil)
 fi
 tabby_version=1.0.238
 rust_version=1.97.1

@@ -34,7 +34,8 @@ with tempfile.TemporaryDirectory() as tmp:
     env.pop('TMUX', None)
     subprocess.run([repo / 'install.sh', '--no-tui', '--only', 'path-links'], env=env, check=True)
     conf = (root / 'tmux/independent-borders.conf').read_text()
-    (root / 'bindings').write_text('set -g mouse on\n' + conf[conf.index('# Tabby reserves'):conf.index("# Use tmux's native")])
+    helper = next(line for line in conf.splitlines() if line.startswith('set -g @kael-codex-path-helper '))
+    (root / 'bindings').write_text(f'set -g mouse on\n{helper}\n')
     for name in ('xdg-open', 'nvim'):
         exe = root / name
         exe.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/' + name + '.args"\n')

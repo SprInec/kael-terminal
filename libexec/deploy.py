@@ -222,6 +222,7 @@ def config_files(headless, tabby_modules, tudo_official=False):
         File(DATA / "bin/kael", (ROOT / "bin/kael").read_bytes(), 0o755),
         File(DATA / "bin/kael_ui.py", (ROOT / "bin/kael_ui.py").read_bytes()),
         File(DATA / "bin/kael-tmux", (ROOT / "bin/kael-tmux").read_bytes(), 0o755),
+        File(DATA / "bin/codex-sixel", (ROOT / "bin/codex-sixel").read_bytes(), 0o755),
     ]
     if (ROOT / "vendor/tmux/independent-borders.tar.gz").is_file():
         files.append(tmux_manual())
@@ -263,6 +264,7 @@ def config_files(headless, tabby_modules, tudo_official=False):
         "tmux/codex_markdown.py": XDG_CONFIG / "tmux/codex_markdown.py",
         "tmux/codex_data.py": XDG_CONFIG / "tmux/codex_data.py",
         "tmux/codex_sessions.py": XDG_CONFIG / "tmux/codex_sessions.py",
+        "tmux/codex_resume.py": XDG_CONFIG / "tmux/codex_resume.py",
         "tmux/status.py": XDG_CONFIG / "tmux/status.py",
         "tmux/monitor.py": XDG_CONFIG / "tmux/monitor.py",
         "tmux/usage.py": XDG_CONFIG / "tmux/usage.py",
@@ -294,7 +296,7 @@ def config_files(headless, tabby_modules, tudo_official=False):
         mapping["tabby/config.yaml"] = TABBY / "config.yaml"
         for source in sorted(PLUGINS.rglob("*")):
             relative = source.relative_to(PLUGINS)
-            if source.is_file() and "node_modules" not in relative.parts:
+            if source.is_file() and not {"node_modules", "__pycache__"}.intersection(relative.parts):
                 mapping[str(source.relative_to(CONFIG))] = TABBY / "plugins" / relative
         for name, dependency in tabby_dependencies().items():
             target = TABBY / "plugins/node_modules" / name
@@ -389,7 +391,8 @@ def apply(args):
     elif args.only == "codex-sessions":
         targets = handbook | {XDG_CONFIG / "tmux" / name for name in
                               ("status.py", "status.conf", "monitor.py", "usage.py", "usage_actions.py", "codex_sessions.py",
-                               "codex_data.py", "codex_markdown.py", "palette.py")}
+                               "codex_data.py", "codex_markdown.py", "codex_resume.py", "palette.py")}
+        targets.update((DATA / "bin/codex-sixel", XDG_CONFIG / "kael-terminal/terminal-tools.zsh"))
         targets.update(TABBY / "plugins/local/tabby-tmux-capsule-alignment" / name
                        for name in ("status-motion.js", "monitor-bars.js", "workspace-motion.js", "renderer.js"))
         files = [file for file in files if file.target in targets]
@@ -413,7 +416,7 @@ def apply(args):
         plugin = TABBY / "plugins/local/tabby-tmux-capsule-alignment"
         targets = {plugin / "index.js", plugin / "file-drop.js",
                    plugin / "path-links.js", plugin / "path-patterns.json", plugin / "renderer.js",
-                   plugin / "canvas-pane-borders.js",
+                   plugin / "canvas-pane-borders.js", plugin / "image-original.py",
                    XDG_CONFIG / "tmux/path_links.py", XDG_CONFIG / "tmux/path-patterns.json",
                    XDG_CONFIG / "tmux/independent-borders.conf"}
         files = [file for file in files if file.target in targets]

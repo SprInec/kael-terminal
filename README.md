@@ -618,6 +618,21 @@ codex
 
 [Codex 配置与状态栏](config/codex/)
 
+### Codex 图片与会话恢复
+
+在 Tabby 的 `kael-borders-sixel` 窗格里，Zsh 会将 `codex` 映射到 `codex-sixel`。启动器检查字符像素尺寸和 Sixel 支持，随后由官方 CLI 接管前台进程。运行 `codex-sixel --check` 可检查终端并显示红绿测试条。普通终端、非交互命令和 `--no-alt-screen` 沿用官方启动方式。用 `command codex` 可绕过别名。
+
+单击 Codex 的 Sixel 图片可用系统默认查看器打开原图。Tabby 只读查询本机 Codex 最近 12 条未归档会话，最多比较 48 个候选文件。匹配依据是画面和比例，无法保证识别正确。找不到可靠匹配、查询超时或打开原图失败时，改用私有临时 PNG 预览，计划在 10 分钟后清理。要指定确切文件，可直接单击文字路径。
+
+`codex resume --last`、`codex resume <UUID>` 和会话面板会检查写入锁。在同一 tmux 服务中定位到持锁的前台进程时，切换到对应窗格。共享后台服务的锁交给官方 CLI 处理。任务执行期间，若官方客户端提供 `Run in background`，可按 `Ctrl+C` 后选择它。启动器不强制覆盖 `tui.alternate_screen`。
+
+桌面完整安装会安装 `python3-pil`。已有 Kael 桌面环境可运行以下命令，然后重启 Tabby 并打开新 Zsh。缺少 Pillow 时仍能打开预览图。
+
+```sh
+./install.sh --only codex-sessions
+./install.sh --only path-links
+```
+
 ## 任务与笔记
 
 ### Tudo

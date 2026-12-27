@@ -606,6 +606,21 @@ Try “List this repository's installation entry points and explain how desktop 
 
 [Codex configuration and status line](config/codex/)
 
+### Codex images and session recovery
+
+In a Tabby `kael-borders-sixel` pane, Zsh aliases `codex` to `codex-sixel`. The launcher checks cell dimensions and Sixel support, then replaces itself with the official CLI. Run `codex-sixel --check` to display red and green test bars. Other terminals, noninteractive commands and `--no-alt-screen` use the regular CLI. Use `command codex` to bypass the alias.
+
+Click a Sixel image in Codex to open the original in your default viewer. Tabby reads up to 12 recent unarchived local Codex conversations and compares up to 48 files by aspect ratio and image content. Matching is approximate. An uncertain match, timeout or viewer failure falls back to a private PNG preview scheduled for cleanup after ten minutes. Click a text path to select an exact file.
+
+`codex resume --last`, `codex resume <UUID>` and the session panel check for an active writer. If its foreground process belongs to a pane on the same tmux server, Kael switches to that pane. The official CLI handles shared daemon locks. During an active task, press `Ctrl+C` and select `Run in background` when the CLI offers it. The launcher leaves `tui.alternate_screen` unchanged.
+
+Desktop bootstrap installs `python3-pil`. On an existing Kael desktop installation, run the following commands and restart Tabby with a new Zsh session. Preview fallback works without Pillow.
+
+```sh
+./install.sh --only codex-sessions
+./install.sh --only path-links
+```
+
 ## Tasks and notes
 
 ### Tudo

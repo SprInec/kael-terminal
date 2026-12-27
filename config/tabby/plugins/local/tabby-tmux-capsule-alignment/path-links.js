@@ -38,6 +38,12 @@ function hitTest(term, frames, position) {
     if (buf.viewportY !== (buf.baseY ?? buf.viewportY)) return;
     const line = buf.getLine(buf.viewportY + row);
     if (!line) return;
+    // The image add-on stores the Sixel bitmap separately from the text cells.
+    const imageId = term._core?.buffer?.lines?.get(buf.viewportY + row)?._extendedAttrs?.[col]?.imageId;
+    if (imageId > 0) {
+        const addon = term._addonManager?._addons?.find(a => a.instance?.getImageAtBufferCell)?.instance;
+        if (addon) return { row, col, floating, value: imageId, addon, y: buf.viewportY + row };
+    }
     const columns = [];
     let text = '', index;
     for (let x = left; x <= right; x++) {
@@ -54,7 +60,49 @@ function hitTest(term, frames, position) {
     return { row, col, floating, value: link.value, left: columns[link.start], end: columns[link.end] ?? right + 1 };
 }
 
-function attachPathLinks(tab, visibleFrames) {
+// Compare the clicked pixels with local Codex references. No shell interpolation.
+async function findOriginal(file) {
+    const path = require('path');
+    const helper = path.join(__dirname, 'image-original.py');
+    return new Promise(resolve => require('child_process').execFile(
+        '/usr/bin/python3', ['-I', helper, file], { timeout: 2800, maxBuffer: 8192 },
+        (err, name) => resolve(!err && path.isAbsolute(name) && !/[\x00-\x1f]/.test(name) ? name : null)));
+}
+function openLocal(file) {
+    return new Promise((resolve, reject) => require('child_process').execFile(
+        '/usr/bin/xdg-open', [file], err => err ? reject(err) : resolve()));
+}
+
+async function openBitmap(canvas, lookup = findOriginal, open = openLocal, schedule = setTimeout) {
+    const fs = require('fs').promises;
+    const path = require('path');
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('Unable to encode Sixel preview');
+    const dir = await fs.mkdtemp(path.join(require('os').tmpdir(), 'kael-preview-'));
+    const file = path.join(dir, 'preview.png');
+    async function clean() {
+        await fs.unlink(file).catch(() => {});
+        await fs.rmdir(dir).catch(() => {});
+    }
+    try {
+        await fs.writeFile(file, new Uint8Array(await blob.arrayBuffer()), { mode: 0o600, flag: 'wx' });
+        const original = await lookup(file).catch(() => null);
+        if (original) {
+            try {
+                await fs.access(original);
+                await open(original);
+                return clean();
+            } catch { /* Missing or unreadable original: use the displayed bitmap. */ }
+        }
+        await open(file);
+        schedule(clean, 600000);
+    } catch (err) {
+        await clean();
+        throw err;
+    }
+}
+
+function attachPathLinks(tab, visibleFrames, openImage = openBitmap) {
     const { element, xterm: term } = tab.frontend;
     const core = term._core;
     const screen = core.screenElement ?? term.element?.querySelector('.xterm-screen');
@@ -84,6 +132,12 @@ function attachPathLinks(tab, visibleFrames) {
         const link = lookup(event);
         if (!link) return clear();
         hovered = event;
+        if (link.addon) {
+            rule.style.display = 'none';
+            previousCursor ??= screen.style.cursor;
+            screen.style.cursor = 'pointer';
+            return;
+        }
         const { width, height } = core._renderService.dimensions.css.cell;
         Object.assign(rule.style, {
             display: 'block', left: link.left * width + 'px',
@@ -126,6 +180,11 @@ function attachPathLinks(tab, visibleFrames) {
         if (!end || end.floating !== link.floating || end.end !== link.end ||
             end.row !== link.row || end.left !== link.left || end.value !== link.value ||
             Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) >= 4) return;
+        if (link.addon) {
+            const canvas = link.addon.getImageAtBufferCell(link.col, link.y);
+            if (canvas) Promise.resolve(openImage(canvas)).catch(err => console.error('Kael image preview', err));
+            return;
+        }
         // SGR Ctrl+Alt+Shift+left. Only coordinates cross the terminal boundary.
         const mouse = '\x1b[<28;' + (link.col + 1) + ';' + (link.row + 1);
         tab.sendInput(mouse + 'M' + mouse + 'm');
@@ -164,4 +223,4 @@ function attachPathLinks(tab, visibleFrames) {
     } };
 }
 
-module.exports = { attachPathLinks, hitTest, linkAt };
+module.exports = { attachPathLinks, hitTest, linkAt, openBitmap };

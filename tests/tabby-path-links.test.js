@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { attachPathLinks, hitTest, linkAt } =
+const { attachPathLinks, hitTest, linkAt, openBitmap } =
     require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/path-links');
 
 test('paths, punctuation, quoted spaces, and line numbers stay distinct from URLs', () => {
@@ -142,4 +142,49 @@ test('a shared border only enables the Codex side and stale clicks are cancelled
     assert.equal(native, 2);
     assert.deepEqual(input, []);
     adapter.dispose();
+});
+test('Sixel image click, stale mouseup and plain path', () => {
+ const {tab,xterm,frames,element,doc,input,screen}=fixture();
+ const attrs={8:{imageId:1}};
+ xterm._core.buffer={lines:{get:y=>({_extendedAttrs:attrs})}};
+ const canvas={};
+ xterm._addonManager={_addons:[{instance:{getImageAtBufferCell:(x,y)=>x===8&&y===1?canvas:null}}]};
+ const opened=[];
+ const adapter=attachPathLinks(tab,()=>frames,c=>opened.push(c));
+ element.dispatchEvent(new Mouse('mousemove'));
+ assert.equal(screen.style.cursor,'pointer');
+ element.dispatchEvent(new Mouse('mousedown'));doc.dispatchEvent(new Mouse('mouseup'));
+ assert.deepEqual(opened,[canvas]); assert.equal(input.length,0);
+ element.dispatchEvent(new Mouse('mousedown'));attrs[8].imageId=2;doc.dispatchEvent(new Mouse('mouseup'));
+ assert.equal(opened.length,1);
+ delete attrs[8];element.dispatchEvent(new Mouse('mousedown'));doc.dispatchEvent(new Mouse('mouseup'));
+ assert.equal(input.length,1);adapter.dispose();
+});
+
+test('open the unique original or retain a private preview when lookup or viewer fails', async () => {
+    const fs = require('node:fs/promises');
+    const canvas = { toBlob: done => done(new Blob(['preview'])) };
+    for (const mode of ['match', 'ambiguous', 'missing', 'timeout', 'failed']) {
+        let temp, cleanup;
+        const opened = [];
+        async function lookup(file) {
+            temp = file;
+            assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+            if (mode === 'timeout') throw new Error('timeout');
+            if (mode === 'missing') return file + '.missing';
+            return mode === 'ambiguous' ? null : __filename;
+        }
+        async function open(file) {
+            opened.push(file);
+            if (mode === 'failed' && file === __filename) throw new Error('viewer failed');
+        }
+        await openBitmap(canvas, lookup, open, fn => { cleanup = fn; });
+        if (mode === 'match') assert.deepEqual(opened, [__filename]);
+        else {
+            assert.deepEqual(opened, mode === 'failed' ? [__filename, temp] : [temp]);
+            assert.equal(await fs.readFile(temp, 'utf8'), 'preview');
+            await cleanup();
+        }
+        await assert.rejects(fs.access(temp), { code: 'ENOENT' });
+    }
 });

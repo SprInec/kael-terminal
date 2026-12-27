@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Run the official CLI in a native Sixel pane without a wrapper process."""
+
+import os
+import sys
+import subprocess
+import fcntl
+import termios
+import struct
+import re
+import tempfile
+from pathlib import Path
+
+config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+tmux_bin = os.environ.get("KAEL_TMUX_BIN") or data / "kael-terminal/bin/tmux"
+args = sys.argv[1:]
+
+
+def official():
+    binary = Path.home() / ".local/bin/codex"
+    os.execvp(str(binary) if os.access(binary, os.X_OK) else "codex", ["codex", *args])
+
+
+def interactive(argv):
+    if any(a in ("-h", "--help", "-V", "--version", "--no-alt-screen", "--remote") for a in argv):
+        return False
+    options = iter(argv)
+    for arg in options:
+        if arg in (
+            "-C",
+            "--cd",
+            "-c",
+            "--config",
+            "-m",
+            "--model",
+            "-i",
+            "--image",
+            "-p",
+            "--profile",
+            "-a",
+            "--ask-for-approval",
+            "-s",
+            "--sandbox",
+            "--add-dir",
+            "--enable",
+            "--disable",
+        ):
+            next(options, None)
+        elif not arg.startswith("-"):
+            return arg not in {
+                "a",
+                "app",
+                "app-server",
+                "apply",
+                "archive",
+                "cloud",
+                "completion",
+                "debug",
+                "delete",
+                "doctor",
+                "e",
+                "exec",
+                "exec-server",
+                "features",
+                "help",
+                "login",
+                "logout",
+                "mcp",
+                "mcp-server",
+                "migrate-nfs-db",
+                "migrate-rollouts",
+                "plugin",
+                "queue",
+                "remote-control",
+                "review",
+                "sandbox",
+                "unarchive",
+                "update",
+            }
+    return True
+
+
+def launch():
+    socket = os.environ.get("TMUX", "").rsplit(",", 2)[0]
+    check = args == ["--check"]
+    if not (
+        Path(socket).name == "kael-borders-sixel"
+        and os.environ.get("TMUX_PANE")
+        and sys.stdin.isatty()
+        and sys.stdout.isatty()
+        and interactive(args)
+    ):
+        if check:
+            sys.exit("请在 kael-borders-sixel 的交互式 tmux 窗格中运行。")
+        official()
+    if args[:1] == ["resume"]:
+        sys.path.insert(0, str(config / "tmux"))
+        import codex_resume
+
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+        def tmux(*options):
+            return subprocess.check_output(
+                [tmux_bin, "-S", socket, *options], text=True, timeout=3
+            ).strip()
+
+        try:
+            if codex_resume.reuse(home, codex_resume.requested(home, args), tmux):
+                return 0
+        except ValueError as exc:
+            sys.exit(str(exc))
+    fmt = "#{sixel_support}|#{client_termfeatures}|#{window_cell_width}|#{window_cell_height}"
+    result = subprocess.check_output(
+        [tmux_bin, "-S", socket, "display-message", "-p", "-t", os.environ["TMUX_PANE"], fmt],
+        text=True,
+        timeout=3,
+    ).strip()
+    if check:
+        print("tmux Sixel 支持、客户端特性、字符宽高 =", result, flush=True)
+    support, features, w, h = result.split("|")
+    if support != "1" or "sixel" not in features.split(","):
+        raise RuntimeError("当前 tmux 客户端未报告 Sixel 支持")
+    rows, cols, x, y = struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8)))
+    if w.isdigit() and h.isdigit() and 0 < int(w) * cols < 65536 and 0 < int(h) * rows < 65536:
+        x, y = int(w) * cols, int(h) * rows
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, x, y))
+    if not x or not y:
+        raise RuntimeError("窗格没有有效的像素尺寸")
+    if args == ["--check"]:
+        print(f"窗格 {x}×{y}，测试预览", flush=True)
+        # A small red/green Sixel swatch needs no file or external tools.
+        print("\033Pq#0;2;100;0;0#1;2;0;100;0#0!48~-#1!48~\033\\")
+        return 0
+    # Kael checks /proc/<foreground pgid>/exe for Codex before dispatching clicks.
+    # Use a persistent terminfo entry so we can exec instead of waiting in Python.
+    base = os.environ.get("TERM", "tmux-256color")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9+_.-]*", base) or base in (".", "..", "tmux-sixel"):
+        base = "tmux-256color"
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "codex-sixel" / base
+    entry = cache / "t/tmux-sixel"
+    if not entry.is_file():
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            src = Path(tmp) / "sixel.ti"
+            src.write_text(f"tmux-sixel|{base} with Sixel,\n\tuse={base},\n", encoding="ascii")
+            subprocess.run(["tic", "-x", "-o", tmp, src], check=True)
+            os.replace(Path(tmp) / "t/tmux-sixel", entry)
+    env = os.environ.copy()
+    env["TERM"] = "tmux-sixel"
+    env["TERMINFO_DIRS"] = str(cache) + os.pathsep + env.get("TERMINFO_DIRS", "")
+    for key in ("TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TMUX", "TMUX_PANE"):
+        env.pop(key, None)
+    binary = Path.home() / ".local/bin/codex"
+    os.execvpe(
+        str(binary) if os.access(binary, os.X_OK) else "codex",
+        ["codex", "-c", "tui.fullscreen_transcript=true", *args],
+        env,
+    )
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(launch())
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, ImportError) as exc:
+        if args == ["--check"]:
+            sys.exit(str(exc))
+        print(f"Codex Sixel 不可用，使用标准启动方式（{exc}）", file=sys.stderr)
+        official()

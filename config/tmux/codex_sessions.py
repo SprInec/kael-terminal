@@ -3,6 +3,7 @@ from collections import Counter
 from datetime import date
 import codex_data as data
 import codex_markdown
+import codex_resume
 import curses
 import json
 from dataclasses import dataclass, replace
@@ -246,6 +247,8 @@ def snapshot(records, prefs, tasks=None, results=None):
 
 
 def open_thread(row, directory, client, session, fork=False):
+    if row and not fork and codex_resume.reuse(HOME, row.id, tmux, client):
+        return
     if row and row.background and not fork:
         raise ValueError('任务在当前 tmux 服务之外运行，可按分叉键另开对话')
     if row and row.target and not fork:
@@ -255,7 +258,12 @@ def open_thread(row, directory, client, session, fork=False):
         raise ValueError('找不到 codex，请检查 PATH')
     if not os.path.isdir(directory):
         raise ValueError('项目目录已移动或不可访问')
-    command = ['codex', '-C', directory]
+    launcher = 'codex'
+    if Path(os.environ.get('TMUX', '').rsplit(',', 2)[0]).name == 'kael-borders-sixel':
+        binary = Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local/share') / 'kael-terminal/bin/codex-sixel'
+        if os.access(binary, os.X_OK):
+            launcher = str(binary)
+    command = [launcher, '-C', directory]
     if row:
         if not re.fullmatch(UUID, row.id):
             raise ValueError('无效的会话 ID')

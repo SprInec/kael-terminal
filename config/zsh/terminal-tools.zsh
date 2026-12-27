@@ -16,6 +16,9 @@ if [[ -x "$HOME/.local/bin/codex" && "$HOME/.local/bin/codex" -ef \
   fi
   hash codex="$HOME/.local/bin/codex"
 fi
+if [[ ${TMUX-} == */kael-borders-sixel,* && -x "$_kael_data/kael-terminal/bin/codex-sixel" ]]; then
+  alias codex='codex-sixel'
+fi
 export EDITOR="${EDITOR:-vim}"
 
 HISTFILE="$HOME/.zsh_history"
