@@ -2,9 +2,10 @@
 
 // Rust emits one-cell Nerd Font fallbacks. In Tabby, use the neighbouring
 // padding to draw the same symbols at a consistent weight across font scales.
+const gitouiHeader = /\bgitoui\s*(?:[│┃]|$)/;
 const icons = new Set(['', '󰅣', '', '', '', '', '']);
 
-// Both the References panel and inline tags use the xterm atlas baseline.
+// Fallback bookmarks use the xterm atlas baseline.
 // Line padding makes the center of a grid cell differ from the visible ink.
 function bookmarkCenter(layer, height, bold) {
     const ctx = layer._ctx;
@@ -106,6 +107,275 @@ function drawSelectionEnds(layer, line, col, row, width, height, scale, rgb, col
     ctx.restore();
 }
 
+const commitTypes = new Set(['FEAT', 'FIX', 'PERF', 'REFACTOR', 'DOCS', 'TEST', 'CHORE', 'UI', 'MERGE']);
+const cssRgb = rgb => '#' + rgb.toString(16).padStart(6, '0');
+
+// Match the complete Gitoui label before taking over any cells. A popup can
+// cut a badge in half, and the selection arrow uses the same left cap.
+function commitBadge(line, col, cap) {
+    const fill = cap.getFgColor();
+    let text = '', ink;
+    for (let i = 1; i <= 9; i++) {
+        const cell = line.getCell(col + i);
+        const char = cell?.getChars();
+        // The menu can cover the cap or part of the label. Only paint
+        // visible letters, keeping their usual one-cell margin on the left.
+        if (text && /^[│┃├┌└╭╰]$/u.test(char)) {
+            for (const name of commitTypes) {
+                if (name.startsWith(text)) return { text, ink, fill, clipped: true };
+            }
+            return;
+        }
+        if (!cell?.isFgRGB?.() || cell.isInverse() || cell.isInvisible()) return;
+        if (char === '') {
+            if (cell.getFgColor() === fill && commitTypes.has(text)) return { text, ink, fill, clipped: false };
+            return;
+        }
+        if (!cell.isBold() || !cell.isBgRGB() || cell.getBgColor() !== fill || !/^[A-Z]$/.test(char)) return;
+        ink ??= cell.getFgColor();
+        if (cell.getFgColor() !== ink) return;
+        text += char;
+    }
+}
+
+// Reference and commit-type badges share the same device-pixel geometry.
+function badgeBox(row, cw, ch) {
+    const inset = Math.max(1, Math.round(ch * 0.08));
+    const h = ch - 2 * inset;
+    return { top: row * ch + inset, h, radius: Math.min(h * 0.18, cw * 0.42) };
+}
+
+// Git ref names cannot contain spaces. The sidebar uses two spaces after
+// its icon. Leave search highlights native and stop at a tmux menu edge.
+function referenceBadge(line, col, icon, cell, cols) {
+    if (!line || col < 1 || (line.getCell(col - 1)?.getChars() || ' ') !== ' ' ||
+        (line.getCell(col + 1)?.getChars() || ' ') !== ' ') return;
+    const accent = cell.getFgColor();
+    let name = '';
+    for (let i = col + 2; i < cols; i++) {
+        const part = line.getCell(i);
+        if (!part) return;
+        if (part.getWidth?.() === 0) continue;
+        const char = part.getChars();
+        if (name && /^[│┃├┌└╭╰]$/u.test(char) && part.getFgColor() !== accent) {
+            return { name, accent, icon, end: i, clipped: true, hover: cell.isUnderline?.() };
+        }
+        if (char === ' ' || !char) {
+            if (!name || i + 1 >= cols || (line.getCell(i + 1)?.getChars() || ' ') !== ' ') return;
+            return { name, accent, icon, end: i + 1, hover: cell.isUnderline?.() };
+        }
+        if (!part.isBold() || !part.isFgRGB() || part.getFgColor() !== accent ||
+            part.isInverse() || part.isInvisible() || part.isBgRGB() !== cell.isBgRGB() ||
+            (part.isBgRGB() && part.getBgColor() !== cell.getBgColor())) return;
+        name += char;
+    }
+}
+
+function drawReferenceIcon(ctx, icon, x, y, size, ink = '#111820') {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(size / 16, size / 16);
+    ctx.lineWidth = 1.55;
+    ctx.lineJoin = ctx.lineCap = 'round';
+    ctx.strokeStyle = ink;
+    ctx.beginPath();
+    if (icon === '') {
+        // GitHub outline with open space between the tail and the body.
+        ctx.lineWidth = 1.45;
+        ctx.moveTo(2.6, 7);
+        ctx.lineTo(2.6, 4.9);
+        ctx.quadraticCurveTo(2.6, 3.6, 1.8, 3);
+        ctx.bezierCurveTo(5.8, 2.6, 7.6, -0.6, 5.3, -3.7);
+        ctx.quadraticCurveTo(5.8, -5.2, 5.3, -6.8);
+        ctx.quadraticCurveTo(3.7, -6.7, 2.3, -5.6);
+        ctx.quadraticCurveTo(0, -6.2, -2.3, -5.6);
+        ctx.quadraticCurveTo(-3.7, -6.7, -5.3, -6.8);
+        ctx.quadraticCurveTo(-5.8, -5.2, -5.3, -3.7);
+        ctx.bezierCurveTo(-7.6, -0.6, -5.8, 2.6, -1.8, 3);
+        ctx.quadraticCurveTo(-2.6, 3.6, -2.6, 4.9);
+        ctx.lineTo(-2.6, 7);
+        ctx.moveTo(-2.6, 5.4);
+        ctx.bezierCurveTo(-6, 6.3, -5.3, 3.4, -7.3, 3.3);
+        ctx.stroke();
+    } else if (icon === '') {
+        // GitLab fox, with the two inner folds meeting at the chin.
+        ctx.lineWidth = 1.35;
+        ctx.moveTo(-7.4, 1.1); ctx.lineTo(-5, -6.7);
+        ctx.lineTo(-3, -1.5); ctx.lineTo(3, -1.5);
+        ctx.lineTo(5, -6.7); ctx.lineTo(7.4, 1.1);
+        ctx.lineTo(0, 7); ctx.closePath();
+        ctx.moveTo(-3, -1.5); ctx.lineTo(0, 7); ctx.lineTo(3, -1.5);
+        ctx.stroke();
+    } else if (icon === '') {
+        // Rounded shoulder and a solid eye remain distinct at small sizes.
+        ctx.moveTo(-4.8, -6.3);
+        ctx.lineTo(-0.5, -6.3);
+        ctx.quadraticCurveTo(0.2, -6.3, 0.8, -5.7);
+        ctx.lineTo(6.1, -0.4);
+        ctx.quadraticCurveTo(7.2, 0.7, 6.1, 1.8);
+        ctx.lineTo(1.8, 6.1);
+        ctx.quadraticCurveTo(0.7, 7.2, -0.4, 6.1);
+        ctx.lineTo(-5.7, 0.8);
+        ctx.quadraticCurveTo(-6.3, 0.2, -6.3, -0.5);
+        ctx.lineTo(-6.3, -4.8);
+        ctx.quadraticCurveTo(-6.3, -6.3, -4.8, -6.3);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(-2.8, -2.8, 1.35, 0, Math.PI * 2);
+        ctx.fillStyle = ctx.strokeStyle;
+        ctx.fill();
+    } else {
+        ctx.moveTo(-3.8, -3.5); ctx.lineTo(-3.8, 3.5);
+        ctx.moveTo(-3.8, 3.4);
+        ctx.bezierCurveTo(-3.8, -1.3, 3.8, 1.8, 3.8, -2.7);
+        for (const [dx, dy] of [[-3.8, -5.3], [-3.8, 5.3], [3.8, -4.5]]) {
+            ctx.moveTo(dx + 1.8, dy);
+            ctx.arc(dx, dy, 1.8, 0, 2 * Math.PI);
+        }
+        ctx.stroke();
+    }
+    ctx.restore();
+}
+
+function referenceIconWidth(cw, h) {
+    return Math.round(Math.min(2.5 * cw, h));
+}
+
+function drawReferencePanel(ctx, icon, accent, x, top, split, h) {
+    ctx.fillStyle = accent;
+    ctx.fillRect(x, top, split, h);
+    drawReferenceIcon(ctx, icon, x + split / 2, top + h / 2, Math.min(split, h) * 0.72);
+}
+
+// References and Checkout have a bordered left edge and two spaces before
+// the name. Draw only inside the three cells reserved for the icon.
+function isReferenceRow(line, col) {
+    const at = i => i < 0 ? '' : line?.getCell(i)?.getChars();
+    return (at(col - 2) === '│' || at(col - 3) === '│') &&
+        !(at(col + 2) || '').trim() && Boolean(at(col + 3)?.trim());
+}
+
+function drawReferenceRowIcon(ctx, icon, accent, col, row, cw, ch) {
+    const { top, h } = badgeBox(row, cw, ch);
+    const size = referenceIconWidth(cw, h) * 0.72;
+    drawReferenceIcon(ctx, icon, (col + 0.5) * cw, top + h / 2, size, accent);
+}
+
+function drawReferenceBadge(layer, ref, col, row, cw, ch, scale) {
+    const ctx = layer._ctx;
+    if (!layer._getFont || !ctx.measureText || !ctx.roundRect) return false;
+    const { top, h, radius } = badgeBox(row, cw, ch);
+    const x = (col - 1) * cw, visible = (ref.end - col + 1) * cw;
+    const w = visible + (ref.clipped ? cw : 0);
+    const head = ref.icon === '', accent = cssRgb(ref.accent);
+    // Gitoui halves the RGB channels on inactive lanes, including the icon.
+    const muted = Math.max(ref.accent >> 16, (ref.accent >> 8) & 255, ref.accent & 255) <= 128;
+    const border = Math.max(1, Math.round(scale));
+    const split = referenceIconWidth(cw, h);
+    ctx.save();
+    try {
+        ctx.font = layer._getFont(head, false);
+        ctx.textBaseline = 'alphabetic';
+        ctx.textAlign = 'center';
+        const { actualBoundingBoxAscent: above, actualBoundingBoxDescent: below } = ctx.measureText(ref.name);
+        if (!(above + below > 0 && above + below <= h)) return false;
+        // Keep Latin names on one baseline even with descenders or underscores.
+        // Allow taller fallback glyphs to shift just enough to clear the border.
+        const caps = ctx.measureText('H0');
+        const baseline = (h + caps.actualBoundingBoxAscent - caps.actualBoundingBoxDescent) / 2;
+        const pad = Math.min(border + 1, (h - above - below) / 2);
+        const offset = Math.max(above + pad, Math.min(baseline, h - below - pad));
+        if (ref.clipped) {
+            ctx.beginPath();
+            ctx.rect(x, top, visible, h);
+            ctx.clip();
+        }
+        ctx.beginPath();
+        ctx.roundRect(x, top, w, h, radius);
+        ctx.clip();
+        // Leave the row background intact behind the name, even on hover.
+        ctx.save();
+        ctx.globalAlpha = ref.hover ? 0.44 : head ? 0.30 : 0.36;
+        ctx.strokeStyle = head || ref.hover ? accent : muted ? '#393f45' : '#505963';
+        ctx.lineWidth = border * 2;
+        ctx.stroke();
+        ctx.restore();
+        // Paint the icon panel last so the grey outline only frames the name.
+        drawReferencePanel(ctx, ref.icon, accent, x, top, split, h);
+        ctx.fillStyle = head || ref.hover ? accent : muted ? '#929aa3' : '#e2e8ef';
+        const nameWidth = w - split;
+        ctx.fillText(ref.name, x + split + nameWidth / 2, top + offset, nameWidth - cw * 1.5);
+        return true;
+    } finally { ctx.restore(); }
+}
+
+function drawCommitBadge(layer, cap, badge, col, row, cw, ch) {
+    const ctx = layer._ctx;
+    if (!layer._getFont || !ctx.measureText || !ctx.roundRect) return false;
+    const bg = cap.isBgRGB() ? cap.getBgColor() : undefined;
+    const base = bg === undefined ? layer._themeService?.colors?.background?.css : cssRgb(bg);
+    if (!layer._alpha && !base) return false;
+    ctx.save();
+    try {
+        ctx.font = layer._getFont(true, false);
+        ctx.textBaseline = 'alphabetic';
+        ctx.textAlign = 'center';
+        const { actualBoundingBoxAscent: above, actualBoundingBoxDescent: below } = ctx.measureText(badge.text);
+        const { top, h, radius } = badgeBox(row, cw, ch);
+        if (!(above + below > 0 && above + below <= h)) return false;
+        const x = col * cw, y = row * ch, w = (badge.text.length + 2) * cw;
+        // Clip the original shape instead of resizing and recentring it.
+        if (badge.clipped) {
+            ctx.beginPath();
+            ctx.rect(x, y, w - cw, ch);
+            ctx.clip();
+        }
+        // Replace the full-height ANSI background underneath the letters.
+        // The cap cells already have the correct row colour.
+        const body = [x + cw, y, badge.text.length * cw, ch];
+        if (layer._alpha) ctx.clearRect(...body);
+        if (!layer._alpha || bg !== undefined) {
+            ctx.fillStyle = layer._alpha && bg === comparison ? comparisonTint : base;
+            ctx.fillRect(...body);
+        }
+        ctx.fillStyle = cssRgb(badge.fill);
+        ctx.beginPath();
+        ctx.roundRect(x, top, w, h, radius);
+        ctx.fill();
+        ctx.fillStyle = cssRgb(badge.ink);
+        // Centre the visible capitals, independent of font descent or line padding.
+        ctx.fillText(badge.text, x + w / 2, y + (ch + above - below) / 2, w - cw);
+        return true;
+    } finally { ctx.restore(); }
+}
+
+// Box-drawing characters can ignore bold in the xterm atlas. Paint the
+// filled run once, preserving the native thin track and Gitoui's hover RGB.
+function drawWeekdayBar(buffer, ctx, cell, col, row, cw, ch) {
+    const line = buffer.getLine(buffer.viewportY + row);
+    if (col < 3 || line?.getCell(col - 3)?.getChars() !== '│') return 0;
+    for (let dy = 1; dy <= Math.min(7, row); dy++) {
+        const above = buffer.getLine(buffer.viewportY + row - dy);
+        if (above?.translateToString(true, col, col + 10) !== '按星期提交') continue;
+        const color = cell.getFgColor();
+        let end = col + 1;
+        while (end < line.length) {
+            const next = line.getCell(end);
+            if (next.getChars() !== '━' || !next.isBold() || !next.isFgRGB() ||
+                next.getFgColor() !== color || next.isInverse() || next.isInvisible()) break;
+            end++;
+        }
+        const thickness = Math.max(2, Math.round(ch * 0.27));
+        ctx.save();
+        ctx.fillStyle = cssRgb(color);
+        ctx.fillRect(col * cw, row * ch + Math.round((ch - thickness) / 2), (end - col) * cw, thickness);
+        ctx.restore();
+        return end;
+    }
+    return 0;
+}
+
 // ANSI has no alpha channel. Keep the theme's preblended fallback for
 // opaque renderers and let the Canvas background show through in Tabby.
 const comparison = 0x2d7870;
@@ -132,7 +402,7 @@ function withGitouiIcons(term, layer, dimensions, draw) {
                 gitoui = false;
                 for (let i = 0; i < term.rows; i++) {
                     const text = buffer.getLine(buffer.viewportY + i)?.translateToString(true);
-                    if (text && /\bgitoui\s*(?:[│┃]|$)/.test(text)) { gitoui = true; break; }
+                    if (text && gitouiHeader.test(text)) { gitoui = true; break; }
                 }
             }
             if (!gitoui && !line.translateToString(true).includes('Comparison:'))
@@ -144,19 +414,43 @@ function withGitouiIcons(term, layer, dimensions, draw) {
             } finally { ctx.restore(); }
         };
     }
+    let paintedRow = -1, paintedStart, paintedEnd;
     layer._drawChars = function (cell, col, row) {
+        if (row === paintedRow && col > paintedStart && col < paintedEnd) return;
         const icon = cell.getChars();
+        if (icon === '━' && cell.isBold() && cell.isFgRGB() && !cell.isInverse() && !cell.isInvisible()) {
+            const end = drawWeekdayBar(buffer, layer._ctx, cell, col, row, width, height);
+            if (!end) return native.apply(this, arguments);
+            paintedRow = row;
+            paintedStart = col;
+            paintedEnd = end;
+            return;
+        }
+        const branch = icon === '⎇' || icon === '';
+        const provider = icon === '' || icon === '';
         const cap = icon === '';
-        if ((!cap && (!icons.has(icon) || !cell.isBold())) || !cell.isFgRGB() ||
+        if ((!cap && ((!branch && !provider && !icons.has(icon)) || !cell.isBold())) || !cell.isFgRGB() ||
             cell.isInverse() || cell.isInvisible()) {
             return native.apply(this, arguments);
         }
         const line = buffer.getLine(buffer.viewportY + row);
         const before = col > 0 ? line?.getCell(col - 1)?.getChars() || ' ' : ' ';
         const next = line?.getCell(col + 1);
+        const reference = branch || icon === '';
+        const sidebar = (reference || provider) && isReferenceRow(line, col);
+        if (provider && !sidebar) return native.apply(this, arguments);
+        const ref = reference && !sidebar && referenceBadge(line, col, icon, cell, term.cols);
+        if (branch && !sidebar && (!ref || (icon === '' && gitouiHeader.test(line.translateToString(true)))))
+            return native.apply(this, arguments);
+        let badge;
         if (cap) {
-            if (next?.getChars() !== '' || !next.isBold() || !next.isBgRGB() ||
-                next.getBgColor() !== cell.getFgColor()) return native.apply(this, arguments);
+            if (next?.getChars() === '') {
+                if (!next.isBold() || !next.isBgRGB() || next.getBgColor() !== cell.getFgColor())
+                    return native.apply(this, arguments);
+            } else {
+                badge = line && commitBadge(line, col, cell);
+                if (!badge) return native.apply(this, arguments);
+            }
         } else if ((next?.getChars() || ' ') !== ' ' || (before !== ' ' && before !== '')) {
             return native.apply(this, arguments);
         }
@@ -166,10 +460,29 @@ function withGitouiIcons(term, layer, dimensions, draw) {
             gitoui = false;
             for (let y = row - 1; y >= 0; y--) {
                 const text = buffer.getLine(buffer.viewportY + y)?.translateToString(true);
-                if (text && /\bgitoui\s*(?:[│┃]|$)/.test(text)) { gitoui = true; break; }
+                if (text && gitouiHeader.test(text)) { gitoui = true; break; }
             }
         }
         if (!gitoui) return native.apply(this, arguments);
+        if (sidebar) {
+            return drawReferenceRowIcon(layer._ctx, icon, cssRgb(cell.getFgColor()), col, row, width, height);
+        }
+        if (ref) {
+            if (!drawReferenceBadge(layer, ref, col, row, width, height, scale))
+                return native.apply(this, arguments);
+            paintedRow = row;
+            paintedStart = col;
+            paintedEnd = ref.end;
+            return;
+        }
+        if (badge) {
+            if (!drawCommitBadge(layer, cell, badge, col, row, width, height))
+                return native.apply(this, arguments);
+            paintedRow = row;
+            paintedStart = col;
+            paintedEnd = col + badge.text.length + (badge.clipped ? 1 : 2);
+            return;
+        }
         if (cap) {
             return drawSelectionEnds(layer, line, col, row, width, height, scale, cell.getFgColor(), term.cols);
         }

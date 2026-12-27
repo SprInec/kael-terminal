@@ -1,0 +1,74 @@
+"""Run with python3 tests/tmux-update.py /path/to/built/tmux [pre-Control5-tmux]."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+binary = Path(sys.argv[1]).resolve()
+legacy = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else binary
+sockets = ('kael-borders', 'kael-borders-sixel')
+
+
+with tempfile.TemporaryDirectory() as directory:
+    home = Path(directory)
+    env = dict(HOME=directory, TMUX_TMPDIR=directory, PATH='/usr/bin:/bin',
+               LANG='C.UTF-8', SHELL='/bin/bash', XDG_CONFIG_HOME=str(home / 'user config'))
+
+    def run(*args):
+        return subprocess.check_output(args, cwd=ROOT, env=env, text=True, timeout=20)
+
+    def tm(name, *args):
+        return run(binary, '-N', '-L', name, *args)
+
+    def update(*args):
+        return run('./update.sh', '--local', '--no-tui', *args)
+
+    run('./install.sh', '--headless')
+    installed = home / '.local/share/kael-terminal/bin/tmux'
+    shutil.copy2(binary, installed)
+    status = Path(env['XDG_CONFIG_HOME']) / 'tmux/status.conf'
+    old = home / 'old.conf'
+    old.write_text('\n'.join(line for line in status.read_text().splitlines()
+                             if 'Control5 ' not in line and 'Control6 ' not in line
+                             and '--hover memory' not in line and '--hover disk' not in line
+                             and '--hover clock' not in line and '--hover host' not in line
+                             and '--hover load' not in line) + '\n')
+    started = {}
+    try:
+        for socket, exe in zip(sockets, (legacy, binary)):
+            run(exe, '-L', socket, '-f', old, 'new-session', '-ds', 'work', 'bash --norc')
+            started[socket] = tm(socket, 'display', '-p', '#{pid}:#{pane_id}')
+            tm(socket, 'set', '-g', '@kael-window-preview', 'off')
+            assert not tm(socket, 'show', '-gqv', '@kael-clock-preview')
+        tm(sockets[0], 'bind-key', '-n', 'MouseDown1Control5', 'display-message', 'custom')
+        tm(sockets[0], 'set', '-g', '@kael-load-preview', 'custom')
+        assert '状态栏' in update('--dry-run')
+        assert not tm(sockets[1], 'show', '-gqv', '@kael-clock-preview')
+        result = update()
+        assert result.count('已补齐') == 2, result
+        if legacy != binary:
+            assert '仍在运行旧版' in result, result
+        for socket in sockets:
+            assert tm(socket, 'display', '-p', '#{pid}:#{pane_id}') == started[socket]
+            assert tm(socket, 'show', '-gqv', '@kael-window-preview').strip() == 'off'
+            bindings = tm(socket, 'list-keys', '-T', 'root')
+            for key in ('MouseDown1Control5', 'MouseDown3Control5', 'MouseDown1Control6', 'MouseDown3Control6'):
+                assert key in bindings
+            for kind in ('memory', 'disk', 'load', 'host', 'clock'):
+                value = tm(socket, 'show', '-gqv', f'@kael-{kind}-preview').strip()
+                if socket == sockets[0] and kind == 'load':
+                    assert value == 'custom'
+                else:
+                    assert '--hover ' + kind in value
+        assert 'custom' in tm(sockets[0], 'list-keys', '-T', 'root', 'MouseDown1Control5')
+        assert '已补齐' not in update()
+        tm(sockets[1], 'unbind-key', '-n', 'MouseDown1Control6')
+        status.write_text(status.read_text() + '# user modification\n')
+        assert '未热加载' in update()
+        assert 'MouseDown1Control6' not in tm(sockets[1], 'list-keys', '-T', 'root')
+        assert status.read_text().endswith('# user modification\n')
+    finally:
+        for socket in started:
+            tm(socket, 'kill-server')

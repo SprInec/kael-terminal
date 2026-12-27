@@ -149,14 +149,18 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (
             "Inspector" in first
             and "References" in first
-            and "FEAT" in first
-            and "PERF" in first
+            and "FEAT first" in first
+            and "PERF optimize" in first
+            and "FIX scroll" in first
         )
         assert "Graph" in first.splitlines()[1]
         assert "gitoui" in first.splitlines()[0]
         assert "" in first.splitlines()[2]
-        assert "  topic" in first and "󰅣  origin/topic" in first
+        assert "  main" in first and "⎇  topic" in first and "󰅣  origin/topic" in first
         assert "  v1.0" in first and " v1.0" in first
+        assert "  main    v2.0  " in first.splitlines()[2], first
+        assert " ⎇ topic|origin  PERF" in first, first
+        assert "  v1.1  DOCS" in first, first
         colors = tm("capture-pane", "-p", "-e").splitlines()
         topic = next(row for row in colors if "topic|origin" in row)
         # Inactive branch text uses half of each theme channel, rounded up.
@@ -284,9 +288,44 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "Author history" in author and "River  <r@example.org>" in author, author
         assert "17 commits" in author and "1 合并" in author and "近 30 天" in author, author
         if ascii_graph:
-            graph = [line[46:53] for line in author.splitlines()[6:23]]
+            lines = author.splitlines()
+            first_row = next(i for i, line in enumerate(lines) if "/17  全部" in line) + 1
+            graph = [line[37:44] for line in lines[first_row:first_row + 13]]
             assert "◇" in graph[0] and any("│" in line for line in graph), graph
             assert any("─" in line for line in graph), graph
+        assert "MERGE" in author and "FIX" in author, author
+        assert "  main    v2.0  MERGE" in author, author
+        assert "  v1.1  DOCS" in author, author
+        assert " ⎇ topic|origin  PERF" in author, author
+        assert "17 次提交" in author, author
+        heading = next(i for i, line in enumerate(author.splitlines()) if "近 30 天" in line)
+        assert "按星期提交" in author.splitlines()[heading], author
+        grid_start = heading + 1
+        assert "/17  全部" in author.splitlines()[grid_start + 7], author
+        grid = author.splitlines()[grid_start:grid_start + 7]
+        tile = "\U000f0764"  # Nerd Fonts md-square
+        assert sum(line.count(tile) for line in grid) == 30, grid
+        assert all(" ".join([tile] * 4) in line for line in grid), grid
+        hover(43, grid_start)
+        assert re.search(r"\d{4}-\d{2}-\d{2}  \d+ 次提交", snap("author-recent-day"))
+        assert "按星期提交" in author and "100.0%" in author, author
+        bars = tm("capture-pane", "-p", "-e").splitlines()[grid_start:grid_start + 7]
+        peak = next(line for line in bars if "100.0%" in line)
+        assert re.search(r"\x1b\[1m(?:\x1b\[[0-9;]+m)*━+", peak), peak
+        hover(63, grid_start)
+        assert re.search(r"周一  \d+ 次提交  ·  \d+ 活跃日", snap("author-weekday"))
+        key("h")
+        whole = snap("author-all")
+        assert "全部历史" in whole and "17 次提交" in whole and "/17  全部" in whole, whole
+        switch_row = next(i for i, line in enumerate(whole.splitlines()) if "全部历史" in line)
+        day_row = next(
+            y for y in range(switch_row + 2, switch_row + 9)
+            if tile in whole.splitlines()[y]
+        )
+        hover(41, day_row)
+        assert re.search(r"\d{4}-\d{2}-\d{2}  \d+ 次提交", snap("author-day"))
+        click(39, switch_row)
+        assert "近 30 天" in snap("author-recent")
         key("Tab")
         assert "/16  非合并" in snap("author-no-merges")
         key("/", "FIX")
@@ -294,7 +333,24 @@ with tempfile.TemporaryDirectory() as tmp:
         key("xyz")
         assert "没有匹配的提交" in snap("author-empty")
         key("C-u", "Tab", original[:10])
-        assert "1/1  全部" in snap("author-sha")
+        sha_result = snap("author-sha")
+        # Sixel may still be repainting the full graph after Ctrl-U and Tab.
+        deadline = time.monotonic() + 4
+        while "1/1  全部" not in sha_result and time.monotonic() < deadline:
+            time.sleep(0.1)
+            sha_result = tm("capture-pane", "-p")
+        assert "1/1  全部" in sha_result, sha_result
+        def author_width(frame):
+            top = next(line for line in frame.splitlines() if "╭ Author history " in line)
+            start = top.index("╭ Author history ")
+            return top.index("╮", start) - start + 1
+
+        assert author_width(sha_result) == 124
+        key("F4")
+        full = snap("author-max")
+        assert author_width(full) == 190 and "1/1  全部" in full and "F4 还原" in full, full
+        key("F4")
+        assert author_width(snap("author-restore")) == 124
         tm("resize-window", "-x", "40", "-y", "9")
         compact = snap("author-compact")
         assert "Author history" in compact and original[:7] in compact, compact
@@ -311,6 +367,21 @@ with tempfile.TemporaryDirectory() as tmp:
         esc()
         restored = snap("author-restored")
         assert "1/17  全部" in restored, restored
+        key("-")
+        assert author_width(snap("author-smaller")) == 116
+        key("+")
+        assert author_width(snap("author-larger")) == 124
+        key("0")
+        time.sleep(0.15)
+        # The 124 x 31 centred popup ends at (156, 31), zero-based.
+        for event in ("0;157;32M", "32;150;30M", "0;150;30m"):
+            tm("send-keys", "-l", "\033[<" + event)
+            time.sleep(0.07)
+        dragged = snap("author-drag")
+        assert author_width(dragged) == 110 and "1/17  全部" in dragged, dragged
+        key("0")
+        restored = snap("author-reset")
+        assert author_width(restored) == 124
         row = next(i for i, line in enumerate(restored.splitlines()) if "▸" in line and "MERGE" in line)
         click(75, row + 1)
         jumped = snap("author-click")

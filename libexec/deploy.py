@@ -462,11 +462,26 @@ def apply(args):
     if state.fingerprint() != file_fingerprint(previous):
         changes.append((state, previous))
     write_changes(changes, args.dry_run, args.incremental)
+    # Repair servers left behind by an earlier updater even on a no-op run.
+    if args.incremental and not args.dry_run and not args.only:
+        from tmux_update import activate
+        try:
+            activate(location("KAEL_TMUX_BIN", DATA / "bin/tmux"), XDG_CONFIG,
+                     CONFIG / "tmux", ui.status)
+        except OSError as exc:
+            ui.status("!", f"无法检查 tmux 状态栏：{exc}")
+        if any(new and new.target.name == "monitor-bars.js" for new, _ in changes):
+            ui.status("!", "请重启 Tabby 加载新版状态栏绘制插件。")
 
 
 def write_changes(changes, dry_run, incremental=False):
-    ui.plan((("移除并备份" if new is None else "更新并备份" if before else "添加",
-              (new or before).target) for new, before in changes), dry_run)
+    plan = [("移除并备份" if new is None else "更新并备份" if before else "添加",
+             (new or before).target) for new, before in changes]
+    # A configuration-only update still needs a review entry when files match
+    # but an existing server has not picked up the new bindings yet.
+    if incremental and dry_run:
+        plan.append(("状态栏", "检查运行中的 Kael tmux，补齐缺失的状态栏入口（保留会话）"))
+    ui.plan(plan, dry_run)
     if not changes:
         print("没有需要写入的配置。" if incremental else "配置已是当前版本。")
         return

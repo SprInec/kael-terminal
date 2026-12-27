@@ -107,18 +107,56 @@ pub struct Refs {
     pub current: String,
     pub tracking: String,
     pub fetched: Option<std::time::SystemTime>,
-    has_remote: bool,
+    remote_icons: HashMap<String, &'static str>,
 }
 impl Refs {
     pub fn unpushed(&self, hash: &str) -> bool {
-        self.has_remote && self.local.contains(hash)
+        !self.remote_icons.is_empty() && self.local.contains(hash)
+    }
+
+    pub fn remote_icon(&self, label: &str) -> &'static str {
+        // Remote names may themselves contain a slash.
+        label.match_indices('/').rev()
+            .find_map(|(end, _)| self.remote_icons.get(&label[..end]).copied())
+            .unwrap_or("󰅣")
     }
 }
-pub fn refs(root: &Path) -> Refs {
-    let mut r = Refs {
-        has_remote: git(root, &["remote"]).is_ok_and(|names| !names.is_empty()),
-        ..Refs::default()
+fn host_icon(url: &str) -> &'static str {
+    // Extract only the host from URL and SCP-style remotes. Never infer
+    // the provider from a repository path, user name or credential.
+    let authority = if let Some((scheme, rest)) = url.split_once("://") {
+        if scheme.eq_ignore_ascii_case("file") {
+            return "󰅣";
+        }
+        rest.split('/').next().unwrap_or_default()
+    } else if let Some((host, _)) = url.split_once(':').filter(|(h, _)| !h.contains('/')) {
+        host
+    } else {
+        return "󰅣";
     };
+    let host = authority.rsplit('@').next().unwrap_or_default()
+        .split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    match host.split('.').next() {
+        Some("github") => "",
+        Some("gitlab") => "",
+        _ if host.ends_with(".github.com") => "",
+        _ if host.ends_with(".gitlab.com") => "",
+        _ => "󰅣",
+    }
+}
+
+pub fn refs(root: &Path) -> Refs {
+    let mut r = Refs::default();
+    // Git lists the fetch URL before any push URLs. Cache only the icon.
+    if let Ok(bytes) = git(root, &["remote", "-v"]) {
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            if let Some((name, url)) = line.split_once('\t') {
+                r.remote_icons.entry(name.to_owned()).or_insert_with(|| {
+                    host_icon(url.split_whitespace().next().unwrap_or_default())
+                });
+            }
+        }
+    }
     if let Ok(bytes)=git(root,&["for-each-ref","--sort=-committerdate","--format=%(HEAD)%09%(refname)%09%(objectname)%09%(*objectname)%09%(committerdate:short)","refs/heads","refs/remotes","refs/tags"]){
  for line in String::from_utf8_lossy(&bytes).lines(){
  let p:Vec<_>=line.split('\t').collect(); if p.len()!=5||p[1].ends_with("/HEAD"){continue}
@@ -303,6 +341,15 @@ mod tests {
         run(&["commit", "--allow-empty", "--no-gpg-sign", "-m", "next"]);
         run(&["update-ref", "refs/remotes/origin/other", "HEAD"]);
         assert!(!refs(root).unpushed(id));
+    }
+
+    #[test]
+    fn remote_icons_follow_fetch_hosts() {
+        assert_eq!(host_icon("git@github.com:team/app.git"), "");
+        assert_eq!(host_icon("ssh://git@gitlab.example.org:2222/team/app"), "");
+        assert_eq!(host_icon("https://user@GitLab.com/team/app"), "");
+        assert_eq!(host_icon("https://github.com@example.org/gitlab.com/app"), "󰅣");
+        assert_eq!(host_icon("/src/github.com/team/app"), "󰅣");
     }
 
     #[test]

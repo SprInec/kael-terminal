@@ -5,9 +5,11 @@
 | 文件 | 维护内容 |
 | --- | --- |
 | `kael-workspace.patch` | 连接 Gitoui 事件循环、图形缓存、提交列表、Diff、Compare 和冲突编辑器 |
+| `reference-badges.patch` | 提交消息列和作者历史共用分支与标签布局和截断规则，点击范围只用于主列表。Tabby 的 `gitoui-icons.js` 绘制图标、名称和描边 |
 | `graph-dimming.patch` | 未选中分支的线条和节点保留原色，使用 35% 不透明度。提交信息、标记、作者、SHA 和日期使用原前景色的 50% RGB 强度 |
 | `visible-graph-width.patch` | 按可见节点和连线收紧图列，保留一格间隔，宽图支持横向滚动 |
 | `author-graph.patch`、`kael/author_graph.rs` | 作者历史沿父链连接最近的可见祖先，去掉可经其他路径到达的冗余连线，保留独立分支和原始合并标记。图列最多占 12 格，超宽时跟随选中节点。复用主列表的图布局、配色和 Sixel 输出，其他协议使用字符图 |
+| `kael/calendar.rs` | 作者提交日历按本地日期统计，周一开头。网格和星期分布共用星期轴，条形长度相对最活跃的星期，占比以当前显示范围的提交总数为分母。全部历史按周分页，共用同一色阶。较矮的窗口按时间段显示单日峰值 |
 | `joined-borders.patch` | 主列表和比较页共享连续底线，提交详情与 Diff 分隔线按实际列位置连接。边框不占用内容行或鼠标点击区域 |
 | `workspace-tools.patch` | 状态栏、导航恢复、历史版本路径与比较、Blame 和字符级 Diff |
 | `kael/workspace.rs`、`kael/explore.rs`、`kael/navigation.rs` | 缩略条、组合条件、分支聚焦、文件树、版本预览、管理页和导航历史 |

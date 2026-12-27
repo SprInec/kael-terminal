@@ -1,5 +1,6 @@
 // Kael's workspace owns presentation state only; repository actions stay in Gitoui.
 mod author_graph;
+mod calendar;
 mod data;
 mod explore;
 mod navigation;
@@ -30,6 +31,14 @@ use std::{
 };
 
 pub(crate) const BOOKMARK: &str = "";
+pub(crate) fn ref_icon(tag: bool, head: bool) -> &'static str {
+    match (tag, head) {
+        (true, _) => BOOKMARK,
+        (_, true) => "",
+        _ => "⎇",
+    }
+}
+
 pub const GREEN: Color = Color::Rgb(177, 233, 105);
 const TEXT: Color = Color::Rgb(220, 229, 211);
 const DIM: Color = Color::Rgb(146, 158, 133);
@@ -149,18 +158,62 @@ pub fn stable(s: &str) -> Color {
         BLUE,
     ][branch_index(s)]
 }
-pub fn badge(s: &str) -> Option<(&'static str, Color)> {
-    let prefix = s.split_once(':')?.0.split(['(', '!']).next()?;
-    Some(match prefix.to_ascii_lowercase().as_str() {
+#[derive(Debug, PartialEq)]
+pub(crate) struct CommitBadge<'a> {
+    name: &'static str,
+    accent: Color,
+    pub(crate) title: &'a str,
+}
+
+impl CommitBadge<'_> {
+    // One cell per rounded end, plus a gap before the subject.
+    pub(crate) fn width(&self) -> usize {
+        self.name.len() + 3
+    }
+
+    pub(crate) fn spans(&self, selected: bool) -> [Span<'static>; 4] {
+        let (ink, fill) = if selected {
+            (Color::Rgb(21, 26, 23), self.accent)
+        } else {
+            let tint = match self.accent {
+                Color::Rgb(r, g, b) => Color::Rgb(18 + r / 6, 19 + g / 6, 20 + b / 6),
+                _ => SEL,
+            };
+            (self.accent, tint)
+        };
+        [
+            Span::styled("", style(fill)),
+            Span::styled(self.name, strong(ink).bg(fill)),
+            Span::styled("", style(fill)),
+            Span::raw(" "),
+        ]
+    }
+}
+
+pub(crate) fn badge(s: &str) -> Option<CommitBadge<'_>> {
+    let (prefix, rest) = s.split_once(':')?;
+    let kind = prefix.split(['(', '!']).next()?;
+    let (name, accent) = match kind.to_ascii_lowercase().as_str() {
         "feat" => ("FEAT", GREEN),
-        "fix" => ("FIX", RED),
-        "perf" => ("PERF", Color::Rgb(255, 159, 67)),
+        "fix" => ("FIX", Color::Rgb(255, 139, 130)),
+        "perf" => ("PERF", Color::Rgb(255, 171, 91)),
         "refactor" => ("REFACTOR", LILAC),
         "docs" => ("DOCS", BLUE),
         "test" => ("TEST", MINT),
-        "chore" => ("CHORE", DIM),
+        "chore" => ("CHORE", Color::Rgb(179, 188, 174)),
         "ui" => ("UI", GOLD),
         _ => return None,
+    };
+    // Only replace the type. Preserve the scope and breaking-change marker.
+    let title = if prefix == kind {
+        rest.trim_start()
+    } else {
+        &s[kind.len()..]
+    };
+    Some(CommitBadge {
+        name,
+        accent,
+        title,
     })
 }
 fn sha(c: &CommitInfo) -> String {
@@ -287,7 +340,7 @@ struct AuthorHistory {
     name: String,
     email: String,
     indices: Vec<usize>,
-    days: std::collections::BTreeMap<chrono::NaiveDate, u64>,
+    calendar: calendar::Calendar,
     merges: usize,
     hide_merges: bool,
     searching: bool,
@@ -299,7 +352,7 @@ impl AuthorHistory {
             name: clean(&selected.commit.author_name),
             email: selected.commit.author_email.clone(),
             indices: vec![],
-            days: Default::default(),
+            calendar: Default::default(),
             merges: 0,
             hide_merges: false,
             searching: false,
@@ -314,7 +367,7 @@ impl AuthorHistory {
                 .author_date
                 .with_timezone(&chrono::Local)
                 .date_naive();
-            *author.days.entry(day).or_default() += 1;
+            author.calendar.record(day);
             author.merges += usize::from(c.commit.parent_commit_hashes.len() > 1);
         }
         author
@@ -326,7 +379,10 @@ enum Drag {
     LeftPane,
     RightPane,
     Rail,
+    Author { x: u16, y: u16, size: (u16, u16) },
 }
+
+const AUTHOR_SIZE: (u16, u16) = (124, 36);
 
 #[derive(Debug)]
 pub struct Desk {
@@ -348,6 +404,8 @@ pub struct Desk {
     items: Rect,
     classic: bool,
     zoom: bool,
+    author_size: (u16, u16),
+    author_zoom: bool,
     left_on: Option<bool>,
     right_on: Option<bool>,
     lw: u16,
@@ -403,6 +461,8 @@ impl Desk {
             items: Rect::default(),
             classic: std::env::var_os("KAEL_GITOUI_CLASSIC").is_some(),
             zoom: false,
+            author_size: AUTHOR_SIZE,
+            author_zoom: false,
             left_on: None,
             right_on: None,
             lw: 26,
@@ -566,6 +626,7 @@ impl Desk {
         self.items = Rect::default();
     }
     fn close(&mut self) {
+        self.drag = None;
         self.panel = None;
         self.author = None;
         self.ws.source = None;
@@ -1001,11 +1062,59 @@ impl Desk {
             self.last_click = None;
         }
     }
+    fn resize_author(&mut self, view: &mut View, size: (u16, u16), zoom: bool) {
+        self.author_size = size;
+        self.author_zoom = zoom;
+        self.hover = None;
+        // The popup remains open, so the ordinary close handler won't
+        // restore any Sixel lanes exposed by shrinking it.
+        if !zoom && (size.0 < self.overlay.width || size.1 < self.overlay.height) {
+            if let View::List(v) = view {
+                v.as_mut_list_state().uncover(self.overlay);
+            }
+        }
+    }
+
+    fn scale_author(&mut self, view: &mut View, size: (u16, u16), dx: i32, dy: i32) {
+        let clamp = |value: u16, delta: i32, min: u16, limit: u16| {
+            (i32::from(value) + delta).clamp(min.into(), limit.max(min).into()) as u16
+        };
+        let w = clamp(size.0, dx, 48, self.area.width);
+        let h = clamp(size.1, dy, 12, self.area.height);
+        self.resize_author(view, (w, h), false);
+    }
+
     fn author_key(&mut self, k: &KeyEvent, view: &mut View) -> bool {
         let Some(author) = &mut self.author else {
             return false;
         };
         match k.code {
+            K::F(4) => {
+                self.resize_author(view, self.author_size, !self.author_zoom);
+                return true;
+            }
+            K::Char(ch @ ('+' | '=' | '-' | '0'))
+                if !author.searching && !k.modifiers.intersects(Mod::CONTROL | Mod::ALT) =>
+            {
+                if ch == '0' {
+                    self.resize_author(view, AUTHOR_SIZE, false);
+                } else {
+                    let step = if ch == '-' { -1 } else { 1 };
+                    let size = (self.overlay.width, self.overlay.height);
+                    self.scale_author(view, size, 8 * step, 2 * step);
+                }
+                return true;
+            }
+            K::Char('h' | 'H')
+                if !author.searching && !k.modifiers.intersects(Mod::CONTROL | Mod::ALT) =>
+            {
+                author.calendar.toggle();
+                return true;
+            }
+            K::Left | K::Right => {
+                author.calendar.page(k.code == K::Left);
+                return true;
+            }
             K::Char('/') if !author.searching => {
                 author.searching = true;
                 return true;
@@ -1247,8 +1356,45 @@ impl Desk {
             return true;
         }
         let E::Mouse(m) = e else { return false };
+        if self.panel == Some(Panel::History) && self.author.is_some() {
+            if let Some(Drag::Author { x, y, size }) = self.drag {
+                if m.kind == M::Drag(B::Left) {
+                    // Both edges move because the panel stays centred.
+                    let dx = 2 * (i32::from(m.column) - i32::from(x));
+                    let dy = 2 * (i32::from(m.row) - i32::from(y));
+                    self.scale_author(view, size, dx, dy);
+                } else {
+                    self.drag = None;
+                }
+                return true;
+            }
+            let r = self.overlay;
+            if m.kind == M::Down(B::Left) && hit(r, m.column, m.row)
+                && r.right() - m.column <= 3 && r.bottom() - m.row <= 2
+                && m.row >= self.items.bottom()
+            {
+                self.drag = Some(Drag::Author {
+                    x: m.column,
+                    y: m.row,
+                    size: (r.width, r.height),
+                });
+                return true;
+            }
+        }
         if self.panel.is_some() {
             match m.kind {
+                M::Moved if self.panel == Some(Panel::History) && self.author.is_some() => {
+                    self.hover = Some((m.column, m.row));
+                }
+                M::Down(B::Left)
+                    if self.panel == Some(Panel::History)
+                        && self
+                            .author
+                            .as_ref()
+                            .is_some_and(|a| hit(a.calendar.switch, m.column, m.row)) =>
+                {
+                    self.author.as_mut().unwrap().calendar.toggle();
+                }
                 M::Moved
                     if hit(self.items, m.column, m.row)
                         && matches!(self.panel, Some(Panel::Palette | Panel::Menu)) =>
@@ -1279,6 +1425,7 @@ impl Desk {
                 match drag {
                     Drag::LeftPane => self.lw = x.saturating_sub(self.area.x).clamp(16, 70),
                     Drag::RightPane => self.rw = self.area.right().saturating_sub(x).clamp(26, 88),
+                    Drag::Author { .. } => self.drag = None,
                     Drag::Rail => self.seek_rail(v.as_mut_list_state(), y, true),
                 }
             } else {
@@ -1516,8 +1663,22 @@ mod tests {
 
     #[test]
     fn conventional_scopes_do_not_change_type() {
-        assert_eq!(badge("feat(ui)!: 新界面"), Some(("FEAT", GREEN)));
-        assert_eq!(badge("fix: cursor"), Some(("FIX", RED)));
+        for (subject, name, title) in [
+            ("feat(ui)!: 新界面", "FEAT", "(ui)!: 新界面"),
+            ("FIX: cursor", "FIX", "cursor"),
+            ("fix!: remove", "FIX", "!: remove"),
+            ("refactor(core): a: b", "REFACTOR", "(core): a: b"),
+            ("ui: 标题", "UI", "标题"),
+        ] {
+            let badge = badge(subject).unwrap();
+            assert_eq!((badge.name, badge.title), (name, title));
+            for selected in [false, true] {
+                let spans = badge.spans(selected);
+                assert_eq!(spans.iter().map(Span::width).sum::<usize>(), badge.width());
+                assert_eq!(spans[0].style.fg, spans[1].style.bg);
+                assert_eq!(spans[2].style.fg, spans[1].style.bg);
+            }
+        }
         assert_eq!(badge("subject only"), None);
         assert_eq!(badge("foo: bar"), None);
     }

@@ -1,0 +1,250 @@
+--- a/src/widget/commit_list.rs
++++ b/src/widget/commit_list.rs
+@@ -1511,6 +1511,26 @@
+         }
+     }
+ 
++    // The author popup owns its row clicks and search independently of the list.
++    pub(crate) fn author_refs<'b>(
++        &'b self,
++        commit: &'b CommitInfo,
++        theme: &'b ColorTheme,
++        budget: usize,
++    ) -> Line<'b> {
++        let (spans, _) = refs_spans(
++            budget,
++            commit,
++            self.head,
++            &FxHashMap::default(),
++            theme,
++            &self.branch_color_map,
++            None,
++            None,
++        );
++        Line::from(spans)
++    }
++
+     pub fn branch_at_position(&self, col: u16, row: u16) -> Option<String> {
+         self.ref_hit_areas.iter().find_map(|hit| {
+             if !hit.is_tag && hit.row == row && col >= hit.col_start && col < hit.col_end {
+@@ -2522,7 +2542,8 @@
+                 items.push(self.render_uncommitted_commit_message(i, commit_info, state));
+                 continue;
+             }
+-            let (mut spans, mut hit_areas) = refs_spans(
++            let (mut spans, hit_areas) = refs_spans(
++                (max_width / 2).max(12),
+                 commit_info,
+                 state.head,
+                 &state.search_matches[state.offset + i].refs,
+@@ -2532,25 +2553,6 @@
+                 state.hovered_tag.as_deref(),
+             );
+ 
+-            // The refs never take more than half of the column: a long branch
+-            // name ends with `…` and the subject keeps its room. The areas
+-            // that can be clicked follow what is drawn.
+-            let refs_cap = (max_width / 2).max(12);
+-            if spans.iter().map(|s| s.width()).sum::<usize>() > refs_cap {
+-                // Cut with an ellipsis, then a space so the subject does not
+-                // run into it (`…fix(ci)`).
+-                spans = crate::text_fit::ellipsize_spans(spans, refs_cap.saturating_sub(1));
+-                spans.push(Span::raw(" "));
+-                let shown = refs_cap.saturating_sub(1);
+-                hit_areas.retain_mut(|hit| {
+-                    if hit.start >= shown {
+-                        return false;
+-                    }
+-                    hit.end = hit.end.min(shown);
+-                    true
+-                });
+-            }
+-
+             // Store hit areas with absolute positions
+             let base_x = area.x + 1; // +1 for leading space in to_commit_list_item
+             for hit in hit_areas {
+@@ -3070,9 +3072,10 @@
+ 
+ #[allow(unused_assignments)]
+ fn refs_spans<'a>(
++    budget: usize,
+     commit_info: &'a CommitInfo,
+     head: &'a Head,
+-    refs_matches: &'a FxHashMap<String, SearchMatchPosition>,
++    refs_matches: &FxHashMap<String, SearchMatchPosition>,
+     color_theme: &'a ColorTheme,
+     branch_color_map: &'a FxHashMap<String, Color>,
+     hovered_branch: Option<&str>,
+@@ -3085,7 +3088,8 @@
+             return (
+                 vec![
+                     Span::raw("⌧ ").fg(color_theme.list_ref_stash_fg).bold(),
+-                    Span::raw(name).fg(color_theme.list_ref_stash_fg).bold(),
++                    Span::raw(crate::text_fit::ellipsize_end(name, budget.saturating_sub(3)))
++                        .fg(color_theme.list_ref_stash_fg).bold(),
+                     Span::raw(" "),
+                 ],
+                 vec![],
+@@ -3097,9 +3101,6 @@
+     let mut hit_areas = Vec::new();
+     let mut current_width = 0;
+ 
+-    spans.push(Span::raw("(").fg(color_theme.list_ref_paren_fg).bold());
+-    current_width += 1;
+-
+     // Collect ref info first
+     let mut ref_infos: Vec<(Vec<&'a str>, Color, bool)> = Vec::new();
+     {
+@@ -3191,16 +3192,21 @@
+ 
+     if let Head::Detached { target } = head {
+         if commit_info.commit.commit_hash == *target {
+-            spans.push(Span::raw("౷ HEAD").fg(color_theme.list_head_fg).bold());
+-            current_width += 4;
+-            if !ref_infos.is_empty() {
+-                spans.push(Span::raw(", ").fg(color_theme.list_ref_paren_fg).bold());
+-                current_width += 2;
+-            }
++            let label = Span::raw("HEAD ").fg(color_theme.list_head_fg).bold();
++            current_width += label.width();
++            spans.push(label);
+         }
+     }
+ 
+     for (i, (names, fg, is_tag)) in ref_infos.iter().enumerate() {
++        // Three icon cells, one or more name cells, right padding and a gap.
++        let remaining = budget.saturating_sub(current_width);
++        if remaining < 6 {
++            if remaining >= 2 {
++                spans.push(Span::raw("… ").fg(color_theme.list_ref_paren_fg));
++            }
++            break;
++        }
+         let display_name = if names.len() == 2 {
+             let remote_prefix = names[1].split_once('/').map(|(p, _)| p).unwrap_or("");
+             format!("{}|{}", names[0], remote_prefix)
+@@ -3214,44 +3220,14 @@
+             hovered_branch.is_some_and(|hb| names.contains(&hb))
+         };
+ 
+-        let is_head_branch = if let Head::Branch { name: head_name } = head {
+-            names.contains(&head_name.as_str())
+-        } else {
+-            false
+-        };
+-
+-        // HEAD indicator (always cyan, non-hoverable)
+-        if is_head_branch {
+-            let head_icon =
+-                Span::styled("಄ ", Style::default().fg(color_theme.list_head_fg).bold());
+-            spans.push(head_icon);
+-            current_width += 1;
+-            let head_text = Span::styled(
+-                "HEAD -> ",
+-                Style::default().fg(color_theme.list_head_fg).bold(),
+-            );
+-            let head_text_width = head_text.width();
+-            spans.push(head_text);
+-            current_width += head_text_width;
++        let is_head = !*is_tag && matches!(head, Head::Branch { name } if names.contains(&name.as_str()));
++        let symbol = crate::kael::ref_icon(*is_tag, is_head);
++        let mut modifier = Modifier::BOLD;
++        if is_hovered {
++            modifier |= Modifier::UNDERLINED;
+         }
+-
+-        // Tags and branches share the same style, `*is_tag` only changes
+-        // the leading icon glyph (set below), not the text decoration.
+-        let style = if is_hovered {
+-            Style::default()
+-                .fg(*fg)
+-                .add_modifier(Modifier::BOLD)
+-                .add_modifier(Modifier::UNDERLINED)
+-                .add_modifier(Modifier::REVERSED)
+-        } else {
+-            Style::default().fg(*fg).add_modifier(Modifier::BOLD)
+-        };
+-
+-        let icon = if *is_tag {
+-            Span::styled(format!(" {} ", crate::kael::BOOKMARK), style)
+-        } else {
+-            Span::styled("⎇ ", style)
+-        };
++        let style = Style::default().fg(*fg).add_modifier(modifier);
++        let icon = Span::styled(format!(" {symbol} "), style);
+         let icon_width = icon.width();
+ 
+         // Hit area starts at the icon (icon + name are both clickable)
+@@ -3263,11 +3239,6 @@
+             .get(display_name.as_str())
+             .or_else(|| refs_matches.get(names[0]))
+             .map(|pos| {
+-                let modifier = if is_hovered {
+-                    Modifier::BOLD | Modifier::UNDERLINED | Modifier::REVERSED
+-                } else {
+-                    Modifier::BOLD
+-                };
+                 highlighted_spans(
+                     Span::raw(&display_name),
+                     pos.clone(),
+@@ -3277,19 +3248,21 @@
+                     false,
+                 )
+             })
+-            .unwrap_or_else(|| {
+-                let style = if is_hovered {
+-                    Style::default()
+-                        .fg(*fg)
+-                        .add_modifier(Modifier::BOLD)
+-                        .add_modifier(Modifier::UNDERLINED)
+-                        .add_modifier(Modifier::REVERSED)
+-                } else {
+-                    Style::default().fg(*fg).add_modifier(Modifier::BOLD)
+-                };
+-                vec![Span::styled(display_name.clone(), style)]
+-            });
+-
++            .unwrap_or_else(|| vec![Span::styled(display_name, style)]);
++        // Truncate inside the badge, keeping both the closing padding and
++        // the inter-badge gap. Reserve an ellipsis if more refs are hidden.
++        let room = remaining - icon_width - 2;
++        let width = name_spans.iter().map(Span::width).sum::<usize>();
++        let hidden = i + 1 < ref_infos.len() && width + 2 > room;
++        let name_spans = if hidden || width > room {
++            let mut label = name_spans;
++            if hidden {
++                label.push(Span::styled("…", style));
++            }
++            crate::text_fit::ellipsize_spans(label, room)
++        } else {
++            name_spans
++        };
+         for span in &name_spans {
+             current_width += span.width();
+         }
+@@ -3302,21 +3275,13 @@
+             is_tag: *is_tag,
+         });
+ 
+-        if i < ref_infos.len() - 1 {
+-            spans.push(Span::raw(", ").fg(color_theme.list_ref_paren_fg).bold());
+-            current_width += 2;
++        spans.push(Span::raw("  "));
++        current_width += 2;
++        if hidden || width > room {
++            break;
+         }
+     }
+ 
+-    spans.push(Span::raw(") ").fg(color_theme.list_ref_paren_fg).bold());
+-    current_width += 2;
+-
+-    if spans.len() == 2 {
+-        // Only "(" and ")"
+-        spans.clear();
+-        hit_areas.clear();
+-    }
+-
+     (spans, hit_areas)
+ }
+ 

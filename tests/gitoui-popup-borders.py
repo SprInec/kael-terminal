@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 ("F5", "Commit inspector", (72, 24)),
                 ("C-p", "Kael  /  Gitoui", (68, 18)),
                 ("F6", "Timeline", (94, 28)),
-                ("author", "Author history", (106, 30)),
+                ("author", "Author history", (124, 36)),
             ]:
                 if key == "author":
                     tm("send-keys", "C-p", "author")

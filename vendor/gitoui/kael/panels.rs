@@ -103,7 +103,7 @@ impl Desk {
                 self.decorate(f, s);
                 self.rail(f, s);
                 if self.left.width > 0 {
-                    self.branches(f, self.left, false);
+                    self.branches(f, self.left, false, ctx.color_theme.list_ref_tag_fg);
                     join_footer(f, self.left.right() - 1, self.area.bottom());
                 }
                 if self.right.width > 0 {
@@ -135,7 +135,7 @@ impl Desk {
                 }
                 Panel::Branches => {
                     let r = self.popup(f, 58, 22, "Checkout · branches", GREEN);
-                    self.branches(f, r, true)
+                    self.branches(f, r, true, ctx.color_theme.list_ref_tag_fg)
                 }
                 Panel::Insights => self.insights(f),
                 Panel::History => {
@@ -216,7 +216,7 @@ impl Desk {
             .min(count.saturating_sub(r.height as usize));
         self.list_offset
     }
-    fn branches(&mut self, f: &mut Frame, r: Rect, modal: bool) {
+    fn branches(&mut self, f: &mut Frame, r: Rect, modal: bool, tag_color: Color) {
         let r = if modal {
             r
         } else {
@@ -237,12 +237,14 @@ impl Desk {
             .take(r.height as usize)
             .enumerate()
         {
-            let (symbol, label) = if let Some(b) = name.strip_prefix("refs/heads/") {
-                ("", b)
-            } else if let Some(b) = name.strip_prefix("refs/tags/") {
-                (BOOKMARK, b)
+            let local = name.strip_prefix("refs/heads/");
+            let tag = name.strip_prefix("refs/tags/");
+            let head = local == Some(self.refs.current.as_str());
+            let label = local.or(tag).unwrap_or_else(|| name.trim_start_matches("refs/remotes/"));
+            let symbol = if name.starts_with("refs/remotes/") {
+                self.refs.remote_icon(label)
             } else {
-                ("󰅣", name.trim_start_matches("refs/remotes/"))
+                ref_icon(tag.is_some(), head)
             };
             let tone = if name.starts_with("refs/remotes/") {
                 stable(label.split_once('/').map_or(label, |(_, b)| b))
@@ -264,7 +266,7 @@ impl Desk {
                 &format!(" {symbol}  {label}"),
                 if selected {
                     active()
-                } else if name.strip_prefix("refs/heads/") == Some(self.refs.current.as_str()) {
+                } else if head {
                     strong(tone)
                 } else {
                     style(tone)
@@ -272,11 +274,8 @@ impl Desk {
             );
             // The symbol has a spare cell on each side for bold icon fonts.
             if r.width >= 4 {
-                f.buffer_mut()[(r.x + 1, r.y + i as u16)].set_style(strong(if selected {
-                    GREEN
-                } else {
-                    tone
-                }));
+                let accent = if tag.is_some() { tag_color } else { tone };
+                f.buffer_mut()[(r.x + 1, r.y + i as u16)].set_style(strong(accent));
             }
         }
         if count == 0 {
@@ -500,13 +499,27 @@ impl Desk {
             // Graph pixels and ASCII lanes use their own opacity.
             if focus.zip(lane(c)).is_some_and(|(a, b)| a != b) {
                 let buf = f.buffer_mut();
+                let mut cap = None;
                 for x in text_area.left()..text_area.right() {
                     if (graph.left()..graph.right()).contains(&x) {
                         continue;
                     }
                     let cell = &mut buf[(x, y)];
+                    // Badge ends use foreground ink for the body's fill.
+                    // Dim both together without changing the row background.
+                    if let Some((fill, muted)) = cap {
+                        if cell.bg == fill {
+                            cell.set_bg(muted);
+                        } else {
+                            cap = None;
+                        }
+                    }
                     if let Color::Rgb(r, g, b) = cell.fg {
-                        cell.set_fg(Color::Rgb(r.div_ceil(2), g.div_ceil(2), b.div_ceil(2)));
+                        let muted = Color::Rgb(r.div_ceil(2), g.div_ceil(2), b.div_ceil(2));
+                        if cell.symbol() == "" && x >= message.x {
+                            cap = Some((cell.fg, muted));
+                        }
+                        cell.set_fg(muted);
                     }
                 }
             }
@@ -624,8 +637,17 @@ impl Desk {
     }
     fn author_history(&mut self, f: &mut Frame, s: &State, ctx: &crate::app::AppContext) {
         let previous_offset = self.list_offset;
-        let r = self.popup(f, 106, 30, "Author history", GREEN);
+        let (w, h) = if self.author_zoom {
+            (self.area.width, self.area.height)
+        } else {
+            self.author_size
+        };
+        let r = self.popup(f, w, h, "Author history", GREEN);
         let header = match r.height {
+            19.. if r.width >= 32 => self
+                .author
+                .as_ref()
+                .map_or(4, |a| a.calendar.grid_header(r.width)),
             10.. => 4,
             6.. => 3,
             4.. => 2,
@@ -638,7 +660,7 @@ impl Desk {
         self.list_offset = previous_offset;
         let off = self.fit(rows, self.history.len());
         let graph_width = self.draw_author_graph(f, s, ctx, rows, off);
-        let Some(a) = &self.author else { return };
+        let Some(a) = &mut self.author else { return };
         let total = a.indices.len();
         let matches = self.history.len();
         let pos = if matches == 0 { 0 } else { self.cursor + 1 };
@@ -657,38 +679,20 @@ impl Desk {
             let mut overview = format!(
                 "{}  ·  {} 活跃日  ·  {} 合并",
                 count(total, "commit"),
-                a.days.len(),
+                a.calendar.days.len(),
                 a.merges
             );
             if wide {
-                if let (Some(first), Some(last)) = (a.days.keys().next(), a.days.keys().next_back())
-                {
+                if let (Some(first), Some(last)) = (
+                    a.calendar.days.keys().next(),
+                    a.calendar.days.keys().next_back(),
+                ) {
                     overview.push_str(&format!("    {first} — {last}"));
                 }
             }
             put(f, r, 1, &overview, style(TEXT));
         }
-        if header >= 4 {
-            let today = chrono::Local::now().date_naive();
-            let days: [u64; 30] = std::array::from_fn(|i| {
-                let day = today - chrono::Duration::days(29 - i as i64);
-                a.days.get(&day).copied().unwrap_or(0)
-            });
-            let peak = days.iter().copied().max().unwrap_or(0);
-            let recent = days.iter().sum::<u64>();
-            let gap = if r.width >= 41 { 33 } else { 0 };
-            let label = format!("近 30 天   {:gap$}{recent} 次提交", "");
-            put(f, r, 2, &label, style(DIM));
-            if r.width >= 41 {
-                for (i, n) in days.into_iter().enumerate() {
-                    let bar = ["·", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
-                        [(8 * n).div_ceil(peak.max(1)) as usize];
-                    f.buffer_mut()[(r.x + 11 + i as u16, r.y + 2)]
-                        .set_symbol(bar)
-                        .set_fg(heat(n, peak));
-                }
-            }
-        }
+        let mut prompt_width = 0;
         if header > 0 {
             let mode = if a.hide_merges { "非合并" } else { "全部" };
             let prefix = format!("{pos}/{matches}  {mode}  ");
@@ -705,26 +709,48 @@ impl Desk {
             } else {
                 "/ 搜索".into()
             };
+            let text = format!("{prefix}{prompt}");
+            prompt_width = Span::raw(&text).width().min(r.width as usize) as u16;
             put(
                 f,
-                r,
+                Rect {
+                    width: prompt_width,
+                    ..r
+                },
                 header as usize - 1,
-                &format!("{prefix}{prompt}"),
+                &text,
                 strong(MINT),
             );
         }
+        a.calendar.draw(f, r, header, self.hover, prompt_width);
         if footer {
             let esc = if a.searching {
                 "Esc 清除"
             } else {
                 "Esc 关闭"
             };
-            let hint = if wide {
+            let hint = if r.width >= 76 && header >= 4 && !a.searching {
+                format!("↑↓ 选择    Enter 定位    F5 详情    H 切换范围    Tab 切换合并    {esc}")
+            } else if wide {
                 format!("↑↓ 选择    Enter 定位    F5 详情    Tab 切换合并    {esc}")
             } else {
                 format!("Enter 定位  Tab 合并  {esc}")
             };
-            put(f, r, r.height as usize - 1, &hint, style(DIM));
+            let zoom = if self.author_zoom { "F4 还原" } else { "F4 放大" };
+            let tools = if r.width >= 104 && !a.searching {
+                format!("{zoom}   +/- 缩放   0 重置   ◢")
+            } else if r.width >= 52 {
+                format!("{zoom}   ◢")
+            } else {
+                "◢".to_string()
+            };
+            let width = console::measure_text_width(&tools) as u16;
+            let y = r.height as usize - 1;
+            let available = r.width.saturating_sub(width + 2);
+            put(f, Rect { width: available, ..r }, y, &hint, style(DIM));
+            if width <= r.width {
+                put(f, Rect::new(r.right() - width, r.y, width, r.height), y, &tools, style(MINT));
+            }
         }
         if matches == 0 {
             put(f, rows, 0, "没有匹配的提交", style(GOLD));
@@ -780,24 +806,54 @@ impl Desk {
             if text_width >= 24 {
                 column(9, short(c), GOLD);
             }
-            let msg = &c.commit.commit_message;
-            let merge = c.commit.parent_commit_hashes.len() > 1;
-            let (kind, color) = if merge {
-                ("MERGE", LILAC)
-            } else {
-                badge(msg).unwrap_or(("", DIM))
-            };
-            let mut title = msg.as_str();
-            if wide {
-                column(9, kind, color);
-                if !merge && !kind.is_empty() {
-                    title = title
-                        .trim_start_matches(|ch: char| ch.is_ascii_alphabetic())
-                        .trim_start_matches(':')
-                        .trim_start();
+            // Use the commit list's reference layout before the type badge.
+            // Keep at least half of the message column for the type and subject.
+            let budget = usize::from(row.width / 2);
+            if budget >= 6 && !c.refs.is_empty() {
+                let refs = s.author_refs(c, &ctx.color_theme, budget);
+                let width = refs.width() as u16;
+                if width > 0 {
+                    let slot = Rect::new(row.x, row.y, width, 1);
+                    if selected {
+                        f.buffer_mut().set_style(slot, Style::default().bg(SEL));
+                    }
+                    f.render_widget(refs, slot);
+                    row.x += width;
+                    row.width -= width;
                 }
             }
-            column(u16::MAX, &clean(title), if selected { GREEN } else { TEXT });
+            let msg = &c.commit.commit_message;
+            let mut title = msg.as_str();
+            if wide {
+                let tag = if c.commit.parent_commit_hashes.len() > 1 {
+                    Some(CommitBadge {
+                        name: "MERGE",
+                        accent: LILAC,
+                        title,
+                    })
+                } else {
+                    badge(msg)
+                };
+                // Align subjects even when a row has no type or uses REFACTOR.
+                let slot = Rect::new(row.x, row.y, row.width.min(11), 1);
+                if selected {
+                    f.buffer_mut().set_style(slot, Style::default().bg(SEL));
+                }
+                if let Some(tag) = tag {
+                    title = tag.title;
+                    let line = ratatui::text::Line::from(Vec::from(tag.spans(selected)));
+                    f.render_widget(line, slot);
+                }
+                row.x += slot.width;
+                row.width -= slot.width;
+            }
+            put(
+                f,
+                row,
+                0,
+                &clean(title),
+                if selected { active() } else { style(TEXT) },
+            );
         }
     }
     fn timeline(&mut self, f: &mut Frame, s: &State) {

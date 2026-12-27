@@ -566,11 +566,19 @@ Press `Ctrl+P` to open the context-sensitive palette. Search in Chinese or Engli
 | `F5` then `T` / `H` / `B` | Browse changed files as a tree, follow file history from HEAD or blame the selected version. In file history, `v` previews text up to 2 MiB, `b` opens blame and `Space` on two entries compares them |
 | `F8` | Inspect 90 days of local history, daily activity and added/deleted lines. Use left/right for file churn, author counts and last commit dates. Language shares count tracked files by extension |
 | `/` or `f` | Search commits. Click an author for their history or a SHA to copy the full hash |
-| Author history | View totals and 30-day activity by email across loaded commits. Graph lines can span filtered commits. Press `/` to search titles or SHAs, `Tab` to toggle merges, `Enter` to jump, or `F5` to jump and inspect. During search, `Esc` clears the query. Press it again to close |
+| Author history | View activity by email across loaded commits. Press `H` or click the range label to switch between the last 30 days and all history. Use `←` / `→` to page through weeks and hover over a square to see the daily total and highlight the weekday. On wider screens, hover over a bar for that weekday’s commits and active days. Search and merge filters affect only the list. Graph lines can span filtered commits. Press `/` to search titles or SHAs, `Tab` to toggle merges, `Enter` to jump, or `F5` to jump and inspect. During search, `Esc` clears the query. Press it again to close |
 | Commit list rail | Green marks the selection and gold marks search hits. Hover for HEAD, tags, merges and a target preview when space allows. Click to jump or drag to either end of the history |
 | Commit list mouse controls | Click to select, double-click to compare with the first parent and right-click for actions |
 | Click the coloured Diff rail | Jump to changes. Green, red, amber and purple mark additions, deletions, mixed changes and conflicts. Ctrl-drag inside code to omit the gutter and adjacent pane |
 | `Tab` | Toggle Diff layouts. In the combined working-tree diff, focus hunks with left/right and press `Enter` to stage or unstage them. This changes the Git index |
+
+Author History opens at up to 124 columns by 36 rows. Press `F4` to maximize or restore it. Outside search, use `+` / `-` to resize or `0` to reset. Dragging the lower-right `◢` also resizes the panel around its center.
+
+The commit list and Author History share branch and tag badges. References uses the same local branch and tag icons. Remote branches show a GitHub or GitLab outline based on the configured fetch URL, with a cloud for unknown hosts.
+
+In Tabby Canvas, branch and tag badges before the commit subject show a colored icon and a name on the original row background. The current branch has a matching outline and bold text. Badges share the height and vertical padding of `FEAT` and other commit types. Long names truncate inside the badge.
+
+The commit list and Author History show rounded badges for `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `chore` and `ui`. Scopes and `!` remain visible. The selected badge uses a brighter fill.
 
 Graph markers distinguish HEAD, selection, merges, tags and working changes. Selection draws a ring around the commit (`◎` in text mode) and keeps the line width unchanged. Lines, nodes and commit messages on other branches appear dimmer. Publication hints use local tracking refs. `↑ local` indicates local-only reachability, `● remote` means reachable from a remote-tracking ref and `unknown` means undetermined. Each set is capped at 50,000 revisions. Refresh local stats from the palette. Analytics do not fetch. The editor opens the working-tree copy of a file.
 
@@ -684,6 +692,10 @@ Run [update.sh](update.sh) in the original clone. If the script is missing, run 
 The updater fetches the current branch’s upstream and accepts fast-forwards only. Preview fetches Git objects and checks the incoming release in a temporary directory, leaving the checkout and installed files untouched. A dirty tree or diverged branch stops synchronization. Use `./update.sh --local` after pulling manually or to test local changes. Add `--config-only` to skip tools.
 
 Updates reuse the last deployment mode. Override it with `--terminal=tabby` or `--headless`. Configuration-only installations keep updating just configuration. Full installations reuse cached releases and rebuild tmux, Gitoui and SSHub independently when their build inputs change. Older installations may need a one-time rebuild to establish fingerprints. Incremental updates skip APT and the system Tabby package.
+
+Updates check running `kael-borders` and `kael-borders-sixel` servers even when all files are current. The updater fills in missing MEM and DSK click bindings and preview settings for memory, disk, load, host and clock. It keeps existing bindings and the preview toggle. If local changes prevent activation, merge the reported files and run `./update.sh --local` again.
+
+New click bindings work immediately on the previous server version. If the updater reports an old server, save your work and let all its sessions finish before starting it again. Reattaching keeps the old hover code. Configuration-only users can rebuild with `vendor/tmux/build.sh "${XDG_DATA_HOME:-$HOME/.local/share}/kael-terminal/bin/tmux"`. Restart Tabby to load the gradient and progress bar renderer.
 
 1. Review files marked “保留本地修改”. The updater compares file fingerprints with the last deployment, preserving local edits and deletions. Merge upstream changes to those files manually. Older installations recover fingerprints from backup journals. Rollback covers configuration, fonts, links and deployment records. The checkout and binary versions stay in place.
 2. Check with `./install.sh doctor`, then reopen the application or run `exec zsh -l` to load the new shell configuration. Existing tmux sessions can reload with `kael-tmux source-file "${XDG_CONFIG_HOME:-$HOME/.config}/tmux/independent-borders.conf"` from inside the session. A rebuilt tmux binary is used when a new server process starts.

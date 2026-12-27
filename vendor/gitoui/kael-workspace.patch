@@ -3096,7 +3096,7 @@ index 526736c..9fceabc 100644
                          }
                          return;
                      }
-@@ -2454,6 +2576,31 @@ impl CommitList<'_> {
+@@ -2454,6 +2576,22 @@ impl CommitList<'_> {
                      .lines()
                      .next()
                      .unwrap_or(&commit.commit_message);
@@ -3107,28 +3107,19 @@ index 526736c..9fceabc 100644
 +                        .commit_message
 +                        .is_none()
 +                {
-+                    if let Some((name, colour)) = crate::kael::badge(subject) {
-+                        let n = name.len() + 3;
-+                        if let Some((prefix, rest)) = subject.split_once(':') {
-+                            if prefix.eq_ignore_ascii_case(name) {
-+                                subject = rest.trim_start();
-+                            }
-+                        }
-+                        spans.push(Span::styled(
-+                            format!(" {name} "),
-+                            Style::default()
-+                                .fg(colour)
-+                                .bg(Color::Rgb(35, 45, 32))
-+                                .add_modifier(Modifier::BOLD),
-+                        ));
-+                        spans.push(Span::raw(" "));
-+                        max_width = max_width.saturating_sub(n);
++                    if let Some(tag) = crate::kael::badge(subject) {
++                        let selected = state.is_visual_selected(i)
++                            && state.hovered_branch.is_none()
++                            && state.hovered_tag.is_none();
++                        max_width = max_width.saturating_sub(tag.width());
++                        subject = tag.title;
++                        spans.extend(tag.spans(selected));
 +                    }
 +                }
                  let truncate = console::measure_text_width(subject) > max_width;
                  let commit_message = if truncate {
                      console::truncate_str(subject, max_width, ELLIPSIS).to_string()
-@@ -2953,12 +3100,9 @@ fn refs_spans<'a>(
+@@ -2953,12 +3091,9 @@ fn refs_spans<'a>(
          let mut remote_branches: Vec<(&'a str, &'a str, Color)> = Vec::new();
          let mut tags: Vec<(&'a str, Color)> = Vec::new();
  
@@ -3142,7 +3133,7 @@ index 526736c..9fceabc 100644
  
          for r in refs.iter() {
              match r {
-@@ -2969,7 +3113,7 @@ fn refs_spans<'a>(
+@@ -2969,7 +3104,7 @@ fn refs_spans<'a>(
                              .copied()
                              .unwrap_or(color_theme.list_ref_branch_fg)
                      } else {
@@ -3151,7 +3142,7 @@ index 526736c..9fceabc 100644
                      };
                      local_branches.push((name.as_str(), fg));
                  }
-@@ -2984,7 +3128,7 @@ fn refs_spans<'a>(
+@@ -2984,7 +3119,7 @@ fn refs_spans<'a>(
                              })
                              .unwrap_or(color_theme.list_ref_remote_branch_fg)
                      } else {
@@ -3160,7 +3151,7 @@ index 526736c..9fceabc 100644
                      };
                      let base = name
                          .split_once('/')
-@@ -3096,8 +3240,11 @@ fn refs_spans<'a>(
+@@ -3096,8 +3231,11 @@ fn refs_spans<'a>(
              Style::default().fg(*fg).add_modifier(Modifier::BOLD)
          };
 

@@ -262,6 +262,14 @@ class TerminalTest(unittest.TestCase):
         self.assertEqual(process.wait(timeout=5), 0)
         self.assertFalse(list(self.home.iterdir()))
 
+    def test_noop_update_can_still_review_live_status_repair(self):
+        self.command("./install.sh", "--headless")
+        fd, process = self.launch(96, "./update.sh", "--local")
+        self.until(fd, "待确认")
+        os.write(fd, b"xy")
+        self.until(fd, "增量更新完成")
+        self.assertEqual(process.wait(timeout=5), 0)
+
     def test_remote_update_reviews_before_merge(self):
         base = self.home
         origin, checkout = base / "source", base / "checkout"
