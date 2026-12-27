@@ -765,32 +765,9 @@ impl Desk {
         if matches == 0 {
             put(f, rows, 0, "没有匹配的提交", style(GOLD));
         }
-        // Size both badge columns from this viewport. An off-screen release
-        // tag or REFACTOR must not take space away from visible subjects.
-        let mut tag_cells = 0usize;
-        let mut type_width = 0u16;
-        let mut visible = Vec::with_capacity(rows.height as usize);
-        for &(idx, _) in self.history.iter().skip(off).take(rows.height as usize) {
-            let Some(c) = s.commits.get(idx) else { continue };
-            let cells = author_tags(c)
-                .map(|name| 5 + crate::text_fit::width(name))
-                .sum();
-            tag_cells = tag_cells.max(cells);
-            let msg = c.commit.commit_message.as_str();
-            let kind = if !wide {
-                None
-            } else if c.commit.parent_commit_hashes.len() > 1 {
-                Some(CommitBadge { name: "MERGE", accent: LILAC, title: msg })
-            } else {
-                badge(msg)
-            };
-            if let Some(kind) = &kind {
-                type_width = type_width.max(kind.width() as u16);
-            }
-            visible.push((c, kind));
-        }
         let mut previous = None;
-        for (i, (c, kind)) in visible.into_iter().enumerate() {
+        for (i, &(idx, _)) in self.history.iter().skip(off).take(rows.height as usize).enumerate() {
+            let Some(c) = s.commits.get(idx) else { continue };
             let selected = self.cursor == off + i;
             let mut row = Rect::new(rows.x, rows.y + i as u16, rows.width, 1);
             put(
@@ -831,18 +808,25 @@ impl Desk {
             if text_width >= 24 {
                 column(9, short(c), GOLD);
             }
-            // Reserve the same tag slot on every row, including untagged
-            // commits. Keep the type and at least 12 cells of title visible.
-            let room = row.width.saturating_sub(type_width + 12);
-            let tag_width = tag_cells.min(usize::from(room.min(row.width / 3))) as u16;
-            if tag_width >= 6 {
-                let slot = Rect::new(row.x, row.y, tag_width, 1);
-                if selected {
-                    f.buffer_mut().set_style(slot, Style::default().bg(SEL));
-                }
-                let mut spans = Vec::new();
-                let mut left = usize::from(tag_width);
-                let mut tags = author_tags(c).peekable();
+            // Pack this commit's badges like the main list. Limit long tag
+            // groups so they leave room for the actual type and subject.
+            let mut title = c.commit.commit_message.as_str();
+            let kind = if !wide {
+                None
+            } else if c.commit.parent_commit_hashes.len() > 1 {
+                Some(CommitBadge { name: "MERGE", accent: LILAC, title })
+            } else {
+                badge(title)
+            };
+            let type_width = kind.as_ref().map_or(0, CommitBadge::width);
+            let room = usize::from(row.width);
+            let mut left = room.saturating_sub(type_width + 12).min(room / 3);
+            let mut spans = Vec::new();
+            let mut tags = author_tags(c).peekable();
+            if left >= 6 && tags.peek().is_some() {
+                let color = self.ws.graph.as_ref()
+                    .and_then(|graph| graph.node_color(ctx, &c.commit.commit_hash))
+                    .unwrap_or(c.graph_color);
                 while let Some(name) = tags.next() {
                     if left < 6 {
                         if left >= 2 {
@@ -857,29 +841,24 @@ impl Desk {
                     };
                     let label = crate::text_fit::ellipsize_end(&label, left - 5);
                     left -= 5 + crate::text_fit::width(&label);
-                    let color = self.ws.graph.as_ref()
-                        .and_then(|graph| graph.node_color(ctx, &c.commit.commit_hash))
-                        .unwrap_or(c.graph_color);
                     spans.push(Span::styled(format!(" {BOOKMARK} {label}"), strong(color)));
                     spans.push(Span::raw("  "));
                 }
-                f.render_widget(ratatui::text::Line::from(spans), slot);
-                row.x += tag_width;
-                row.width -= tag_width;
             }
-            let mut title = c.commit.commit_message.as_str();
-            if type_width > 0 {
-                let slot = Rect::new(row.x, row.y, type_width, 1);
+            if let Some(kind) = kind {
+                title = kind.title;
+                spans.extend(kind.spans(selected));
+            }
+            if !spans.is_empty() {
+                let line = ratatui::text::Line::from(spans);
+                let width = line.width().min(room) as u16;
+                let slot = Rect::new(row.x, row.y, width, 1);
                 if selected {
                     f.buffer_mut().set_style(slot, Style::default().bg(SEL));
                 }
-                if let Some(tag) = kind {
-                    title = tag.title;
-                    let line = ratatui::text::Line::from(Vec::from(tag.spans(selected)));
-                    f.render_widget(line, slot);
-                }
-                row.x += slot.width;
-                row.width -= slot.width;
+                f.render_widget(line, slot);
+                row.x += width;
+                row.width -= width;
             }
             put(
                 f,

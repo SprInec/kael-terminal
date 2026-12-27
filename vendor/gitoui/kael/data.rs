@@ -169,7 +169,7 @@ pub fn refs(root: &Path) -> Refs {
     ) {
         let text = String::from_utf8_lossy(&bytes);
         if let Some((ahead, behind)) = text.trim().split_once('\t') {
-            r.tracking = format!("  ↑{ahead} ↓{behind}");
+            r.tracking = format!("   {ahead}   {behind}");
         }
     }
     if let Ok(bytes) = git(root, &["rev-parse", "--git-path", "FETCH_HEAD"]) {

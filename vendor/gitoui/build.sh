@@ -39,6 +39,7 @@ for patch in \
     author-graph.patch \
     workspace-tools.patch \
     joined-borders.patch \
+    status-arrows.patch \
     reference-badges.patch
 do
     patch --directory "$work/source" --strip=1 --batch --forward --fuzz=0 --input "$src/$patch"

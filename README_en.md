@@ -574,7 +574,7 @@ Press `Ctrl+P` to open the context-sensitive palette. Search in Chinese or Engli
 
 Author History opens at up to 124 columns by 36 rows. Press `F4` to maximize or restore it. Outside search, use `+` / `-` to resize or `0` to reset. Dragging the lower-right `◢` also resizes the panel around its center.
 
-Git tags use the graph color of their target commit. Author History omits branch names and gives Git tags, commit types and subjects separate columns. Columns fit the longest visible tag group and commit type. Rows stay aligned, and empty columns collapse to leave more room for subjects. References uses the same local branch and tag icons. Remote branches show a GitHub or GitLab outline based on the configured fetch URL, with a cloud for unknown hosts.
+Git tags use the graph color of their target commit. Author History omits branch names and places Git tags and commit types directly before each subject. Missing badges take no space. References uses the same local branch and tag icons. Remote branches show a GitHub or GitLab outline based on the configured fetch URL, with a cloud for unknown hosts.
 
 In Tabby Canvas, branch and tag badges before the commit subject show a colored icon and a name on the original row background. The current branch has a matching outline and bold text. Badges share the height and vertical padding of `FEAT` and other commit types. Long names truncate inside the badge.
 

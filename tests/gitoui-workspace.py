@@ -49,6 +49,9 @@ with tempfile.TemporaryDirectory() as tmp:
         git("add", ".")
         git("commit", "-qm", ("fix" if i % 2 else "feat") + f": test | {i}")
     head = git("rev-parse", "HEAD")
+    git("remote", "add", "origin", str(repo))
+    git("update-ref", "refs/remotes/origin/main", "HEAD~10")
+    git("branch", "--set-upstream-to=origin/main")
     git("tag", "v1", "HEAD~20")
     git("worktree", "add", "-qb", "topic", str(base / "side tree"), "HEAD~10")
     file.write_text("temporary\n")
@@ -85,7 +88,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "--no-update-check",
         )
         tm("set", "remain-on-exit", "on")
-        first = check("F9 search", " main", " ┃ │")
+        first = check("F9 search", " main   10   0", "HEAD  ⎇ main   10", " ┃ │")
         # The rail has a blank cell on either side. Dense landmarks are
         # hidden until hover and must never replace the Inspector border.
         assert all(

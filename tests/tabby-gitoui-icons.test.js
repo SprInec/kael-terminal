@@ -333,3 +333,30 @@ test('References and Checkout share the badge icons and keep provider outlines i
         });
     }
 });
+
+test('Gitoui status arrows share a stroke, follow the text baseline and stay scoped', () => {
+    const rows = ['  main   10   0   ◆ gitoui', ' HEAD  ⎇ main   10   2', ' other  2'];
+    const strokes = [], native = [];
+    let angle, center;
+    const ctx = { save() {}, restore() {}, scale() {}, beginPath() {}, moveTo() {}, lineTo() {},
+        translate(x, y) { center = y; angle = 0; }, rotate(a) { angle = a; },
+        measureText: () => ({ actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 0 }),
+        stroke() { strokes.push([angle, center, this.lineWidth]); } };
+    const layer = { _ctx: ctx, _getFont: () => '14px monospace', _deviceCharTop: 1, _deviceCharHeight: 16,
+        _drawChars(cell) { native.push(cell.getChars()); } };
+    const getLine = y => ({ translateToString: () => rows[y],
+        getCell: x => ({ getChars: () => rows[y][x], isBold: () => rows[y][x] === '',
+            isFgRGB: () => true, getFgColor: () => 0x67eacf, isInverse: () => false, isInvisible: () => false }) });
+    const term = { buffer: { active: { type: 'alternate', viewportY: 0, getLine } } };
+    const dims = { device: { cell: { width: 8, height: 24 } }, css: { cell: { height: 24 } } };
+    withGitouiIcons(term, layer, dims, () => {
+        rows.forEach((row, y) => {
+            for (const match of row.matchAll(/[]/g))
+                layer._drawChars(getLine(y).getCell(match.index), match.index, y);
+        });
+    });
+    assert.deepEqual(strokes.map(([a, y]) => [a, y]),
+        [[0, 11], [Math.PI, 11], [Math.PI / 2, 35], [0, 35], [Math.PI, 35]]);
+    assert.equal(new Set(strokes.map(s => s[2])).size, 1);
+    assert.deepEqual(native, ['']);
+});

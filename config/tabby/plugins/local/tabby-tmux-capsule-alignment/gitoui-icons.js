@@ -5,9 +5,9 @@
 const gitouiHeader = /\bgitoui\s*(?:[│┃]|$)/;
 const icons = new Set(['', '󰅣', '', '', '', '', '']);
 
-// Fallback bookmarks use the xterm atlas baseline.
+// Align inline icons to the xterm atlas baseline.
 // Line padding makes the center of a grid cell differ from the visible ink.
-function bookmarkCenter(layer, height, bold) {
+function textCenter(layer, height, bold) {
     const ctx = layer._ctx;
     if (!layer._getFont || !ctx.measureText) return height / 2;
     ctx.save();
@@ -50,7 +50,11 @@ function drawIcon(ctx, icon, x, y, cw, ch, colour, scale, selected, center) {
             ctx.lineTo(4.5, 6); ctx.lineTo(0, 3.75); ctx.lineTo(-4.5, 6);
             ctx.closePath(); ctx.stroke();
             break;
+        case '':
+        case '':
         case '':
+            if (icon === '') ctx.rotate(Math.PI / 2);
+            if (icon === '') ctx.rotate(Math.PI);
             ctx.moveTo(0, 5); ctx.lineTo(0, -5);
             ctx.moveTo(-4, -1); ctx.lineTo(0, -5); ctx.lineTo(4, -1); ctx.stroke();
             break;
@@ -388,7 +392,7 @@ function withGitouiIcons(term, layer, dimensions, draw) {
     const { width, height } = dimensions.device.cell;
     const scale = height / dimensions.css.cell.height;
     let gitoui;
-    const tagCenters = [];
+    const textCenters = [];
     const fill = layer._fillCells;
     if (layer._alpha && fill) {
         layer._fillCells = function (x, y, count, rows) {
@@ -426,10 +430,12 @@ function withGitouiIcons(term, layer, dimensions, draw) {
             paintedEnd = end;
             return;
         }
+        // The commit list uses a bold up arrow. Counts use regular weight.
+        const statusArrow = icon === '' || icon === '' || (icon === '' && !cell.isBold());
         const branch = icon === '⎇' || icon === '';
         const provider = icon === '' || icon === '';
         const cap = icon === '';
-        if ((!cap && ((!branch && !provider && !icons.has(icon)) || !cell.isBold())) || !cell.isFgRGB() ||
+        if ((!cap && !statusArrow && ((!branch && !provider && !icons.has(icon)) || !cell.isBold())) || !cell.isFgRGB() ||
             cell.isInverse() || cell.isInvisible()) {
             return native.apply(this, arguments);
         }
@@ -453,6 +459,16 @@ function withGitouiIcons(term, layer, dimensions, draw) {
             }
         } else if ((next?.getChars() || ' ') !== ' ' || (before !== ' ' && before !== '')) {
             return native.apply(this, arguments);
+        }
+        // The header itself can be the first row painted.
+        if (statusArrow) {
+            const text = line?.translateToString(true) || '';
+            if (text.includes(' ') && gitouiHeader.test(text)) gitoui = true;
+            else if (!text.includes('HEAD  ')) return native.apply(this, arguments);
+            const bold = cell.isBold();
+            const center = textCenters[Number(bold)] ??= textCenter(layer, height, bold);
+            return drawIcon(layer._ctx, icon, col, row, width, height,
+                cssRgb(cell.getFgColor()), scale, false, center);
         }
         // Probe only on a matching icon, once per redraw. A tmux pane can
         // start below row zero, so do not assume the header is the first row.
@@ -493,7 +509,7 @@ function withGitouiIcons(term, layer, dimensions, draw) {
             const label = line?.getCell(col + 2);
             const text = label?.getChars() === ' ' ? line.getCell(col + 3) : label;
             const bold = Boolean(text?.isBold?.());
-            center = tagCenters[Number(bold)] ??= bookmarkCenter(layer, height, bold);
+            center = textCenters[Number(bold)] ??= textCenter(layer, height, bold);
         }
         drawIcon(layer._ctx, icon, col, row, width, height, rgb, scale, before === '', center);
     };

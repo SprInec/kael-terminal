@@ -5,7 +5,7 @@
 | 文件 | 维护内容 |
 | --- | --- |
 | `kael-workspace.patch` | 连接 Gitoui 事件循环、图形缓存、提交列表、Diff、Compare 和冲突编辑器 |
-| `reference-badges.patch` | 主列表的分支与标签布局、截断规则和点击范围。Git 标签跟随对应节点的颜色，作者历史使用筛选后分支图的配色。作者历史在 `kael/panels.rs` 中单独排列 Git 标签、提交类型与标题，隐藏分支名。Tabby 的 `gitoui-icons.js` 绘制图标、名称和描边 |
+| `reference-badges.patch` | 主列表的分支与标签布局、截断规则和点击范围。Git 标签跟随对应节点的颜色，作者历史使用筛选后分支图的配色。作者历史在 `kael/panels.rs` 中按行紧排 Git 标签、提交类型与标题，隐藏分支名。Tabby 的 `gitoui-icons.js` 绘制图标、名称和描边 |
 | `graph-dimming.patch` | 未选中分支的线条和节点保留原色，使用 35% 不透明度。提交信息、标记、作者、SHA 和日期使用原前景色的 50% RGB 强度 |
 | `visible-graph-width.patch` | 按可见节点和连线收紧图列，保留一格间隔，宽图支持横向滚动 |
 | `author-graph.patch`、`kael/author_graph.rs` | 作者历史沿父链连接最近的可见祖先，去掉可经其他路径到达的冗余连线，保留独立分支和原始合并标记。图列最多占 12 格，超宽时跟随选中节点。图列和日期间留两格，重绘 Sixel 时清除间隔内的旧线条。复用主列表的图布局、配色和 Sixel 输出，其他协议使用字符图 |

@@ -1,0 +1,45 @@
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -4018,7 +4018,7 @@
+                         .copied()
+                         .unwrap_or(self.ctx.color_theme.status_info_fg);
+                     spans.push(Span::styled(
+-                        "HEAD → ",
++                        "HEAD  ",
+                         Style::default()
+                             .fg(self.ctx.color_theme.list_head_fg)
+                             .add_modifier(Modifier::BOLD),
+@@ -4033,7 +4033,7 @@
+                 }
+                 Head::Detached { .. } => {
+                     spans.push(Span::styled(
+-                        "HEAD → ",
++                        "HEAD  ",
+                         Style::default()
+                             .fg(self.ctx.color_theme.list_head_fg)
+                             .add_modifier(Modifier::BOLD),
+@@ -4048,7 +4048,7 @@
+                 Head::None => {}
+             }
+ 
+-            // Push/pull readiness indicator: ↑N (commits to push) / ↓N
++            // Push/pull readiness indicator:  N (commits to push) /  N
+             // (commits to pull) appended right after the branch name.
+             // Shown only if the branch has an upstream; ✓ if in sync.
+             if let Some((ahead, behind)) = self.ctx.current_branch_remote_state {
+@@ -4060,13 +4060,13 @@
+                 } else {
+                     if ahead > 0 {
+                         spans.push(Span::styled(
+-                            format!(" ↑{}", ahead),
++                            format!("   {ahead}"),
+                             Style::default().fg(self.ctx.color_theme.detail_file_change_add_fg),
+                         ));
+                     }
+                     if behind > 0 {
+                         spans.push(Span::styled(
+-                            format!(" ↓{}", behind),
++                            format!("   {behind}"),
+                             Style::default().fg(self.ctx.color_theme.detail_file_change_delete_fg),
+                         ));
+                     }

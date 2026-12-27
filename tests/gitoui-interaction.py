@@ -304,7 +304,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert any("─" in line for line in graph), graph
         assert "MERGE" in author and "FIX" in author, author
         # Inspect only the popup, not the main list visible behind it.
-        def author_columns(frame):
+        def check_author_badges(frame):
             rows = frame.splitlines()
             start = next(i for i, line in enumerate(rows) if "/17  全部" in line) + 1
             # Two marker cells, two full lanes and a two-cell gap before the date.
@@ -318,16 +318,13 @@ with tempfile.TemporaryDirectory() as tmp:
                 row = next(line for line in rows[start:] if sha in line)
                 messages.append(row.split(sha, 1)[1].split("│", 1)[0])
             merge, docs, perf = messages
-            assert " v2.0" in merge and " v1.1" in docs and "" not in perf, messages
-            assert all("" not in row and "⎇" not in row for row in messages), messages
-            # Match the single-cell gaps in the main commit list.
-            assert " v2.0  MERGE Merge branch" in merge, merge
-            assert merge.index("") == docs.index("")
-            assert merge.index("MERGE") == docs.index("DOCS") == perf.index("PERF")
-            assert merge.index("Merge branch") == docs.index("usage") == perf.index("optimize")
-            return merge.index("MERGE")
+            # The short SHA has two trailing spaces. Each tag includes
+            # its own icon padding; an untagged row starts with the type.
+            assert merge.startswith("    v2.0  MERGE Merge branch"), merge
+            assert docs.startswith("    v1.1  DOCS usage"), docs
+            assert perf.startswith("  PERF optimize"), perf
 
-        type_column = author_columns(author)
+        check_author_badges(author)
         history_colors = tm("capture-pane", "-p", "-e").splitlines()
         merge_row = next(row for row in history_colors if "MERGE" in row and " v2.0" in row)
         assert icon_color(merge_row, " v2.0") == head_color, merge_row
@@ -420,7 +417,7 @@ with tempfile.TemporaryDirectory() as tmp:
         key("0")
         restored = snap("author-reset")
         assert author_width(restored) == 124
-        assert author_columns(restored) == type_column
+        check_author_badges(restored)
         row = next(i for i, line in enumerate(restored.splitlines()) if "▸" in line and "MERGE" in line)
         click(75, row + 1)
         jumped = snap("author-click")
