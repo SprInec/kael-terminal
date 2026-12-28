@@ -110,10 +110,13 @@ function yazi() {
 }
 alias y='yazi'
 
-# Conda uses its Zsh hook; Bash startup files are not sourced here.
+# A child shell (e.g. a new tmux pane) inherits the active environment,
+# but needs the shell functions. Avoid starting Python to activate it again.
 if [[ -x "$HOME/anaconda3/bin/conda" ]]; then
-  __terminal_conda_setup="$("$HOME/anaconda3/bin/conda" shell.zsh hook 2>/dev/null)"
-  if (( $? == 0 )); then
+  if [[ -n ${CONDA_PREFIX-} && ${CONDA_EXE-} == "$HOME/anaconda3/bin/conda" &&
+        -r "$HOME/anaconda3/etc/profile.d/conda.sh" ]]; then
+    source "$HOME/anaconda3/etc/profile.d/conda.sh"
+  elif __terminal_conda_setup="$("$HOME/anaconda3/bin/conda" shell.zsh hook 2>/dev/null)"; then
     eval "$__terminal_conda_setup"
   elif [[ -r "$HOME/anaconda3/etc/profile.d/conda.sh" ]]; then
     source "$HOME/anaconda3/etc/profile.d/conda.sh"

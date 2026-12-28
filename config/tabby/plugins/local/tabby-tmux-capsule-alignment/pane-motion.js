@@ -843,6 +843,7 @@ function attachPaneMotion(term, settings = {}) {
     if (!win || settings.enabled === false || settings.paneMotion === false) return;
     const media = win.matchMedia('(prefers-reduced-motion: reduce)');
     const events = new win.AbortController();
+    let lastSplit = -Infinity;
     let previous, overlay, frame, sliding, zooming, pulse, opening, promptTimer, prefix = false;
     let maskedLayers, entryLayers, pendingHost, pendingTimer, imageRender;
     let entering = false;
@@ -980,7 +981,7 @@ function attachPaneMotion(term, settings = {}) {
         if (!host.clientWidth || !host.clientHeight || (kind === 'split' && !plan)) return;
         const rgbBg = rgba === undefined ? parseInt(background.slice(1, 7), 16) : rgba >>> 8;
         const movingGrid = zoom || kind === 'window';
-        const glass = movingGrid && transparent;
+        const glass = (movingGrid || plan) && transparent;
         const light = ((rgbBg >> 16) * 0.21 + ((rgbBg >> 8) & 255) * 0.72 + (rgbBg & 255) * 0.07) > 150;
         // xterm's ResizeObserver may round the canvas independently from its
         // device cell grid. Use the same integer offsets as the text renderer.
@@ -1000,7 +1001,7 @@ function attachPaneMotion(term, settings = {}) {
         const edge = frames.get(next.active.y + 1)?.get(next.active.x)?.edges[2];
         const rgb = edge?.colors?.slice(0, 8);
         const accent = rgb?.startsWith('02') ? '#' + rgb.slice(2) : '#b1e969';
-        const style = { cw, ch, accent, stroke, gap, head, shift: title.shift ?? 0, titleGaps,
+        const style = { cw, ch, accent, stroke, scale: live.width / host.clientWidth, gap, head, shift: title.shift ?? 0, titleGaps,
             background, glass, footer, light, tip: light ? '#284d34' : '#f7fff1' };
         overlay = doc.createElement('canvas');
         let sourceHeight = live.height;
@@ -1058,12 +1059,11 @@ function attachPaneMotion(term, settings = {}) {
             if (!style.sand) return stop();
         }
         if (plan) {
-            opening = createOpening(term, plan, rail(plan.pane, style), () =>
-                captureInk(plan.pane, live, style), () => {
-                    if (promptTimer !== undefined) win.clearTimeout(promptTimer);
-                    promptTimer = undefined;
-                    tick(win.performance.now());
-                });
+            opening = createOpening(term, plan, rail(plan.pane, style), live, () => {
+                if (promptTimer !== undefined) win.clearTimeout(promptTimer);
+                promptTimer = undefined;
+                tick(win.performance.now());
+            });
             style.opening = opening;
             overlay.className = 'kael-pane-open';
         }
@@ -1087,18 +1087,20 @@ function attachPaneMotion(term, settings = {}) {
             });
         }
         const start = win.performance.now();
+        const durationMs = plan && start - lastSplit < 650 ? 300 : duration[kind];
+        if (plan) lastSplit = start;
         if (kind === 'attach') paint(ctx, kind, 0, old, current, before, next, style);
         if (kind === 'focus' || plan) {
             const base = focusBase(term, next, rgb);
             if (base) {
-                pulse = { pane: next.active, base, start: start + duration[kind] - duration.focus };
+                pulse = { pane: next.active, base, start: start + durationMs - duration.focus };
                 style.accent = 'rgb(' + base.join(',') + ')';
             }
             // Mask the first frame synchronously to avoid flashing the whole perimeter.
             paint(ctx, kind, 0, old, current, before, next, style);
         }
         function tick(now) {
-            const t = phase + Math.max(0, (now - start) / duration[kind]);
+            const t = phase + Math.max(0, (now - start) / durationMs);
             if (sliding) sliding.progress = t;
             if (zooming) zooming.progress = t;
             if (!live.isConnected || !host.clientWidth || !live.width || !live.height) return stop();
@@ -1113,8 +1115,7 @@ function attachPaneMotion(term, settings = {}) {
                 style.ch = Math.round(sourceHeight / term.rows);
                 style.entry = entryRows(term);
             }
-            if (plan && t * openingMs >= 180) old = null;
-            if (plan ? !opening.advance(t * openingMs) : t >= 1) {
+            if (plan ? !opening.advance(t * openingMs, now - start) : t >= 1) {
                 if ((kind === 'focus' || plan) && pulse) term.refresh(next.active.y, next.active.y + next.active.h - 1);
                 return stop();
             }

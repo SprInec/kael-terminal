@@ -342,7 +342,7 @@ test('floating motion starts at the tile and ends exactly at the positioned floa
 function glassFixture(glass = true) {
     const term = terminal(right);
     const media = new EventTarget();
-    const cursor = { style: { visibility: 'visible' }, animate: () => ({ cancel() {} }) };
+    const cursor = { style: { visibility: 'visible' }, animate: () => ({ pause() {}, cancel() {} }) };
     const title = { canvas: { style: { visibility: '' } }, headroom: 4, alpha: glass };
     const fills = [], composites = [], images = [];
     let tick, resized;
@@ -670,7 +670,7 @@ test('attach hides the first frame and reveals each layer once, with early cance
 
 test('splits never composite a snapshot over the live pane, even on the first frame', () => {
     for (const pane of [left, right, upper, lower]) {
-        const { update, host, motion, images, tick, restored } = glassFixture();
+        const { update, host, motion, images, tick, restored, term, live } = glassFixture();
         const nested = pane === upper || pane === lower;
         update(nested ? right : whole, framesFor(nested ? [left, right] : [whole]));
         update(pane, framesFor(nested ? [left, upper, lower] : [left, right]));
@@ -680,7 +680,27 @@ test('splits never composite a snapshot over the live pane, even on the first fr
             tick(ms);
             assert.equal(images.length, 0);
         }
+        assert.equal(live.style.maskComposite, 'subtract, add');
+        term.element.dispatchEvent(new Event('keydown'));
+        restored();
+        assert.equal(live.style.maskComposite, undefined);
         motion.dispose();
         restored();
     }
+});
+
+test('rapid splits settle in 300 ms and release the live grid', () => {
+    const { update, host, motion, tick, restored, term, tiled } = glassFixture();
+    update(whole, framesFor([whole]));
+    update(right, tiled);
+    update(lower, framesFor([left, upper, lower]));
+    const buf = term.buffer.active;
+    buf.cursorX += 2;
+    buf.getLine = () => ({ translateToString: () => '❯ ' });
+    tick(10);
+    tick(299);
+    assert.equal(host.children.length, 1);
+    tick(301);
+    restored();
+    motion.dispose();
 });
