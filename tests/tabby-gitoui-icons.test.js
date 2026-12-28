@@ -63,11 +63,14 @@ test('Gitoui uses matching shallow corners only on the selected commit', () => {
     }
 });
 
-test('bookmarks follow the text center for inline and sidebar tags at different scales', () => {
+test('bookmarks and the history triangle follow the text center at different scales', () => {
     for (const scale of [1, 1.25, 2]) {
         const centers = [];
-        const ctx = { save() {}, restore() {}, beginPath() {}, closePath() {}, stroke() {},
-            translate(x, y) { centers.push([x, y]); }, scale() {}, moveTo() {}, lineTo() {},
+        const triangle = [];
+        const ctx = { save() {}, restore() {}, beginPath() { triangle.length = 0; }, closePath() {}, stroke() {},
+            fill() { assert.deepEqual(triangle, [[-3, -3.5], [3, 0], [-3, 3.5]]); },
+            translate(x, y) { centers.push([x, y]); }, scale() {},
+            moveTo(x, y) { triangle.push([x, y]); }, lineTo(x, y) { triangle.push([x, y]); },
             measureText() {
                 assert.equal(this.textBaseline, 'ideographic');
                 return { actualBoundingBoxDescent: 0, actualBoundingBoxAscent: (this.font === 'bold' ? 14 : 15) * scale };
@@ -83,8 +86,10 @@ test('bookmarks follow the text center for inline and sidebar tags at different 
         withGitouiIcons(term, layer, dims, () => {
             layer._drawChars(cell, 3, 1);
             layer._drawChars(cell, 3, 2);
+            layer._drawChars({ ...cell, getChars: () => '▸' }, 3, 3);
         });
-        assert.deepEqual(centers, [[28 * scale, 44 * scale], [28 * scale, 71.5 * scale]]);
+        assert.deepEqual(centers, [[28 * scale, 44 * scale], [28 * scale, 71.5 * scale],
+            [28 * scale, 100 * scale]]);
     }
 });
 

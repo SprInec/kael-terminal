@@ -3,7 +3,7 @@
 // Rust emits one-cell Nerd Font fallbacks. In Tabby, use the neighbouring
 // padding to draw the same symbols at a consistent weight across font scales.
 const gitouiHeader = /\bgitoui\s*(?:[│┃]|$)/;
-const icons = new Set(['', '󰅣', '', '', '', '', '']);
+const icons = new Set(['', '󰅣', '', '', '', '', '', '▸']);
 
 // Align inline icons to the xterm atlas baseline.
 // Line padding makes the center of a grid cell differ from the visible ink.
@@ -60,6 +60,10 @@ function drawIcon(ctx, icon, x, y, cw, ch, colour, scale, selected, center) {
             break;
         case '':
             ctx.moveTo(-4, 0); ctx.lineTo(-1, 3); ctx.lineTo(4, -3); ctx.stroke();
+            break;
+        case '▸':
+            ctx.moveTo(-3, -3.5); ctx.lineTo(3, 0); ctx.lineTo(-3, 3.5);
+            ctx.closePath(); ctx.fill();
             break;
         case '':
             if (selected) ctx.lineWidth *= 1.16;
@@ -576,7 +580,10 @@ function withGitouiIcons(term, layer, dimensions, draw) {
         }
         const rgb = '#' + cell.getFgColor().toString(16).padStart(6, '0');
         let center = height / 2;
-        if (icon === '') {
+        if (icon === '▸') {
+            // The graph separates the marker from the bold date and SHA.
+            center = textCenters[1] ??= textCenter(layer, height, true);
+        } else if (icon === '') {
             // Inline tags have one space after the icon, sidebar tags have two.
             const label = line?.getCell(col + 2);
             const text = label?.getChars() === ' ' ? line.getCell(col + 3) : label;

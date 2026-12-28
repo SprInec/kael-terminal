@@ -15,10 +15,17 @@ function listingCell(buffer, cell, x, y) {
         cell.getWidth() !== 1 || cell.getChars() !== String.fromCodePoint(code)) return cell;
     // EZA_ICON_SPACING=2 leaves the same room as Yazi's Entity:icon.
     const line = buffer.getLine(buffer.viewportY + y);
-    if (!line || line.translateToString(false, x + 1, x + 3) !== '  ' ||
-        !line.getCell(x + 3)?.getChars().trim()) return cell;
+    if (!line || line.translateToString(false, x + 1, x + 3) !== '  ') return cell;
+    const name = line.getCell(x + 3);
+    if (!name?.getChars().trim()) return cell;
     if (code === 0x2371 && line.translateToString(false, x + 3, x + 14) !== 'Vagrantfile') return cell;
     const fitted = Object.create(cell);
+    // eza starts yellow before the icon for special files, then adds
+    // bold and underline to the name. Restore only the icon's foreground.
+    if (cell.isFgPalette?.() && cell.getFgColor() === 3 && name.isBold() &&
+        name.isUnderline() && name.isFgPalette() && name.getFgColor() === 3) {
+        fitted.fg &= 0xfc000000;
+    }
     fitted.getCode = () => glyph.codePointAt(0);
     fitted.getChars = () => glyph;
     return fitted;

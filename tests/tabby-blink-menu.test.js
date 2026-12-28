@@ -189,3 +189,27 @@ test('eza uses Yazi-sized glyphs without changing source cells, colors or column
         assert.equal(layer._drawChars, native);
     }
 });
+
+test('eza special file highlights stay on the name alone', () => {
+    const mapping = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/eza-icons.json');
+    const yellow = 0x01000003;
+    const name = { fg: yellow | (1 << 27) | (1 << 28), getChars: () => 'R',
+        isBold: () => true, isUnderline: () => true, isFgPalette: () => true, getFgColor: () => 3 };
+    const line = { translateToString: () => '  ', getCell: () => name };
+    const buffer = { viewportY: 0, getLine: () => line };
+    const layer = { _ctx: {}, _drawChars: cell => [cell.getChars(), cell.fg] };
+    const dims = { device: { cell: { width: 8, height: 25 } } };
+    withBlinkMenu({ buffer: { active: buffer } }, layer, dims, () => {
+        for (const raw of ['', '󰂺', '']) {
+            const icon = { ...name, fg: yellow, getChars: () => raw, getCode: () => raw.codePointAt(0),
+                isInverse: () => false, isInvisible: () => false, isBold: () => false,
+                isUnderline: () => false, isBgDefault: () => true, getWidth: () => 1 };
+            name.isUnderline = () => true;
+            assert.deepEqual(layer._drawChars(icon, 0, 0), [mapping[raw], 0]);
+            assert.equal(icon.fg, yellow);
+            assert.equal(name.fg, 0x19000003);
+            name.isUnderline = () => false;
+            assert.deepEqual(layer._drawChars(icon, 0, 0), [mapping[raw], yellow]);
+        }
+    });
+});
