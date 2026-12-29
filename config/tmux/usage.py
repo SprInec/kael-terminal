@@ -44,53 +44,164 @@ def kib(path):
             for k, _, v in [line.partition(':')] if v.endswith(' kB')}
 
 
-def memory_items(proc=Path('/proc'), stop=None):
+@dataclass
+class MemorySnapshot:
+    items: list
+    note: str = ''
+
+
+def memory_snapshot(processes, skipped, preview=False):
     groups = defaultdict(list)
-    estimated = skipped = 0
-    for pid in proc.iterdir():
-        if stop and stop.is_set():
-            break
-        if not pid.name.isdecimal():
+    estimated = 0
+    for directory, name, identity, size, label in processes:
+        if not size:
             continue
-        try:
-            name = (pid / 'comm').read_text(errors='replace').rstrip('\n')
-            try:
-                identity = actions.process_identity(pid)
-                program = Path(identity.executable).name
-            except (OSError, IndexError, ValueError):
-                identity, program = None, name
-            try:
-                info = kib(pid / 'smaps_rollup')
-                size = info['Pss']
-                label = 'PSS'
-            except (OSError, KeyError):
-                size = kib(pid / 'status').get('VmRSS', 0)
-                label = '≈RSS'
-            if size:
-                estimated += label == '≈RSS'
-                groups[program].append(Item(f'PID {pid.name}  {name}', size, label, identity=identity,
-                                            meta=identity.executable if identity else '—'))
-        except OSError:
-            skipped += 1
+        program = os.path.basename(identity.executable) if identity else name
+        estimated += label == '≈RSS'
+        groups[program].append(Item(f'PID {directory.name}  {name}', size, label, identity=identity,
+                                    meta=identity.executable if identity else '—'))
     items = [Item(name, sum(p.size for p in ps), f'{len(ps)} 进程', ps,
                   meta=ps[0].meta if all(p.meta == ps[0].meta for p in ps) else '多个路径')
              for name, ps in groups.items()]
+    if preview:
+        return MemorySnapshot(items)
     note = 'PSS 分摊共享页'
     if estimated:
         note += f' · {estimated} 个进程按 RSS 估算，可能重复'
     if skipped:
         note += f' · 跳过 {skipped} 个进程'
-    return items, note
+    return MemorySnapshot(items, note)
+
+
+def proc_kib(path, field):
+    # Parse only the exact field, ignoring Pss_Anon, SwapPss, etc.
+    with open(path, 'rb') as stream:
+        for line in stream:
+            if line.startswith(field):
+                return int(line.split()[1]) * 1024
+    raise KeyError(field)
+
+
+def memory_items(proc=Path('/proc'), stop=None, output=None):
+    processes = []
+    skipped = 0
+    page_size = os.sysconf('SC_PAGE_SIZE')
+    for pid in proc.iterdir():
+        if stop and stop.is_set():
+            return [], ''
+        if not pid.name.isdecimal():
+            continue
+        identity = None
+        rss = 0
+        try:
+            # stat already contains comm, starttime and resident pages. Read
+            # the name through the last ')' as it can contain spaces and ')'.
+            with open(pid / 'stat', 'rb') as stream:
+                head, fields = stream.read().rsplit(b') ', 1)
+            name = head.split(b'(', 1)[1].decode(errors='replace')
+            values = fields.split(None, 22)
+            rss = int(values[21]) * page_size
+            try:
+                identity = actions.Process(int(pid.name), int(values[19]), os.readlink(pid / 'exe'))
+            except OSError:
+                pass
+        except (OSError, IndexError, ValueError):
+            try:
+                name = (pid / 'comm').read_text(errors='replace').rstrip('\n')
+            except OSError:
+                skipped += 1
+                continue
+        processes.append((pid, name, identity, rss, '≈RSS'))
+    if output is not None:
+        output.put(memory_snapshot(processes, skipped, preview=True))
+
+    def measure(batch):
+        measured = []
+        missed = 0
+        for pid, name, identity, _, _ in batch:
+            if stop and stop.is_set():
+                break
+            try:
+                size = proc_kib(pid / 'smaps_rollup', b'Pss:')
+                label = 'PSS'
+            except (OSError, KeyError, ValueError, IndexError):
+                try:
+                    size = proc_kib(pid / 'status', b'VmRSS:')
+                    label = '≈RSS'
+                except (OSError, KeyError, ValueError, IndexError):
+                    missed += 1
+                    continue
+            measured.append((pid, name, identity, size, label))
+        return measured, missed
+
+    # Parallelize expensive kernel page-table walks only for large workloads.
+    if len(processes) >= 8 and sum(p[3] for p in processes) >= 1024 ** 3:
+        from concurrent.futures import ThreadPoolExecutor
+        processes.sort(key=lambda p: p[3], reverse=True)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(measure, (processes[i::4] for i in range(4))))
+        measured = [row for rows, _ in results for row in rows]
+        skipped += sum(missed for _, missed in results)
+    else:
+        measured, missed = measure(processes)
+        skipped += missed
+    snapshot = memory_snapshot(measured, skipped)
+    return snapshot.items, snapshot.note
+
+
+DISK_HELPER = Path(__file__).with_name('usage-disk')
+
+
+def disk_record(path, record, native):
+    if native:
+        size, dev, ino, sec, ns, mode, mtime, raw = record.split(b'\t', 7)
+        mode = int(mode)
+        identity = int(dev), int(ino), int(sec) * 10**9 + int(ns), mode
+        name = os.fsdecode(raw)
+        mtime = int(mtime)
+    else:
+        size, _, raw = record.partition(b'\t')
+        entry = os.fsdecode(raw)
+        if entry == str(path):
+            return None
+        try:
+            info = os.lstat(entry)
+        except OSError:
+            return None
+        mode, identity, mtime = info.st_mode, actions.file_identity(info), info.st_mtime
+        name = os.path.basename(entry)
+    directory = stat.S_ISDIR(mode)
+    kind = '目录' if directory else '链接' if stat.S_ISLNK(mode) else '文件'
+    return Item(name, int(size), kind, path / name if directory else None, identity, mtime)
 
 
 def disk_items(path, output, stop):
+    if os.access(DISK_HELPER, os.X_OK):
+        try:
+            child = subprocess.Popen([DISK_HELPER, path], stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, bufsize=0,
+                                     env=dict(os.environ, OMP_WAIT_POLICY='PASSIVE'))
+        except OSError:
+            pass
+        else:
+            note = read_disk(child, path, output, stop, True)
+            if note is not None:
+                return note
+
     # GNU du accounts for hard links once and never follows symlinks by default.
     # NUL records preserve tabs and newlines in filenames.
     command = ['du', '-ax', '-B1', '--null', '--max-depth=1', '--', str(path)]
     if shutil.which('stdbuf'):
         command[:0] = ['stdbuf', '-o0']
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0) as child:
+    child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+    return read_disk(child, path, output, stop, False)
+
+
+def read_disk(child, path, output, stop, native):
+    with child:
         pending = b''
+        eof = False
+        seen = False
         try:
             os.set_blocking(child.stdout.fileno(), False)
             while not stop.is_set():
@@ -100,40 +211,37 @@ def disk_items(path, output, stop):
                 if chunk is None:
                     continue
                 if not chunk:
+                    eof = True
                     break
                 records = (pending + chunk).split(b'\0')
                 pending = records.pop()
                 batch = []
                 for record in records:
-                    size, _, raw = record.partition(b'\t')
-                    entry = Path(os.fsdecode(raw))
-                    if entry == path:
-                        continue
-                    try:
-                        info = entry.lstat()
-                    except OSError:
-                        continue
-                    directory = stat.S_ISDIR(info.st_mode)
-                    kind = '目录' if directory else '链接' if stat.S_ISLNK(info.st_mode) else '文件'
-                    batch.append(Item(entry.name, int(size), kind, entry if directory else None,
-                                      actions.file_identity(info), info.st_mtime))
+                    item = disk_record(path, record, native)
+                    if item is not None:
+                        batch.append(item)
                 if batch:
+                    seen = True
                     output.put(batch)
         finally:
-            if child.poll() is None and stop.is_set():
+            if not eof and child.poll() is None:
                 child.terminate()
-        return '部分路径无法读取，结果不完整' if child.wait() else '扫描完成 · 同一文件系统'
+        status = child.wait()
+        if native and status and not seen and not stop.is_set():
+            # A missing runtime library or unavailable worker threads can
+            # prevent startup even when the executable exists.
+            return None
+        return '部分路径无法读取，结果不完整' if status or pending else '扫描完成 · 同一文件系统'
 
 
 def scan(target, output, stop):
     try:
         if target is None:
-            items, note = memory_items(stop=stop)
-            output.put(items)
-        else:
-            note = disk_items(target, output, stop)
-        output.put(note)
-    except (OSError, ValueError) as error:
+            items, note = memory_items(stop=stop, output=output)
+            output.put(MemorySnapshot(items, note))
+            return
+        output.put(disk_items(target, output, stop))
+    except (OSError, ValueError, RuntimeError) as error:
         output.put('读取失败 · ' + clean(str(error)))
 
 
@@ -380,7 +488,7 @@ def draw(win, attrs, styles, disk, target, items, selected, note, summary, mode,
         put(1, x + cells(label) + 1, value, TEXT, True)
         x += cells(metric) + 4
     if not note:
-        note = SPINNER[int(time.monotonic() * 10) % 10] + '  正在扫描 · 当前结果'
+        note = SPINNER[int(time.monotonic() * 10) % 10] + ('  正在扫描 · 当前结果' if disk else '  RSS 估算 · 正在读取 PSS' if items else '  正在扫描')
     put(2, 2, notice or f'{len(items)} 项  ·  {note}', GOLD if notice or '不完整' in note or '失败' in note else DIM)
     bar = min(74, w // 3) if w >= 78 else 0
     percent_end = w - 3
@@ -516,37 +624,51 @@ def panel(win, disk):
                         target = None
                     load()
             changed = False
+            current = items[selected] if selected else None
+            if items is not measured:
+                total = sum(item.size for item in items)
+                measured = items
             try:
                 while True:
                     result = output.get_nowait()
-                    if isinstance(result, str):
+                    if isinstance(result, MemorySnapshot):
+                        items, note = result.items, result.note
+                        measured = items
+                        total = sum(item.size for item in items)
+                        changed = True
+                    elif isinstance(result, str):
                         note = result
                     else:
+                        total += sum(item.size for item in result)
                         items.extend(result)
                         changed = True
             except Empty:
                 pass
             if changed:
                 hovered = None
-                current = items[selected] if selected else None
                 items.sort(key=lambda item: item.size, reverse=True)
                 if current:
-                    selected = items.index(current)
-            if changed or items is not measured:
-                total = sum(item.size for item in items)
-                measured = items
+                    if disk:
+                        selected = items.index(current)
+                    else:
+                        selected = next((i for i, item in enumerate(items) if item.name == current.name), 0)
             controls = {}
             page, tiles, top = draw(win, attrs, styles, disk, target, items, selected,
                                     note, summary, mode, hovered, total=total, start=start,
                                     notice=notice, controls=controls)
             start = list_start(selected, page, len(items), start)
             polling = not note or pending
-            win.timeout(50 if polling else -1)
-            next_poll = time.monotonic() + .05
+            # Pick up quick scans promptly, then back off for long walks.
+            interval = 8 if not items or not disk else 50
+            win.timeout(interval if polling else -1)
+            next_poll = time.monotonic() + interval / 1000
             while True:
                 key = win.getch()
                 if key == -1 and polling and output.empty() and completion.empty():
                     # Don't re-sort or repaint a stationary view between batches.
+                    if interval < 50:
+                        interval = min(50, interval * 2)
+                        win.timeout(interval)
                     if not notice:
                         try:
                             win.addstr(2, 2 + cells(f'{len(items)} 项  ·  '),
@@ -653,6 +775,11 @@ def panel(win, disk):
                     target = item.target
                     load()
                 else:
+                    if not note:
+                        # Keep the PID list stable while PSS is still pending.
+                        stop.set()
+                        output = Queue()
+                        note = 'RSS 估算 · 可能重复'
                     target = item.name
                     items = sorted(item.target, key=lambda p: p.size, reverse=True)
                     selected = start = 0

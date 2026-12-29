@@ -381,6 +381,22 @@ def update(args):
     os.execv(command[0], command + options)
 
 
+def disk_scanner():
+    """Build the optional parallel scanner, retaining du on minimal hosts."""
+    compiler = shutil.which("cc") or shutil.which("gcc")
+    if not compiler or not sys.platform.startswith("linux"):
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        binary = Path(tmp) / "usage-disk"
+        try:
+            subprocess.run([compiler, "-O2", "-fopenmp", CONFIG / "tmux/usage_disk.c",
+                            "-o", binary], check=True, stderr=subprocess.PIPE)
+            return File(XDG_CONFIG / "tmux/usage-disk", binary.read_bytes(), 0o755)
+        except (OSError, subprocess.CalledProcessError):
+            ui.status("!", "无法编译磁盘扫描器，保留现有扫描器或使用 GNU du")
+            return None
+
+
 def apply(args):
     changes = []
     files = config_files(args.headless, args.tabby_modules, args.tudo_official)
@@ -388,6 +404,9 @@ def apply(args):
                 XDG_CONFIG / "tmux/shortcuts.py", XDG_CONFIG / "tmux/keyapps.py"}
     if args.only == "kael":
         files = [file for file in files if file.target in handbook]
+    elif args.only == "tmux-usage":
+        targets = {XDG_CONFIG / "tmux" / name for name in ("usage.py", "usage_actions.py")}
+        files = [file for file in files if file.target in targets]
     elif args.only == "codex-sessions":
         targets = handbook | {XDG_CONFIG / "tmux" / name for name in
                               ("status.py", "status.conf", "monitor.py", "usage.py", "usage_actions.py", "codex_sessions.py",
@@ -434,6 +453,10 @@ def apply(args):
         files = [file for file in files if file.target in targets]
         if not args.headless and (hotkeys := completion_hotkeys()):
             files.append(hotkeys)
+    if any(file.target == XDG_CONFIG / "tmux/usage.py" for file in files):
+        scanner = disk_scanner()
+        if scanner:
+            files.append(scanner)
     profile = previous_deployment()
     known = profile["files"]
     for new in files:
@@ -718,7 +741,7 @@ def main():
     parser.add_argument("--force", action="store_true", help="回滚时允许覆盖后来修改过的配置")
     parser.add_argument("--tabby-modules", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tudo-official", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--only", choices=("codex-sessions", "tmux-sessionx", "completion", "blink-icons", "shortcuts", "kael", "file-drop", "path-links"),
+    parser.add_argument("--only", choices=("tmux-usage", "codex-sessions", "tmux-sessionx", "completion", "blink-icons", "shortcuts", "kael", "file-drop", "path-links"),
                         help="仅部署指定组件及其配置")
     parser.add_argument("--incremental", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--bootstrap", action="store_true", help=argparse.SUPPRESS)

@@ -1,3 +1,6 @@
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from queue import Queue
@@ -26,6 +29,81 @@ class UsageTests(TestCase):
             self.assertEqual(items[0].size, 180 * 1024)
             self.assertEqual(len(items[0].target), 3)
             self.assertIn('1 个进程按 RSS', note)
+
+    def test_rss_preview_and_final_identity(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pid = root / '123'
+            pid.mkdir()
+            (pid / 'stat').write_text('123 (some ) name) S ' + '0 ' * 18 + '42 0 10\n')
+            (pid / 'exe').symlink_to('/opt/bin/worker')
+            (pid / 'smaps_rollup').write_text('SwapPss: 99 kB\nPss: 7 kB\n')
+            queue = Queue()
+            items, note = usage.memory_items(root, output=queue)
+            preview = queue.get_nowait()
+            self.assertFalse(preview.note)
+            self.assertEqual(preview.items[0].size, 10 * os.sysconf('SC_PAGE_SIZE'))
+            self.assertEqual(preview.items[0].target[0].detail, '≈RSS')
+            self.assertEqual(items[0].name, 'worker')
+            self.assertEqual(items[0].size, 7 * 1024)
+            process = items[0].target[0]
+            self.assertEqual(process.identity, usage.actions.Process(123, 42, '/opt/bin/worker'))
+            self.assertEqual(process.name, 'PID 123  some ) name')
+            self.assertIn('PSS', note)
+
+    def test_parallel_memory_and_cancellation(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for n in range(20):
+                pid = root / str(n)
+                pid.mkdir()
+                (pid / 'stat').write_text(f'{n} (worker) S ' + '0 ' * 20 + '65536\n')
+                (pid / 'smaps_rollup').write_text(f'Pss: {n + 1} kB\n')
+            items, _ = usage.memory_items(root)
+            self.assertEqual(items[0].size, 210 * 1024)
+            stop = Event()
+            stop.set()
+            self.assertEqual(usage.memory_items(root, stop), ([], ''))
+
+    def test_parallel_disk_matches_du(self):
+        compiler = shutil.which('gcc') or shutil.which('cc')
+        if not compiler or not sys.platform.startswith('linux'):
+            self.skipTest('Linux and OpenMP required')
+        with TemporaryDirectory() as tmp:
+            helper = Path(tmp) / 'usage-disk'
+            source = Path(usage.__file__).with_name('usage_disk.c')
+            subprocess.run([compiler, '-O2', '-fopenmp', source, '-o', helper], check=True)
+            root = Path(tmp) / 'tree'
+            root.mkdir()
+            data = root / 'a\tb\nc'
+            data.write_bytes(b'x' * 8192)
+            (root / 'loop').symlink_to(root)
+            (root / '.hidden').touch()
+            for i in range(16):
+                folder = root / str(i)
+                nested = folder / 'inner'
+                nested.mkdir(parents=True)
+                file = nested / 'file'
+                file.write_bytes(b'abc')
+                (folder / 'alias').hardlink_to(file)
+
+            def collect(binary):
+                output = Queue()
+                with patch.object(usage, 'DISK_HELPER', binary):
+                    self.assertIn('完成', usage.disk_items(root, output, Event()))
+                return {row.name: row for batch in output.queue for row in batch}
+
+            reference = collect(Path('/bin/false'))
+            with patch.object(usage.os, 'lstat', side_effect=AssertionError('extra stat')):
+                rows = collect(helper)
+            self.assertEqual(rows.keys(), reference.keys())
+            for name, row in rows.items():
+                expected = reference[name]
+                self.assertEqual((row.size, row.target, row.identity, row.detail),
+                                 (expected.size, expected.target, expected.identity, expected.detail))
+            (root / '1' / 'shared').hardlink_to(root / '2' / 'inner' / 'file')
+            self.assertEqual(sum(r.size for r in collect(helper).values()),
+                             sum(r.size for r in collect(Path('/missing')).values()))
 
     def test_disk_counts_blocks_once_without_following_links(self):
         with TemporaryDirectory() as tmp:
@@ -124,9 +202,7 @@ class UsageTests(TestCase):
         self.assertEqual(usage.list_start(3, 10, 5, 48), 0)
 
     def test_signal_checks_identity_and_only_signals_test_child(self):
-        import os
         import signal
-        import subprocess
         from dataclasses import replace
         if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
             self.skipTest('Linux pidfd support needed')
@@ -147,8 +223,6 @@ class UsageTests(TestCase):
                         child.terminate()
 
     def test_trash_stale_file_directory_and_symlink(self):
-        import os
-        import shutil
         if not shutil.which('gio'):
             self.skipTest('gio not installed')
         actions = usage.actions
