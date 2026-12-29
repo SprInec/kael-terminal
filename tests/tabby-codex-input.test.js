@@ -754,3 +754,49 @@ test('selected text keeps its highlight while trailing padding follows the Codex
         }
     }
 });
+
+test('a left drop preview preserves the exposed history, input and rule on single-row paints', () => {
+    const edge = { edges: [null, null, { mask: 13 }], codexLeft: true };
+    for (const [composer, message] of [[input, history], [0x323232, 0x3c3c3c]]) {
+        for (const fill of ['#203523', '#182d41', '#392a20']) {
+            const cut = { edges: [null, null, { mask: 13, fill }] };
+            const rows = [[message, '文'], [message, ' '], [0], [composer], [composer], [composer]];
+            const line = new Map([[2, cut], [63, edge]]);
+            const paint = y => render(rows, false, [y], undefined, new Map([[y, line]]));
+            assert.deepEqual(paint(0), { fills: [], lines: [[tint, 30, 0, 600, 24]] });
+            assert.deepEqual(paint(1), { fills: [], lines: [[tint, 30, 24, 600, 24]] });
+            assert.deepEqual(paint(3), { fills: [], lines: [] });
+            assert.deepEqual(paint(4), { fills: [], lines: [] });
+            assert.deepEqual(paint(5), { fills: [], lines: [[35, 130, 590, 1]] });
+            line.set(2, { edges: [{ mask: 1, fill }, null, null] });
+            assert.deepEqual(paint(0).fills, []);
+            line.set(2, { edges: [null, null, { mask: 14, fill }] });
+            assert.deepEqual(paint(0).fills, [0]);
+            line.set(2, edge);
+            assert.deepEqual(paint(3).fills, [3]);
+        }
+    }
+});
+
+test('a drop cutting a wide glyph only restores short runs up to the first Codex divider', () => {
+    const cut = { edges: [null, null, { mask: 13, fill: '#203523' }] };
+    const side = { edges: [null, null, { mask: 13 }], codexLeft: true };
+    const edges = new Map([[36, cut], [73, side]]);
+    const native = [], painted = [];
+    const ctx = { fillStyle: '#3c3c3c', save() {}, restore() {}, fillRect: (...args) => painted.push(args) };
+    const layer = { _ctx: ctx, _fillCells: (...args) => native.push(args) };
+    const line = { translateToString: () => '文', getCell: (x, cell) => Object.assign(cell, {
+        isInverse: () => false, isBgDefault: () => x === 37, isBgRGB: () => x >= 38 && x < 50,
+        getBgColor: () => 0x3c3c3c, getChars: () => x === 37 ? ' ' : '文', isFgRGB: () => false,
+    }) };
+    const buffer = { viewportY: 0, getNullCell: () => ({}), getLine: () => line };
+    const term = { rows: 1, cols: 90, buffer: { active: buffer } };
+    const draw = () => withCodexInput(term, layer, { device: { cell: { width: 8, height: 25 } } },
+        () => { ctx.fillStyle = '#3c3c3c'; layer._fillCells(38, 0, 12, 1); },
+        undefined, new Map(), x => edges.get(x));
+    draw();
+    assert.deepEqual(painted, [[304, 0, 96, 25]]);
+    edges.set(55, { ...side, codexLeft: false });
+    draw();
+    assert.deepEqual(native, [[38, 0, 12, 1]]);
+});

@@ -2521,7 +2521,7 @@ index 2ec40fa..149203e 100644
  
 +	/* Direct tty writes and terminal scrolling bypass per-client spans.
 +	 * Coalesce them into one scene redraw for this client only. */
-+	if (c->prefix_hint_visible || c->preview_visible) {
++	if (c->prefix_hint_visible || c->preview_visible || c->drop >= DROP_GUIDE) {
 +		c->flags |= CLIENT_REDRAWWINDOW;
 +		return (0);
 +	}
@@ -3337,3 +3337,625 @@ index 0333894..b266e6d 100644
  	for (side = 0; side < REDRAW_FRAME_SIDES; side++) {
  		*p++ = ';';
  		if (mask[side] == 0)
+--- a/tmux.h
++++ b/tmux.h
+@@ -1800,6 +1800,7 @@
+ 	struct colour_palette	*palette;
+ 	u_int			 dim;
+ 	struct hyperlinks	*hyperlinks;
++	int			 drop_bg; /* Client-local drag preview. */
+ };
+ 
+ /* Client terminal. */
+@@ -2263,6 +2264,11 @@
+ };
+ 
+ /* Client connection. */
++enum pane_drop {
++	DROP_NONE, DROP_CANCEL, DROP_GUIDE, DROP_SWAP,
++	DROP_LEFT, DROP_RIGHT, DROP_TOP, DROP_BOTTOM
++};
++
+ struct client {
+ 	const char		*name;
+ 	struct tmuxpeer		*peer;
+@@ -2333,6 +2339,9 @@
+ 	struct event		 click_timer;
+ 	int			 click_loc;
+ 	int			 click_wp;
++	u_int			 title_drag; /* Source pane ID plus one. */
++	u_int			 drop_id;
++	enum pane_drop		 drop;
+ 
+ 	struct event		 exit_timer;
+ 	u_int			 click_button;
+@@ -3982,6 +3991,8 @@
+ void		 layout_apply_pane_border_type(struct window *,
+ 		    struct layout_cell *, struct layout_cell *, int *, int *,
+ 		    u_int *, u_int *);
++int		 layout_preview_move(struct window_pane *, struct window_pane *,
++		     enum pane_drop, struct layout_geometry *);
+ void		 layout_fix_offsets(struct window *);
+ int		 layout_fix_panes(struct window *, struct window_pane *);
+ void		 layout_resize_adjust(struct window *, struct layout_cell *,
+--- a/window-border.c
++++ b/window-border.c
+@@ -954,6 +954,9 @@
+ 	ft = format_create(c, NULL, FORMAT_PANE|wp->id, FORMAT_STATUS);
+ 	format_defaults(ft, c, c->session, c->session->curw, wp);
+ 
++	/* Older servers interpret user ranges as status control zero. */
++	if (!window_pane_is_floating(wp))
++		format_add(ft, "pane_title_drag", "#[range=user|title]");
+ 	fmt = options_get_string(wp->options, "pane-border-format");
+ 	expanded = format_expand_time(ft, fmt);
+ 
+--- a/server-client.c
++++ b/server-client.c
+@@ -1063,6 +1063,80 @@
+ 	free(line);
+ }
+ 
++/* Recheck both panes at release. Other clients can change the layout. */
++static void
++server_client_title_drag(struct client *c, struct mouse_event *m, int release)
++{
++	static const char *commands[] = {
++		/* swap-pane focuses its target, so reverse the arguments. */
++		[DROP_SWAP] = "swap-pane -t %%%u -s %%%u",
++		[DROP_LEFT] = "move-pane -hb -s %%%u -t %%%u",
++		[DROP_RIGHT] = "move-pane -h -s %%%u -t %%%u",
++		[DROP_TOP] = "move-pane -vb -s %%%u -t %%%u",
++		[DROP_BOTTOM] = "move-pane -v -s %%%u -t %%%u"
++	};
++	struct window		*w = c->session->curw->window;
++	struct window_pane	*src, *dst = NULL;
++	u_int			 x = m->x, y = m->y, ox, oy, sx, sy;
++	double			 left, top, horizontal, vertical;
++	enum pane_drop		 drop = DROP_NONE;
++	char			 buf[128];
++
++	src = window_pane_find_by_id(c->title_drag - 1);
++	if (c->drop == DROP_CANCEL || src == NULL || src->window != w ||
++	    w->modal != NULL || (w->flags & WINDOW_ZOOMED) ||
++	    window_pane_is_floating(src) || !window_pane_is_visible(src))
++		goto finish;
++
++	tty_window_offset(&c->tty, &ox, &oy, &sx, &sy);
++	if (m->statusat == 0)
++		y -= m->statuslines;
++	if (m->sideat == 0)
++		x -= m->sidewidth;
++	if (x >= sx || y >= sy)
++		goto finish;
++	x += ox;
++	y += oy;
++	dst = window_get_active_at(w, x, y);
++	if (dst == NULL || window_pane_is_floating(dst))
++		goto finish;
++	if (dst == src) {
++		drop = DROP_GUIDE;
++		goto finish;
++	}
++
++	/* Compare distances in pane-relative units, including the frame. */
++	left = (x + 0.5 - dst->xoff) / dst->sx;
++	top = (y + 0.5 - dst->yoff) / dst->sy;
++	horizontal = left < 0.5 ? left : 1 - left;
++	vertical = top < 0.5 ? top : 1 - top;
++	if (horizontal >= 0.25 && vertical >= 0.25)
++		drop = DROP_SWAP;
++	else if (horizontal < vertical)
++		drop = left < 0.5 ? DROP_LEFT : DROP_RIGHT;
++	else
++		drop = top < 0.5 ? DROP_TOP : DROP_BOTTOM;
++
++finish:
++	if (release && drop >= DROP_SWAP &&
++	    (drop == DROP_SWAP || layout_split_check_space(dst, dst->layout_cell,
++	    drop == DROP_LEFT || drop == DROP_RIGHT ?
++	    LAYOUT_LEFTRIGHT : LAYOUT_TOPBOTTOM))) {
++		snprintf(buf, sizeof buf, commands[drop], src->id, dst->id);
++		cmd_parse_and_append(buf, NULL, c, NULL, NULL);
++	}
++	if (release) {
++		c->title_drag = 0;
++		drop = DROP_NONE;
++	} else if (c->drop == DROP_CANCEL)
++		return;
++	if (drop == c->drop && (drop == DROP_NONE || dst->id == c->drop_id))
++		return;
++	c->drop = drop;
++	c->drop_id = dst == NULL ? 0 : dst->id;
++	server_redraw_client(c);
++}
++
+ /* Check for mouse keys. */
+ static key_code
+ server_client_check_mouse(struct client *c, struct key_event *event)
+@@ -1178,6 +1252,15 @@
+ 
+ 	if (server_client_check_mouse_status(c, m, type, x, y, &loc) != 0)
+ 		return (KEYC_UNKNOWN);
++	if (c->title_drag != 0) {
++		if (type == KEYC_TYPE_MOUSEDRAG || type == KEYC_TYPE_MOUSEUP) {
++			server_client_title_drag(c, m, type == KEYC_TYPE_MOUSEUP);
++			return (KEYC_UNKNOWN);
++		}
++		c->title_drag = 0;
++		c->drop = DROP_NONE;
++		server_redraw_client(c);
++	}
+ 	if (type == KEYC_TYPE_MOUSEMOVE && w->modal == NULL &&
+ 	    server_client_previews_enabled(s->options) && m->statusat >= 0 &&
+ 	    y == (u_int)m->statusat && loc >= KEYC_MOUSE_LOCATION_CONTROL0 &&
+@@ -1281,7 +1364,21 @@
+ 				    wp->id);
+ 			} else if (loc == KEYC_MOUSE_LOCATION_BORDER) {
+ 				sr = window_pane_status_get_range(wp, px, py);
+-				if (sr != NULL) {
++				if (sr != NULL && sr->type == STYLE_RANGE_USER &&
++				    strcmp(sr->string, "title") == 0) {
++					if (type == KEYC_TYPE_MOUSEDRAG &&
++					    !c->tty.mouse_drag_flag &&
++					    b == MOUSE_BUTTON_1 &&
++					    !window_pane_is_floating(wp) &&
++					    options_get_number(s->options, "mouse")) {
++						/* A pending double click must not end this drag. */
++						evtimer_del(&c->click_timer);
++						c->flags &= ~(CLIENT_DOUBLECLICK|CLIENT_TRIPLECLICK);
++						c->title_drag = wp->id + 1;
++						server_client_title_drag(c, m, 0);
++						return (KEYC_UNKNOWN);
++					}
++				} else if (sr != NULL) {
+ 					n = sr->argument;
+ 					loc = KEYC_MOUSE_LOCATION_CONTROL0 + n;
+ 				}
+@@ -1990,6 +2087,12 @@
+ 	 * they need to be processed immediately rather than queued.
+ 	 */
+ 	if (~c->flags & CLIENT_READONLY) {
++		if (c->title_drag != 0 && event->key == '\033') {
++			/* Swallow the rest of this gesture until button-up. */
++			c->drop = DROP_CANCEL;
++			server_redraw_client(c);
++			return (0);
++		}
+ 		if (c->message_string != NULL) {
+ 			if (c->message_ignore_keys)
+ 				return (0);
+@@ -2533,7 +2636,7 @@
+ 	if (prompt)
+ 		mode &= ~MODE_BRACKETPASTE;
+ 
+-	if (c->prefix_hint_visible)
++	if (c->prefix_hint_visible || c->drop >= DROP_GUIDE)
+ 		mode &= ~MODE_CURSOR;
+ 
+ 	/* Set the terminal mode and reset attributes. */
+--- a/layout.c
++++ b/layout.c
+@@ -1808,6 +1808,65 @@
+ 	return (lcnew);
+ }
+ 
++/* Only copy geometry. No cell in this tree may own a live pane. */
++static struct layout_cell *
++layout_preview_copy(struct layout_cell *lc, struct layout_cell *parent,
++    struct layout_cell **from, struct layout_cell **to)
++{
++	struct layout_cell *copy, *child, *item;
++
++	copy = layout_create_cell(parent);
++	copy->type = lc->type;
++	copy->flags = lc->flags;
++	copy->g = lc->g;
++	if (lc == *from)
++		*from = copy;
++	if (lc == *to)
++		*to = copy;
++	TAILQ_FOREACH(child, &lc->cells, entry) {
++		item = layout_preview_copy(child, copy, from, to);
++		TAILQ_INSERT_TAIL(&copy->cells, item, entry);
++	}
++	return (copy);
++}
++
++/* Simulate move-pane's split then close, including reclaimed source space. */
++int
++layout_preview_move(struct window_pane *src, struct window_pane *dst,
++    enum pane_drop drop, struct layout_geometry *g)
++{
++	struct layout_cell *from = src->layout_cell, *to = dst->layout_cell;
++	struct layout_cell *added;
++	struct window w = *dst->window;
++	struct window_pane pane = *dst;
++	enum layout_type type;
++	int flags, ok;
++
++	type = drop == DROP_LEFT || drop == DROP_RIGHT ?
++	    LAYOUT_LEFTRIGHT : LAYOUT_TOPBOTTOM;
++	flags = drop == DROP_LEFT || drop == DROP_TOP ? SPAWN_BEFORE : 0;
++	w.layout_root = layout_preview_copy(w.layout_root, NULL, &from, &to);
++	if (from == src->layout_cell || to == dst->layout_cell) {
++		layout_free_cell(w.layout_root, 0);
++		return (0);
++	}
++	pane.window = &w;
++	pane.layout_cell = to;
++	added = layout_split_pane(&pane, type, -1, flags);
++	ok = added != NULL;
++	if (ok) {
++		layout_destroy_cell(&w, from, &w.layout_root);
++		layout_fix_offsets(&w);
++		/* Return the same interior as layout_fix_panes, including any
++		 * reserved scrollbar columns. Separators lie outside the cell. */
++		*g = added->g;
++		layout_apply_pane_border_type(&w, w.layout_root, added,
++		    &g->xoff, &g->yoff, &g->sx, &g->sy);
++	}
++	layout_free_cell(w.layout_root, 0);
++	return (ok);
++}
++
+ /*
+  * Creates a cell for a new floating pane. This must be followed by
+  * layout_assign_pane before much else happens!
+--- a/screen-redraw.c
++++ b/screen-redraw.c
+@@ -111,6 +111,8 @@
+ #define REDRAW_START_ISOLATE "\342\201\246"
+ #define REDRAW_END_ISOLATE "\342\201\251"
+ 
++/* OSC 7757 only. Preserve the RGB bits for older canvas renderers. */
++#define REDRAW_DROP_EDGE 0x08000000
+ #define REDRAW_FRAME_FLOATING 0x4
+ #define REDRAW_CODEX_LEFT 0x8
+ #define REDRAW_CODEX_RIGHT 0x10
+@@ -140,6 +142,7 @@
+ 			/* Position of span inside the pane. */
+ 			u_int			 px;
+ 			u_int			 py;
++			int			 tint;
+ 		} p; /* pane */
+ 
+ 		struct {
+@@ -198,6 +201,7 @@
+ 			/* Position of span inside the menu. */
+ 			u_int			 px;
+ 			u_int			 py;
++			int			 accent; /* Drag outline, or zero. */
+ 		} m; /* menu */
+ 	};
+ };
+@@ -219,6 +223,8 @@
+ 
+ /* A scene representing all the spans on the client. */
+ struct redraw_scene {
++	enum pane_drop		 drop;
++	u_int			 drop_id;
+ 	u_int			 resource_generation;
+ 	u_int			 preview;
+ 	int			 prefix_hint;
+@@ -1008,7 +1014,8 @@
+ 
+ 	if (ad->type != bd->type)
+ 		return (0);
+-	if (ad->type == REDRAW_SPAN_BORDER || ad->type == REDRAW_SPAN_STATUS) {
++	if (ad->type == REDRAW_SPAN_BORDER || ad->type == REDRAW_SPAN_STATUS ||
++	    ad->type == REDRAW_SPAN_MENU) {
+ 		for (side = 0; side < REDRAW_FRAME_SIDES; side++) {
+ 			if (ad->frame[side].wp != bd->frame[side].wp ||
+ 			    ad->frame[side].mask != bd->frame[side].mask)
+@@ -1018,7 +1025,7 @@
+ 
+ 	switch (ad->type) {
+ 	case REDRAW_SPAN_PANE:
+-		if (ad->p.wp != bd->p.wp ||
++		if (ad->p.wp != bd->p.wp || ad->p.tint != bd->p.tint ||
+ 		    ad->p.py != bd->p.py ||
+ 		    ad->p.px + 1 != bd->p.px)
+ 			return (0);
+@@ -1095,6 +1102,191 @@
+ 	redraw_mark_two_pane_colours(bctx);
+ }
+ 
++/*
++ * Use the same OSC 7757 edge masks as a real pane. A compact separator
++ * also carries the neighbouring pane's independent stroke.
++ */
++static void
++redraw_drop_edge(struct redraw_span_data *data, u_int px, u_int py,
++    u_int sx, u_int sy, int accent, struct redraw_frame_edge *previous)
++{
++	int side, mask;
++
++	if (py == 0 || py + 1 == sy) {
++		side = py == 0 ? REDRAW_FRAME_LOWER : REDRAW_FRAME_UPPER;
++		mask = (px > 0 ? REDRAW_BORDER_L : 0) |
++		    (px + 1 < sx ? REDRAW_BORDER_R : 0);
++		data->frame[py == 0 ? REDRAW_FRAME_UPPER :
++		    REDRAW_FRAME_LOWER] = *previous;
++	} else if (px == 0 || px + 1 == sx) {
++		side = REDRAW_FRAME_VERTICAL;
++		mask = REDRAW_BORDER_U|REDRAW_BORDER_D|
++		    (px == 0 ? REDRAW_BORDER_R : REDRAW_BORDER_L);
++	} else
++		return;
++	data->frame[side].mask = mask;
++	data->m.accent = accent;
++}
++
++/* Paint only the outline and label over the live pane spans. */
++static void
++redraw_drop_hint(struct redraw_build_ctx *bctx, struct redraw_scene *scene)
++{
++	static const char *icons[] = {
++		[DROP_GUIDE] = "↗", [DROP_SWAP] = "⇄",
++		[DROP_LEFT] = "◀", [DROP_RIGHT] = "▶",
++		[DROP_TOP] = "▲", [DROP_BOTTOM] = "▼"
++	};
++	static const char *actions[] = {
++		[DROP_GUIDE] = "拖到另一窗格", [DROP_SWAP] = "交换位置",
++		[DROP_LEFT] = "左侧", [DROP_RIGHT] = "右侧",
++		[DROP_TOP] = "上方", [DROP_BOTTOM] = "下方"
++	};
++	struct client *c = bctx->c;
++	struct window_pane *src, *dst;
++	struct layout_geometry g;
++	struct screen_write_ctx ctx;
++	struct grid_cell gc = grid_default_cell;
++	struct redraw_build_cell *bc;
++	struct redraw_frame_edge previous;
++	enum pane_drop drop = c->drop;
++	char label[128];
++	const char *icon, *action;
++	u_int badge, padding;
++	const char *tip = " 松开确认  ·  Esc 取消 ";
++	u_int a, b, px, py, sx, sy, mid, width, help, start, len;
++	int left, top, right, bottom;
++	int frame, accent, bg, small = 0;
++
++	src = window_pane_find_by_id(c->title_drag - 1);
++	dst = window_pane_find_by_id(c->drop_id);
++	if (src == NULL || dst == NULL || src->window != bctx->w ||
++	    dst->window != bctx->w || !window_pane_is_visible(src) ||
++	    !window_pane_is_visible(dst) || window_pane_is_floating(src) ||
++	    window_pane_is_floating(dst) || bctx->w->modal != NULL ||
++	    (bctx->w->flags & WINDOW_ZOOMED))
++		return;
++
++	window_pane_index(src, &a);
++	window_pane_index(dst, &b);
++	g = dst->layout_cell->g;
++	layout_apply_pane_border_type(bctx->w, bctx->w->layout_root,
++	    dst->layout_cell, &g.xoff, &g.yoff, &g.sx, &g.sy);
++	if (drop > DROP_SWAP && !layout_preview_move(src, dst, drop, &g))
++		small = 1;
++	/* Match redraw_mark_pane_borders, including the separator above
++	 * a lower pane in compact mode and the right and bottom dividers. */
++	left = g.xoff - 1 - (int)bctx->ox;
++	top = g.yoff - 1 - (int)bctx->oy;
++	right = left + (int)g.sx + 1;
++	bottom = top + (int)g.sy + 1;
++	if (right < 0 || bottom < 0 || left >= (int)bctx->sx ||
++	    top >= (int)bctx->sy)
++		return;
++
++	/* Keep one offscreen cell on clipped sides. Cropping the box after
++	 * drawing avoids inventing a corner at the edge of the viewport. */
++	if (left < -1)
++		left = -1;
++	if (top < -1)
++		top = -1;
++	if (right > (int)bctx->sx)
++		right = bctx->sx;
++	if (bottom > (int)bctx->sy)
++		bottom = bctx->sy;
++	sx = right - left + 1;
++	sy = bottom - top + 1;
++
++	frame = drop != DROP_GUIDE && sx >= 3 && sy >= 3;
++	accent = colour_fromstring(small ? "#ffb477" :
++	    drop == DROP_SWAP ? "#84ceff" : "#b1e969");
++	bg = colour_fromstring(small ? "#392a20" :
++	    drop == DROP_SWAP ? "#182d41" : "#203523");
++	icon = small ? "×" : icons[drop];
++	action = small ? "空间不足" : actions[drop];
++	if (small)
++		snprintf(label, sizeof label, " %s ", action);
++	else if (drop == DROP_GUIDE)
++		snprintf(label, sizeof label, " %s  ·  边缘分屏  /  中央交换 ", action);
++	else if (drop == DROP_SWAP)
++		snprintf(label, sizeof label, " %u 与 %u %s ", a, b, action);
++	else
++		snprintf(label, sizeof label, " %u 移到 %u %s ", a, b, action);
++
++	/* Reserve the two side strokes before fitting the arrow badge. */
++	badge = utf8_cstrwidth(icon);
++	padding = badge + 4 <= sx ? 1 : 0;
++	badge += 2 * padding;
++	if (badge + utf8_cstrwidth(label) + 2 > sx)
++		snprintf(label, sizeof label, " %s ", action);
++	if (badge + utf8_cstrwidth(label) + 2 > sx)
++		*label = '\0';
++	len = badge + utf8_cstrwidth(label);
++	if (len > sx)
++		return;
++	help = utf8_cstrwidth(tip);
++	if (help + 2 > sx || sy < 6 || small || !frame)
++		help = 0;
++	mid = (sy - (help != 0)) / 2;
++
++	scene->hint = xcalloc(1, sizeof *scene->hint);
++	screen_init(scene->hint, sx, sy, 0);
++	screen_write_start(&ctx, scene->hint);
++	/* A border stroke occupies only part of its cell. Keep the cell
++	 * transparent and let Tabby fill up to the inner edge in pixels. */
++	gc.fg = accent;
++	if (frame)
++		screen_write_box(&ctx, sx, sy, BOX_LINES_ROUNDED, &gc, NULL);
++	gc.bg = bg;
++	if (help != 0) {
++		screen_write_cursormove(&ctx, (sx - help) / 2, mid + 1, 0);
++		screen_write_puts(&ctx, &gc, "%s", tip);
++	}
++	gc.fg = colour_fromstring("#101c18");
++	gc.bg = accent;
++	/* Only the padded variant has space for Tabby's vector icon. */
++	gc.attr = padding ? GRID_ATTR_BRIGHT : 0;
++	screen_write_cursormove(&ctx, (sx - len) / 2, mid, 0);
++	screen_write_puts(&ctx, &gc, padding ? " %s " : "%s", icon);
++	if (*label != '\0') {
++		gc.attr = GRID_ATTR_BRIGHT;
++		gc.fg = accent;
++		gc.bg = bg;
++		screen_write_puts(&ctx, &gc, "%s", label);
++	}
++	screen_write_stop(&ctx);
++
++	gc = grid_default_cell;
++	gc.bg = bg;
++	for (py = (top < 0); py < sy && top + py < bctx->sy; py++) {
++		width = py == mid ? len : py == mid + 1 ? help : 0;
++		start = (sx - width) / 2;
++		for (px = (left < 0); px < sx && left + px < bctx->sx; px++) {
++			bc = redraw_get_build_cell(bctx, left + px, top + py);
++			if (!(frame && (px == 0 || py == 0 || px + 1 == sx ||
++			    py + 1 == sy)) && !(px >= start && px < start + width)) {
++				if (frame && bc->data.type == REDRAW_SPAN_PANE &&
++				    !window_pane_is_floating(bc->data.p.wp))
++					bc->data.p.tint = bg;
++				/* Hide the obsolete dividers inside the new frame. */
++				if (!frame || (bc->data.type != REDRAW_SPAN_BORDER &&
++				    bc->data.type != REDRAW_SPAN_STATUS))
++					continue;
++				grid_view_set_cell(scene->hint->grid, px, py, &gc);
++			}
++			previous = bc->data.frame[py == 0 ? REDRAW_FRAME_UPPER :
++			    REDRAW_FRAME_LOWER];
++			memset(bc, 0, sizeof *bc);
++			bc->data.type = REDRAW_SPAN_MENU;
++			if (frame && bctx->compact)
++				redraw_drop_edge(&bc->data, px, py, sx, sy,
++				    accent, &previous);
++			bc->data.m.px = px;
++			bc->data.m.py = py;
++		}
++	}
++}
++
+ /* A client-local, noninteractive menu. The prefix key table owns input. */
+ static void
+ redraw_client_hint(struct redraw_build_ctx *bctx, struct redraw_scene *scene)
+@@ -1115,6 +1307,12 @@
+ 	scene->resource_generation = c->resource_generation;
+ 	scene->preview = c->preview_visible;
+ 	scene->prefix_hint = c->prefix_hint_visible;
++	scene->drop = c->drop;
++	scene->drop_id = c->drop_id;
++	if (c->drop >= DROP_GUIDE) {
++		redraw_drop_hint(bctx, scene);
++		return;
++	}
+ 	if (scene->preview && !scene->prefix_hint && bctx->sx >= 22 &&
+ 	    bctx->sy >= 6 && bctx->w->modal == NULL) {
+ 		if (scene->preview >= PREVIEW_FIRST_RESOURCE) {
+@@ -1538,6 +1736,8 @@
+ 		reason = "resource sample changed";
+ 	else if (scene->preview != c->preview_visible)
+ 		reason = "window preview changed";
++	else if (scene->drop != c->drop || scene->drop_id != c->drop_id)
++		reason = "pane drop changed";
+ 	else if (scene->prefix_hint != c->prefix_hint_visible)
+ 		reason = "prefix hint changed";
+ 	else if (scene->w != w)
+@@ -1572,6 +1772,9 @@
+ 	u_int			 px, py;
+ 
+ 	tty_default_colours(&defaults, wp, &style_ctx.dim);
++	style_ctx.drop_bg = span->data.p.tint;
++	if (style_ctx.drop_bg != 0)
++		defaults.bg = style_ctx.drop_bg;
+ 	style_ctx.defaults = &defaults;
+ 	style_ctx.palette = &wp->palette;
+ 	style_ctx.hyperlinks = s->hyperlinks;
+@@ -1920,6 +2123,11 @@
+ 
+ 	for (side = 0; side < REDRAW_FRAME_SIDES; side++) {
+ 		wp = data->frame[side].wp;
++		if (data->type == REDRAW_SPAN_MENU && wp == NULL) {
++			mask[side] = data->frame[side].mask;
++			have_edge |= mask[side] != 0;
++			continue;
++		}
+ 		if (wp == NULL || (dctx->border_type == PANE_BORDER_TYPE_SEPARATE_ACTIVE &&
+ 		    wp != dctx->active))
+ 			continue;
+@@ -1946,6 +2154,8 @@
+ 	if (data->type == REDRAW_SPAN_STATUS)
+ 		mode = window_pane_get_pane_status(data->st.wp) ==
+ 		    PANE_STATUS_TOP ? 1 : 3; /* Top or bottom title. */
++	else if (data->type == REDRAW_SPAN_MENU)
++		mode = mask[REDRAW_FRAME_LOWER] != 0 ? 1 : 0;
+ 	else if (data->b.flags & REDRAW_BORDER_IS_ARROW)
+ 		mode = 2; /* Keep the indicator. */
+ 
+@@ -1955,7 +2165,8 @@
+ 		wy -= dctx->status_lines;
+ 
+ 	/* A divider can border two different foreground applications. */
+-	if (mask[REDRAW_FRAME_VERTICAL] && wy >= 0 &&
++	if (data->type != REDRAW_SPAN_MENU && mask[REDRAW_FRAME_VERTICAL] &&
++	    wy >= 0 &&
+ 	    options_get(c->session->options, "@kael-codex-path-helper") != NULL) {
+ 		if (wx > 0) {
+ 			wp = window_get_active_at(dctx->scene->w, wx - 1, wy);
+@@ -1978,6 +2189,11 @@
+ 			continue;
+ 		p += xsnprintf(p, 4, "%x:", mask[side]);
+ 		wp = data->frame[side].wp;
++		if (data->type == REDRAW_SPAN_MENU && wp == NULL) {
++			p += xsnprintf(p, 9, "%08x",
++			    (u_int)data->m.accent | REDRAW_DROP_EDGE);
++			continue;
++		}
+ 		window_pane_get_border_style(wp, c, &gc);
+ 		if (wp == dctx->marked)
+ 			gc.attr ^= GRID_ATTR_REVERSE;
+@@ -2045,7 +2261,8 @@
+ 		break;
+ 	}
+ 	if ((dctx->flags & REDRAW_TABBY_FRAME) &&
+-	    (type == REDRAW_SPAN_BORDER || type == REDRAW_SPAN_STATUS))
++	    (type == REDRAW_SPAN_BORDER || type == REDRAW_SPAN_STATUS ||
++	    (type == REDRAW_SPAN_MENU && data->m.accent != 0)))
+ 		redraw_send_frame(dctx, span, x, y, width);
+ }
+ 
+--- a/tty-draw.c
++++ b/tty-draw.c
+@@ -215,6 +215,8 @@
+ 					bg = ngc.bg;
+ 			}
+ 		}
++		if (style_ctx->drop_bg != 0)
++			bg = style_ctx->drop_bg;
+ 		tty_attributes(tty, &last, style_ctx);
+ 		log_debug("%s: clearing %u padding cells", __func__, cx);
+ 		tty_draw_line_clear(tty, atx, aty, cx, defaults, bg, 0);
+@@ -274,6 +276,13 @@
+ 			} else {
+ 				/* Get the current cell. */
+ 				grid_view_get_cell(gd, px + i, py, &gc);
++				/* Explicit app backgrounds (including blank runs) must
++				 * not punch holes through the preview. Only change the
++				 * display copy, never the pane grid or other clients. */
++				if (style_ctx->drop_bg != 0) {
++					gc.bg = style_ctx->drop_bg;
++					gc.attr &= ~GRID_ATTR_REVERSE;
++				}
+ 				gcp = &gc;
+ 
+ #ifdef ENABLE_IMAGES

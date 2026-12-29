@@ -3,6 +3,7 @@ from pathlib import Path
 import base64
 import os
 import json
+import re
 import runpy
 import shutil
 import sqlite3
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 binary = str(Path(sys.argv[1]).resolve())
 config = Path(__file__).resolve().parents[1] / 'config/tmux'
@@ -42,6 +44,185 @@ def wait_for(predicate):
     if len(sys.argv) == 3:
         (Path(sys.argv[2]) / 'timeout.txt').write_text('\n'.join(rows))
     raise AssertionError([r.strip(' │') for r in rows if r.strip(' │')][-8:])
+
+
+def mouse(button, column, row=24, final='M'):
+    keys('-l', f'\033[<{button};{column};{row}{final}')
+
+
+def check_title_drag():
+    source = run('inner', 'new-window', '-P', '-F', '#{pane_id}', 'bash --norc')
+    run('inner', 'select-pane', '-T', 'drag-source')
+    target = run('inner', 'split-window', '-hP', '-F', '#{pane_id}', 'bash --norc')
+    run('inner', 'select-pane', '-t', target, '-T', 'drop-here')
+
+    def geometry(pane):
+        fmt = '#{pane_left} #{pane_top} #{pane_width} #{pane_height}'
+        return tuple(map(int, run('inner', 'display', '-pt', pane, fmt).split()))
+
+    def preview_bounds():
+        # The frame includes the shared divider, even in compact mode.
+        rows = [''.join(ch + (' ' if unicodedata.east_asian_width(ch) in 'WF' else '')
+                        for ch in row) for row in screen()[:-1]]
+        top = next(i for i, line in enumerate(rows) if '╭' in line)
+        bottom = next(i for i, line in enumerate(rows) if '╰' in line)
+        left, right = rows[top].index('╭'), rows[top].index('╮')
+        assert rows[top][left:right + 1] == '╭' + '─' * (right - left - 1) + '╮'
+        assert rows[bottom][left:right + 1] == '╰' + '─' * (right - left - 1) + '╯'
+        assert all(row[left] == row[right] == '│' for row in rows[top + 1:bottom])
+        return left, top, right, bottom
+
+    def landed_bounds():
+        x, y, width, height = geometry(source)
+        return x - 1, y - 1, x + width, y + height
+
+    def begin():
+        x, y, _, _ = geometry(source)
+        wait_for(lambda rows: 'drag-source' in rows[y - 1])
+        mouse(0, x + 10, y)
+
+    wait_for(lambda rows: 'drop-here' in rows[0])
+    # Codex-style history and input runs have explicit backgrounds, including
+    # padded spaces. A preview must tint both without touching the pane grid.
+    surfaces = r"printf '\033[2J\033[H\033[48;2;60;60;60mhistory     \033[0m\n\033[48;2;50;50;50m        input     \033[0m\n'"
+    run('inner', 'send-keys', '-t', target, surfaces, 'Enter')
+    def surfaces_visible():
+        ansi = run('outer', 'capture-pane', '-pe')
+        return '48;2;60;60;60' in ansi and '48;2;50;50;50' in ansi
+    wait_for(lambda rows: 'history' in rows[1] and surfaces_visible())
+    before = geometry(source)
+    mouse(0, 6, 1)
+    mouse(0, 6, 1, 'm')
+    wait_for(lambda rows: run('inner', 'display', '-p', '#{pane_id}') == source)
+    assert geometry(source) == before
+    begin()
+    mouse(32, 18, 4)
+    wait_for(lambda rows: '边缘分屏' in ''.join(rows[:-1]))
+    mouse(32, 82, 10)
+    wait_for(lambda rows: '交换位置' in ''.join(rows[:-1]) and 'Esc 取消' in ''.join(rows))
+    assert '48;2;132;206;255' in run('outer', 'capture-pane', '-pe')
+    assert not surfaces_visible()
+    for row in run('outer', 'capture-pane', '-pe').splitlines()[1:3]:
+        assert '48;2;24;45;65' in row and '48;2;60;60;60' not in row and '48;2;50;50;50' not in row, repr(row)
+    assert '48;2;60;60;60' in run('inner', 'capture-pane', '-pet', target)
+    mouse(32, 82, 2)
+    wait_for(lambda rows: '上方' in ''.join(rows))
+    assert '48;2;32;53;35' in run('outer', 'capture-pane', '-pe').splitlines()[1]
+    # Codex rewrites its timer in place while the pointer is stationary.
+    # Neither a direct write nor a synchronized erase may bypass the tint.
+    for seconds, sync in [(33, False), (34, True)]:
+        start, end = (r'\033[?2026h', r'\033[?2026l') if sync else ('', '')
+        timer = f'Working ({seconds}s'
+        command = rf"printf '{start}\033[4;1H\033[2K\033[2m{timer} · esc to interrupt)\033[0m{end}'"
+        run('inner', 'send-keys', '-t', target, command, 'Enter')
+        wait_for(lambda rows: timer in rows[4])
+        line = run('outer', 'capture-pane', '-pe').splitlines()[4]
+        # The left pane is also green. Check the active background at
+        # the timer itself, including resets in the middle of the row.
+        codes = re.findall(r'\x1b\[(0|49|48;[0-9;]+)m', line.split(timer)[0])
+        assert codes and codes[-1] == '48;2;32;53;35', repr(line)
+        assert '48;2;32;53;35' not in run('inner', 'capture-pane', '-pet', target)
+    time.sleep(.35)  # Hold past the double-click timeout after click + drag.
+    mouse(32, 18, 4)
+    wait_for(lambda rows: '边缘分屏' in ''.join(rows) and surfaces_visible())
+    mouse(32, 82, 10)
+    wait_for(lambda rows: '交换位置' in ''.join(rows))
+    run('inner', 'send-keys', '-t', target, 'printf "live-output\\n%.0s" {1..30}', 'Enter')
+    wait_for(lambda rows: 'live-output' in rows[3] and '交换位置' in ''.join(rows))
+    assert '交换位置' not in run('inner', 'capture-pane', '-pt', target)
+    assert geometry(source) == before
+    keys('Escape')
+    wait_for(lambda rows: '交换位置' not in ''.join(rows) and 'drop-here' in rows[0])
+    mouse(32, 82, 2)
+    mouse(0, 82, 2, 'm')
+    assert geometry(source) == before
+    begin()
+    mouse(32, 82, 10)
+    wait_for(lambda rows: '交换位置' in ''.join(rows[:-1]))
+    mouse(32, 82, 2)
+    # Reclaim the space occupied by the source before drawing the preview.
+    wait_for(lambda rows: '上方' in ''.join(rows[:-1]) and
+             rows[0].startswith('╭') and rows[0].endswith('╮'))
+    assert '48;2;177;233;105' in run('outer', 'capture-pane', '-pe')
+    mouse(0, 20, 10, 'm')
+    wait_for(lambda rows: '上方' not in ''.join(rows[:-1]))
+    assert geometry(source) == before
+
+    for action, fx, fy, axis, sign in [
+        ('交换位置', .5, .5, 0, 1),
+        ('上方', .5, .1, 1, -1),
+        ('右侧', .9, .5, 0, 1),
+        ('下方', .5, .9, 1, 1),
+        ('左侧', .1, .5, 0, -1),
+    ]:
+        begin()
+        x, y, width, height = geometry(target)
+        col, row = x + 1 + int(width * fx), y + 1 + int(height * fy)
+        mouse(32, col, row)
+        wait_for(lambda rows: action in ''.join(rows[:-1]))
+        arrow = {'交换位置': '⇄', '上方': '▲', '右侧': '▶', '下方': '▼', '左侧': '◀'}[action]
+        assert any(arrow in line and action in line for line in screen())
+        expected = preview_bounds()
+        mouse(0, col, row, 'm')
+        wait_for(lambda rows: (geometry(source)[axis] - geometry(target)[axis]) * sign > 0)
+        assert landed_bounds() == expected, (action, expected, landed_bounds())
+        assert run('inner', 'display', '-p', '#{pane_id}') == source
+
+    # Reparent the left pane beside the lower right pane in Tabby's layout.
+    run('inner', 'set', '-w', 'pane-border-compact', 'on')
+    run('outer', 'pipe-pane', '-O', 'cat > "$HOME/drag-frames"')
+    lower = run('inner', 'split-window', '-dt', target, '-P', '-F', '#{pane_id}', 'bash --norc')
+    begin()
+    x, y, width, height = geometry(lower)
+    col, row = x + width - 1, y + height // 2
+    mouse(32, col, row)
+    wait_for(lambda rows: '右侧' in ''.join(rows[:-1]))
+    expected = preview_bounds()
+    # Check the actual OSC 7757 packets consumed by the Tabby canvas.
+    left, top, right, bottom = expected
+    packets = root / 'drag-frames'
+
+    def aligned_edges():
+        cells = set()
+        for match in re.finditer(rb'\x1b\]7757;(\d+);(\d+);(\d+);(\d+);([^;]*);([^;]*);([^\x1b]*)\x1b', packets.read_bytes()):
+            x, y, count, mode = map(int, match.groups()[:4])
+            for side, edge in enumerate(match.groups()[4:]):
+                if edge.endswith(b':0ab1e969'):
+                    for col in range(x, x + count):
+                        cells.add((col, y, side, edge[:1], mode))
+        for col in range(left, right + 1):
+            mask = b'2' if col == left else b'1' if col == right else b'3'
+            if (col, top, 1, mask, 1) not in cells or (col, bottom, 0, mask, 0) not in cells:
+                return False
+        return all((left, y, 2, b'e', 0) in cells and (right, y, 2, b'd', 0) in cells
+                   for y in range(top + 1, bottom))
+
+    wait_for(lambda rows: packets.exists() and aligned_edges())
+    run('outer', 'pipe-pane')
+    mouse(0, col, row, 'm')
+    wait_for(lambda rows: geometry(source)[1] == geometry(lower)[1] > geometry(target)[1])
+    assert landed_bounds() == expected, (expected, landed_bounds())
+    assert geometry(source)[0] > geometry(lower)[0]
+    assert geometry(target)[2] > geometry(lower)[2]
+
+    # The blank part of the shared edge still resizes the panes.
+    x, y, width, height = geometry(source)
+    mouse(0, x + width - 4, y)
+    mouse(32, x + width - 4, y + 2)
+    mouse(0, x + width - 4, y + 2, 'm')
+    wait_for(lambda rows: geometry(source)[3] < height)
+    run('inner', 'kill-pane', '-t', lower)
+    run('inner', 'resize-pane', '-t', target, '-y', '1')
+    begin()
+    x, y, width, height = geometry(target)
+    mouse(32, x + width // 2, y)
+    wait_for(lambda rows: '空间不足' in ''.join(rows))
+    mouse(0, x + width // 2, y, 'm')
+    wait_for(lambda rows: '空间不足' not in ''.join(rows))
+    assert geometry(target) == (x, y, width, height)
+    run('inner', 'kill-pane', '-t', target)
+    run('inner', 'kill-pane', '-t', source)
+    wait_for(lambda rows: 'original-title' in rows[0])
 
 
 def check_pane_keys():
@@ -147,12 +328,13 @@ with tempfile.TemporaryDirectory() as tmp:
         run('inner', 'new', '-d', '-c', str(config), 'bash --norc')
         run('inner', 'source', str(root / 'inner.conf'))
         run('outer', 'new', '-d', '-x', '110', '-y', '24', 'env', '-u', 'TMUX',
-            binary, '-S', str(root / 'inner'), 'attach')
+            'TABBY_CONFIG_DIRECTORY=' + tmp, binary, '-S', str(root / 'inner'), 'attach')
         run('inner', 'rename-window', 'previous')
         run('inner', 'send-keys', 'echo preview-marker', 'Enter')
         run('inner', 'select-pane', '-T', 'original-title')
         wait_for(lambda rows: 'original-title' in rows[0])
         check_pane_keys()
+        check_title_drag()
         target = run('inner', 'split-window', '-dhP', '-F', '#{pane_id}', 'bash --norc')
         wait_for(lambda rows: sum('bash' in row for row in rows[1:]) >= 1)
         keys('-l', "\033[<24;90;5M\033[<24;90;5m\033[200~'/tmp/drop test' \033[201~")
@@ -282,9 +464,6 @@ with tempfile.TemporaryDirectory() as tmp:
         status = run('outer', 'capture-pane', '-p', '-e').splitlines()[-1]
         assert '48;2;23;27;22' not in status, repr(status)
         assert '48;2;41;51;34' in status, repr(status)
-
-        def mouse(button, column, row=24, final='M'):
-            keys('-l', f'\033[<{button};{column};{row}{final}')
 
         run('outer', 'resize-window', '-x', '270')
         wait_for(lambda rows: '' in rows[-1])
@@ -493,7 +672,9 @@ with tempfile.TemporaryDirectory() as tmp:
         if len(sys.argv) == 3:
             (Path(sys.argv[2]) / 'codex-hover.ansi').write_text(run('outer', 'capture-pane', '-p', '-e'))
         mouse(35, 30, 5)
-        wait_for(lambda rows: '会话概览' not in ''.join(rows))
+        wait_for(lambda rows: '会话概览' not in ''.join(rows) and '󸂀 0' in rows[-1])
+        # The live status fields can shift while the preview is open.
+        pos = screen()[-1].index('󸂀 0') + 2
         mouse(0, pos)
         mouse(0, pos, final='m')
         wait_for(lambda rows: '全部项目' in ''.join(rows))

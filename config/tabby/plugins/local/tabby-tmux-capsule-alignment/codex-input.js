@@ -505,6 +505,31 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames, frameAt)
         return col;
     }
 
+    // The drop outline can hide the prompt itself. Only the preview's
+    // right stroke (or its two right corners) can start an exposed suffix.
+    function besideDrop(x, y, count) {
+        const row = frames?.get(y);
+        const at = col => row?.get(col) ?? frameAt?.(col, y);
+        if (x < 1 || at(x)) return false;
+        const rightStroke = col => at(col)?.edges.some(edge =>
+            edge?.fill && (edge.mask === 13 || edge.mask === 1));
+        if (!rightStroke(x - 1)) {
+            // A wide glyph bisected by the preview leaves one cleared cell.
+            const line = buffer.getLine(buffer.viewportY + y);
+            if (x < 2 || !rightStroke(x - 2) || at(x - 1) ||
+                !line?.getCell(x - 1, cell) || !cell.isBgDefault?.() || cell.getChars().trim()) return false;
+        }
+        const end = x + count;
+        if (end === term.cols || at(end)?.edges[2]) return true;
+        // Short runs such as the scrollback hint end before the pane edge.
+        // Require a Codex flag on the first divider to their right.
+        for (let col = end; col < term.cols; col++) {
+            const border = at(col);
+            if (border) return !!border.codexLeft;
+        }
+        return false;
+    }
+
     // A menu or selection splits a background run. Look through only its
     // contiguous cells to recover the original prompt column. The fill and
     // rule still use the visible fragment's coordinates.
@@ -530,7 +555,7 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames, frameAt)
         // A floating pane can replace the chevron and every column to its
         // left. Recognize only the exposed suffix up to the tiled right edge.
         // Use this row's frame metadata so partial paints work during a drag.
-        if (besidePreview(x, y)) return x;
+        if (besideDrop(x, y, count) || besidePreview(x, y)) return x;
         const row = frames?.get(y);
         if (row?.get(x - 1)?.floating && !row.has(x) &&
             (x + count === term.cols || row.get(x + count)?.edges[2])) return x;

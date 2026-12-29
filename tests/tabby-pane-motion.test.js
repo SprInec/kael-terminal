@@ -704,3 +704,144 @@ test('rapid splits settle in 300 ms and release the live grid', () => {
     restored();
     motion.dispose();
 });
+
+test('drag preview corners align with titled frames without triggering layout animations', () => {
+    const { withCanvasPaneBorders } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/canvas-pane-borders');
+    const frames = framesFor([left, upper, lower]);
+    const preview = framesFor([left, upper, lower]);
+    for (const rows of [frames, preview]) {
+        for (const [row, columns] of rows) {
+            for (const [x, frame] of columns) {
+                for (const edge of frame.edges) if (edge) edge.colors = '02b1e969';
+                frame.offset = 0;
+                frame.mode = 0;
+                if (frame.edges[1] && x >= 51 && (x === 54 || rows === preview)) {
+                    frame.mode = 1;
+                    frame.boxGlyph = true;
+                }
+            }
+        }
+    }
+    assert.ok(readLayout(terminal(left), frames));
+    assert.equal(readLayout(terminal(left), preview), null);
+    for (const [width, height, scale] of [[9, 19, 1], [13, 25, 1.5], [18, 38, 2]]) {
+        function paint(rows) {
+            const strokes = [];
+            const layer = {
+                _themeService: { colors: {} },
+                _ctx: { save() {}, restore() {}, fillRect: (...rect) => strokes.push(rect) },
+                _drawBackground() {},
+            };
+            const dimensions = {
+                device: { cell: { width, height }, canvas: { width: width * 100 } },
+                css: { canvas: { width: width * 100 / scale } },
+            };
+            withCanvasPaneBorders(layer, dimensions, rows, { shift: Math.round(5 * scale) },
+                () => layer._drawBackground(0, 28));
+            return strokes;
+        }
+        const actual = paint(preview);
+        assert.ok(actual.length > 0);
+        assert.deepEqual(actual, paint(frames));
+    }
+});
+
+test('OSC drop shading reaches the inner edge without crossing strokes or shared row gaps', () => {
+    const { attachPaneBorders, withCanvasPaneBorders } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/canvas-pane-borders');
+    const lines = Array.from({ length: 4 }, () => ({
+        length: 3, _extendedAttrs: {}, loadCell() {}, getBg: () => 1 << 28,
+        setCell(x, cell) { this._extendedAttrs[x] = cell.extended; },
+    }));
+    let emit;
+    const borders = attachPaneBorders({
+        cols: 3, rows: 4,
+        parser: { registerOscHandler(code, fn) { assert.equal(code, 7757); emit = fn; } },
+        _core: { _bufferService: { buffer: { ybase: 0, ydisp: 0, lines: { get: y => lines[y] } } } },
+        buffer: { active: { getNullCell: () => ({ extended: { clone: () => ({}) }, getChars: () => '─' }) } },
+    });
+    for (const [accent, shade] of [['0ab1e969', '#203523'], ['0a84ceff', '#182d41'], ['0affb477', '#392a20']]) {
+        for (const top of [0, 1]) {
+            for (const line of lines) line._extendedAttrs = {};
+            for (const [x, mask] of ['2', '3', '1'].entries()) {
+                emit(`${x};${top};1;1;${top ? '3:02b1e969' : ''};${mask}:${accent};`);
+                emit(`${x};${top + 2};1;1;${mask}:${accent};3:02b1e969;`);
+            }
+            emit(`0;${top + 1};1;0;;;e:${accent}`);
+            emit(`2;${top + 1};1;0;;;d:${accent}`);
+            const frames = borders.visibleFrames(top, top + 2);
+            for (const [width, height, scale] of [[9, 19, 1], [13, 25, 1.5], [18, 38, 2]]) {
+                const fills = [];
+                const layer = {
+                    _themeService: { colors: {} }, _drawBackground() {},
+                    _ctx: { save() {}, restore() {}, fillRect(x, y, w, h) {
+                        if (this.fillStyle === shade) fills.push([x, y, w, h]);
+                    } },
+                };
+                const dimensions = {
+                    device: { cell: { width, height }, canvas: { width: 3 * width } },
+                    css: { canvas: { width: 3 * width / scale } },
+                };
+                const shift = Math.round(5 * scale);
+                withCanvasPaneBorders(layer, dimensions, frames, { shift }, () => layer._drawBackground(top, top + 2));
+                const stroke = Math.round(scale);
+                const gap = Math.floor((width - stroke) / 2);
+                const y0 = (top + 1) * height - Math.floor((height - stroke) / 2) - (top ? 0 : shift);
+                const y1 = (top + 2) * height + gap;
+                // The central cell is already filled by tmux.
+                fills.push([width, (top + 1) * height, width, height]);
+                const pixels = new Uint8Array(3 * width * 4 * height);
+                for (const [x, y, w, h] of fills) {
+                    for (let j = y; j < y + h; j++) {
+                        for (let i = x; i < x + w; i++) pixels[j * width * 3 + i]++;
+                    }
+                }
+                const expected = new Uint8Array(pixels.length);
+                for (let j = y0; j < y1; j++) {
+                    expected.fill(1, j * width * 3 + width - gap, j * width * 3 + 2 * width + gap);
+                }
+                assert.deepEqual(pixels, expected, JSON.stringify({ top, width, height, y0, y1, fills }));
+            }
+        }
+    }
+});
+
+test('drop icons share one centered square and leave narrow or unrelated glyphs native', () => {
+    const { withCanvasPaneBorders } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/canvas-pane-borders');
+    for (const [width, height] of [[8, 25], [13, 30], [16, 50]]) {
+        const paths = new Set();
+        const shifts = [], scales = [];
+        let native = 0;
+        class Path { constructor(d) { this.d = d; } }
+        const ctx = {
+            canvas: { ownerDocument: { defaultView: { Path2D: Path } } },
+            save() {}, restore() {}, beginPath() {}, fill() {},
+            fillRect(...args) { assert.deepEqual(args, [0, 0, 3 * width, height]); },
+            translate(x, y) { shifts.push([x, y]); },
+            scale(x, y) { assert.equal(x, y); scales.push(x); },
+            roundRect(...args) { assert.deepEqual(args, [0, 0, 24, 24, 5]); },
+            stroke(path) { paths.add(path.d); },
+        };
+        const layer = { _ctx: ctx, _themeService: { colors: {} }, _drawChars() { native++; } };
+        const dimensions = { device: { cell: { width, height } }, css: { canvas: { width: 800 } } };
+        let pad = ' ';
+        let accent = 0xb1e969;
+        const cell = { isBold: () => true, isInverse: () => false, isFgRGB: () => true, getFgColor: () => 0x101c18,
+            isBgRGB: () => true, getBgColor: () => accent, getChars: () => pad };
+        const buffer = { viewportY: 0, getLine: () => ({ getCell: () => cell }) };
+        withCanvasPaneBorders(layer, dimensions, new Map([[0, new Map()]]), { shift: 0 }, () => {
+            for (const icon of '↗⇄◀▶▲▼×') {
+                accent = icon === '⇄' ? 0x84ceff : icon === '×' ? 0xffb477 : 0xb1e969;
+                layer._drawChars({ ...cell, getChars: () => icon }, 5, 2);
+                const size = Math.round(Math.min(3 * width, height) * 5 / 6);
+                assert.deepEqual(scales.splice(0), [size / 24, 7 / 8]);
+                assert.deepEqual(shifts.splice(0), [[4 * width, 2 * height],
+                    [(3 * width - size) / 2, (height - size) / 2], [1.5, 1.5]]);
+            }
+            layer._drawChars({ ...cell, getChars: () => 'X' }, 5, 2);
+            pad = 'x';
+            layer._drawChars({ ...cell, getChars: () => '×' }, 5, 2);
+        }, buffer);
+        assert.equal(paths.size, 7);
+        assert.equal(native, 2);
+    }
+});

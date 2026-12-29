@@ -386,7 +386,7 @@ function attachCapsuleAlignment(frontend, settings) {
                 () => withGitouiIcons(terminal, layer, dimensions,
                     () => withMonitorBars(terminal, layer, dimensions,
                         () => withBlinkMenu(terminal, layer, dimensions, drawNative))), ripples, frames, paneBorders?.frameAt) : drawNative;
-            const draw = frames ? () => withCanvasPaneBorders(layer, dimensions, frames, title, content) : content;
+            const draw = frames ? () => withCanvasPaneBorders(layer, dimensions, frames, title, content, terminal.buffer.active) : content;
             if (statuses?.size) {
                 const result = withCanvasStatuses(this, layer, statuses, draw);
                 if (footerShift) {

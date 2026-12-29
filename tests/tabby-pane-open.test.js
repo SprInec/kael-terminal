@@ -87,7 +87,7 @@ test('opening in any direction leaves the pane background visible', () => {
     }
 });
 
-test('silk travels away from the seam while the pen follows the actual prompt row', () => {
+test('silk follows the split and only the input caret gets an underline', () => {
     const style = { cw: 10, ch: 18, head: 4, stroke: 2, titleGaps: [], glass: true };
     for (const [pane, direction] of [
         [left, 'left'], [right, 'right'],
@@ -107,7 +107,7 @@ test('silk travels away from the seam while the pen follows the actual prompt ro
         const live = { width: 1000, height: 540, style: { maskImage: 'none' } };
         const ctx = { save() {}, restore() {}, beginPath() {}, rect() {}, clip() {},
             setLineDash() {}, strokeRect() {}, fillRect(...args) {
-                if (typeof this.fillStyle === 'object') pen = args;
+                if (args[3] === 3) pen = args;
             },
             transform(...args) { matrix = args; }, moveTo() {}, bezierCurveTo() {}, stroke() { strands++; },
             createLinearGradient() { return { addColorStop() {} }; } };
@@ -122,13 +122,12 @@ test('silk travels away from the seam while the pen follows the actual prompt ro
         assert(live.style.maskImage.includes('to right, transparent 0%, black 0%'));
         drawOpening(ctx, state, style, 200);
         const start = (pane.x + 1) * 10;
-        assert(Math.abs(pen[0] + pen[2] - start - 65) < 2);
-        assert.equal(pen[1], (pane.y + 3) * 18 + 1);
+        assert.equal(pen, undefined, 'no underline during the sweep');
         term.buffer.active.cursorY++;
         render({ start: pane.y + 1, end: pane.y + 3 });
-        state.advance(325);
-        drawOpening(ctx, state, style, 325);
-        assert(pen[0] + pen[2] >= start + 110 && pen[0] + pen[2] <= start + 115);
+        state.advance(328);
+        drawOpening(ctx, state, style, 328);
+        assert.equal(pen[0], start + 100);
         assert.equal(pen[1], (pane.y + 4) * 18 + 1);
         assert.equal(fade.currentTime, 0);
         state.advance(430);
@@ -143,7 +142,7 @@ test('silk travels away from the seam while the pen follows the actual prompt ro
     }
 });
 
-test('delayed two-line Starship prompt writes the wide path before the short marker', () => {
+test('delayed Starship prompt highlights the wide path before the short marker', () => {
     const fade = { pause() {}, cancel() {} };
     const term = {
         element: { querySelectorAll: () => [{ animate: () => fade }] },
@@ -157,15 +156,28 @@ test('delayed two-line Starship prompt writes the wide path before the short mar
     const live = { width: 1000, height: 540, style: { maskImage: 'none' } };
     const state = createOpening(term, { pane: bottom }, box, live);
     const style = { cw: 10, ch: 18, head: 0, stroke: 1, glass: true };
-    const strokes = [], curves = [];
+    const strokes = [], curves = [], colors = [], glyphs = [];
+    const pixels = new Uint8ClampedArray(180 * 18 * 4);
+    pixels.set([10, 160, 20, 255], 8);
+    const paint = {
+        drawImage() {}, getImageData() { return { data: pixels }; },
+        putImageData() {}, fillRect() {},
+        createLinearGradient() { return { addColorStop(_, color) { colors.push(color); } }; },
+    };
+    live.ownerDocument = { createElement: () => ({ getContext: () => paint }) };
     const ctx = { save() {}, restore() {}, beginPath() {}, rect() {}, clip() {},
         createLinearGradient() { return { addColorStop() {} }; },
         transform() {}, moveTo() {}, bezierCurveTo(...args) { curves.push(args); }, stroke() {},
-        fillRect(...rect) { if (typeof this.fillStyle === 'object') strokes.push(rect); } };
+        drawImage(_, ...rect) { glyphs.push(rect); },
+        fillRect(...rect) { strokes.push(rect); } };
     state.advance(620);
     drawOpening(ctx, state, style, 790);
-    assert(strokes[0][0] + strokes[0][2] > 660);
-    assert.equal(strokes[0][1], 286);
+    assert.deepEqual(strokes, []);
+    assert.deepEqual(glyphs, [[520, 270, 180, 18]]);
+    assert.equal(pixels[3], 0);
+    assert.equal(pixels[11], 255);
+    assert.equal(paint.globalCompositeOperation, 'source-in');
+    assert.deepEqual(colors, ['#ffffff00', '#ffffff48', '#ffffff', '#ffffff00']);
     assert.equal(live.style.maskComposite, 'subtract, add, add');
     drawOpening(ctx, state, style, 892);
     assert.deepEqual(curves.at(-1).slice(-2), [520, 304]);
@@ -180,7 +192,7 @@ test('delayed two-line Starship prompt writes the wide path before the short mar
     assert.equal(live.style.maskImage, 'none');
 });
 
-test('small panes use fewer strands and all illuminated strokes use Kael green', () => {
+test('small panes use fewer strands and the ribbon stays Kael green', () => {
     const style = { cw: 10, ch: 18, head: 0, stroke: 1, titleGaps: [], background: '#101315' };
     function strands(pane) {
         const plan = { pane, vertical: true, near: false };

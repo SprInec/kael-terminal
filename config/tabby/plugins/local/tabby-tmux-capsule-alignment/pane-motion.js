@@ -18,6 +18,9 @@ function readLayout(term, frames) {
         for (const [x, frame] of row) {
             if (Boolean(frame.floating) !== floating) continue;
             if (frame.edges[1]?.mask !== 2) continue;
+            // A drop outline carries title mode through the corner so it
+            // aligns with the eventual title. Real titles start inside it.
+            if (frame.mode === 1 && frame.boxGlyph) return null;
             let right = x + 1;
             while (row.get(right)?.edges[1]?.mask === 3) right++;
             if (right <= x + 1 || row.get(right)?.edges[1]?.mask !== 1) return null;

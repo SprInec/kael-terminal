@@ -4,6 +4,11 @@ const frameOsc = 7757;
 const extendedFlag = 1 << 28;
 const paletteFlag = 0x01000000;
 const rgbFlag = 0x02000000;
+// OSC 7757 marks only the preview stroke, never its neighbour on a shared row.
+// Match the default pane tints in redraw_drop_hint.
+const dropFills = new Map([
+    ['0ab1e969', '#203523'], ['0a84ceff', '#182d41'], ['0affb477', '#392a20'],
+]);
 const left = 1;
 const right = 2;
 const up = 4;
@@ -21,7 +26,7 @@ function readEdge(field, count) {
     if (!field) return null;
     const match = /^([1-9a-f]):([0-9a-f]+)$/.exec(field);
     if (!match || (match[2].length !== 8 && match[2].length !== count * 8)) return undefined;
-    return { mask: parseInt(match[1], 16), colors: match[2] };
+    return { mask: parseInt(match[1], 16), colors: match[2], fill: dropFills.get(match[2]) };
 }
 
 function attachPaneBorders(terminal) {
@@ -134,13 +139,23 @@ function titledTopColumns(columns) {
     return titled;
 }
 
-function drawHorizontal(context, mask, x, y, width, height, gap, stroke, upper, inset = gap) {
+function drawHorizontal(context, edge, color, x, y, width, height, gap, stroke, upper, inset = gap) {
+    const { mask, fill } = edge;
     const lineY = y + (upper ? inset : height - inset - stroke);
+    const stem = mask & right ? width - gap - stroke : gap;
+    if (fill) {
+        // Both strokes bound a corner. Neither the outer margin nor the
+        // gap between two independent horizontal lines belongs to the fill.
+        const start = mask & left ? 0 : stem + stroke;
+        const end = mask & right ? width : stem;
+        context.fillStyle = fill;
+        context.fillRect(x + start, upper ? y : lineY + stroke, end - start, inset);
+    }
+    context.fillStyle = color;
     if (mask === (left | right)) {
         context.fillRect(x, lineY, width, stroke);
         return;
     }
-    const stem = mask & right ? width - gap - stroke : gap;
     if (mask & right) context.fillRect(x + stem, lineY, width - stem, stroke);
     else context.fillRect(x, lineY, stem + stroke, stroke);
     if (upper) context.fillRect(x + stem, y, stroke, inset);
@@ -182,18 +197,22 @@ function drawFrames(layer, dimensions, rows, topShift, pulse) {
             for (const [column, { edges: [upper, lower, side], offset, mode, boxGlyph, floating }] of columns) {
                 const x = column * width;
                 if (upper) {
-                    context.fillStyle = border(upper, offset, column, row, 0);
-                    drawHorizontal(context, upper.mask, x, y, width, height, gap, stroke, true);
+                    drawHorizontal(context, upper, border(upper, offset, column, row, 0),
+                        x, y, width, height, gap, stroke, true);
                 }
                 if (lower && (mode !== topTitleMode || boxGlyph)) {
-                    context.fillStyle = border(lower, offset, column, row, 1);
                     const inset = titled.has(column) ? Math.floor((height - stroke) / 2) : gap;
-                    drawHorizontal(context, lower.mask, x, y, width, height, gap, stroke, false,
+                    drawHorizontal(context, lower, border(lower, offset, column, row, 1),
+                        x, y, width, height, gap, stroke, false,
                         inset + (row === 0 && !floating ? topShift : 0));
                 }
                 if (side) {
-                    context.fillStyle = border(side, offset, column, row, 2);
                     const stem = side.mask & right ? width - gap - stroke : gap;
+                    if (side.fill) {
+                        context.fillStyle = side.fill;
+                        context.fillRect(x + (side.mask & right ? stem + stroke : 0), y, gap, height);
+                    }
+                    context.fillStyle = border(side, offset, column, row, 2);
                     const length = side.mask & down ? height : Math.floor(height / 2);
                     context.fillRect(x + stem, y + (side.mask & up ? 0 : height - length), stroke, length);
                 }
@@ -204,7 +223,61 @@ function drawFrames(layer, dimensions, rows, topShift, pulse) {
     }
 }
 
-function withCanvasPaneBorders(layer, dimensions, rows, title, draw) {
+// Draw inside the three cells reserved by tmux. Font fallback gives the
+// diagonal and exchange glyphs different baselines and sometimes two cells.
+const dropIcons = new Map([
+    ['↗', 'M4 12H20 M12 4V20 M7 9L4 12L7 15 M17 9L20 12L17 15 M9 7L12 4L15 7 M9 17L12 20L15 17'],
+    ['⇄', 'M4 8H20L16 4 M20 16H4L8 20'],
+    ['◀', 'M20 12H4 M11 5L4 12L11 19'],
+    ['▶', 'M4 12H20 M13 5L20 12L13 19'],
+    ['▲', 'M12 20V4 M5 11L12 4L19 11'],
+    ['▼', 'M12 4V20 M5 13L12 20L19 13'],
+    ['×', 'M6 6L18 18 M6 18L18 6'],
+]);
+
+function drawDropIcon(ctx, cell, column, row, buffer, { width, height }) {
+    if (!buffer || !cell.isBold() || !cell.isFgRGB() || cell.getFgColor() !== 0x101c18 ||
+        !cell.isBgRGB() || cell.isInverse() || column < 1) return false;
+    const path = dropIcons.get(cell.getChars());
+    const Path = ctx.canvas?.ownerDocument?.defaultView?.Path2D ?? globalThis.Path2D;
+    if (!path || !Path) return false;
+    const accent = cell.getBgColor().toString(16);
+    const fill = dropFills.get('0a' + accent);
+    if (!fill) return false;
+    const line = buffer.getLine(buffer.viewportY + row);
+    for (const x of [column - 1, column + 1]) {
+        const pad = line?.getCell(x);
+        if (!pad?.isBgRGB() || pad.getBgColor() !== cell.getBgColor() || pad.getChars().trim()) return false;
+    }
+
+    const w = 3 * width;
+    // Leave equal breathing room on both axes. A 24 × 25 badge gets
+    // a centered 20 × 20 square, with a 14-pixel arrow inside it.
+    const size = Math.round(Math.min(w, height) * 5 / 6);
+    ctx.save();
+    try {
+        ctx.translate((column - 1) * width, row * height);
+        ctx.fillStyle = fill;
+        ctx.fillRect(0, 0, w, height);
+        ctx.translate((w - size) / 2, (height - size) / 2);
+        ctx.scale(size / 24, size / 24);
+        ctx.fillStyle = '#' + accent;
+        ctx.beginPath();
+        ctx.roundRect(0, 0, 24, 24, 5);
+        ctx.fill();
+        ctx.strokeStyle = '#101c18';
+        ctx.lineCap = ctx.lineJoin = 'round';
+        ctx.lineWidth = 2;
+        ctx.translate(1.5, 1.5);
+        ctx.scale(7 / 8, 7 / 8);
+        ctx.stroke(new Path(path));
+    } finally {
+        ctx.restore();
+    }
+    return true;
+}
+
+function withCanvasPaneBorders(layer, dimensions, rows, title, draw, buffer) {
     if (!rows.size || !layer._themeService?.colors || !dimensions.css.canvas.width) return draw();
     const drawBackground = layer._drawBackground;
     const drawChars = layer._drawChars;
@@ -218,6 +291,7 @@ function withCanvasPaneBorders(layer, dimensions, rows, title, draw) {
     layer._drawChars = function (cell, column, row) {
         const frame = rows.get(row)?.get(column);
         if (frame?.mode === 0 || frame?.boxGlyph) return;
+        if (!frame && drawDropIcon(context, cell, column, row, buffer, dimensions.device.cell)) return;
         if (row === 0 && title.shift && frame?.mode === topTitleMode && !frame.floating) {
             // Keep the native glyphs intact when the title extends above the main canvas.
             this._ctx = titleContext;

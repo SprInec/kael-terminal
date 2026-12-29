@@ -158,7 +158,7 @@ function aurora(ctx, state, style, x, y, w, h, ms) {
         ctx.stroke();
         // A wisp peels from the ridge and feeds the start of the first line.
         if (ridge && state.layout?.cursor && ms < 90) {
-            const baseline = (state.layout.row - pane.y) * style.ch - style.stroke;
+            const baseline = (state.layout.row - pane.y - 0.5) * style.ch;
             const origin = near ? extent : 0;
             const start = vertical ? origin : origin + sign * baseline;
             const end = vertical ? baseline : 0;
@@ -226,6 +226,78 @@ function returnArc(ctx, x, y, length, drop, t, style) {
     ctx.fillRect(x + length * (1 - u), y + dy, style.stroke * 2, style.stroke * 2);
 }
 
+// Extract just the prompt's ink at native resolution. The most frequent
+// pixel in each cell is its background, including on transparent canvases.
+function promptInk(live, x, y, width, height, cell) {
+    if (!live?.ownerDocument || !width) return null;
+    const canvas = live.ownerDocument.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const paint = canvas.getContext('2d', { willReadFrequently: true });
+    if (!paint) return null;
+    paint.drawImage(live, x, y, width, height, 0, 0, width, height);
+    let image;
+    try {
+        image = paint.getImageData(0, 0, width, height);
+    } catch (error) {
+        if (error.name === 'SecurityError') return null;
+        throw error;
+    }
+    const data = image.data, pixels = new Uint32Array(data.buffer);
+    const counts = new Map();
+    for (let start = 0; start < width; start += cell) {
+        counts.clear();
+        let bg = 0, best = 0;
+        const end = Math.min(width, start + cell);
+        for (let row = 0; row < height; row++) {
+            for (let col = start; col < end; col++) {
+                const i = row * width + col;
+                const count = (counts.get(pixels[i]) || 0) + 1;
+                counts.set(pixels[i], count);
+                if (count > best) { best = count; bg = i * 4; }
+            }
+        }
+        const [r, g, b, a] = data.subarray(bg, bg + 4);
+        for (let row = 0; row < height; row++) {
+            for (let col = start; col < end; col++) {
+                const i = (row * width + col) * 4;
+                const contrast = Math.max(Math.abs(data[i] - r), Math.abs(data[i + 1] - g),
+                    Math.abs(data[i + 2] - b), Math.abs(data[i + 3] - a));
+                data[i + 3] = Math.min(data[i + 3], contrast * 2);
+            }
+        }
+    }
+    return { paint, image, canvas };
+}
+
+function shimmer(ctx, ink, left, y, length, ch, cw, pen, elapsed, duration) {
+    if (!ink || elapsed >= duration + 55) return;
+    const { paint, image, canvas } = ink;
+    const white = '#ffffff';
+    const span = Math.min(7 * cw, Math.max(2 * cw, length * 0.45));
+    const center = pen - span * 0.26 + span * smooth((elapsed - duration) / 55);
+    const scale = canvas.width / length;
+    const shine = paint.createLinearGradient((center - span) * scale, canvas.height,
+        (center + span * 0.3) * scale, 0);
+    shine.addColorStop(0, white + '00');
+    shine.addColorStop(0.45, white + '48');
+    shine.addColorStop(0.8, white);
+    shine.addColorStop(1, white + '00');
+    paint.putImageData(image, 0, 0);
+    paint.globalCompositeOperation = 'source-in';
+    paint.fillStyle = shine;
+    paint.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, y, pen, ch);
+    ctx.clip();
+    ctx.shadowColor = white;
+    ctx.shadowBlur = cw * 0.48;
+    ctx.globalAlpha = smooth(elapsed / 25);
+    ctx.drawImage(canvas, left, y, length, ch);
+    ctx.restore();
+}
+
 function reveal(ctx, state, style, left, top, w, h, ms) {
     const elapsed = state.ready === null ? 0 : Math.max(0, ms - state.ready);
     if (elapsed >= revealMs) {
@@ -263,32 +335,24 @@ function reveal(ctx, state, style, left, top, w, h, ms) {
     return () => {
         const thickness = Math.ceil(1.5 * (style.scale ?? style.stroke));
         const baseline = r => top + (r - pane.y) * ch - thickness;
-        function stroke(r, tail, tip, alpha, width = 1) {
-            if (alpha <= 0) return;
-            const line = ctx.createLinearGradient(left + tail, 0, left + tip + cw * width, 0);
-            line.addColorStop(0, green + '00');
-            line.addColorStop(0.8, green + 'b8');
-            line.addColorStop(1, green);
-            ctx.fillStyle = line;
-            ctx.globalAlpha = alpha;
-            ctx.fillRect(left + tail, baseline(r), tip + cw * width - tail, thickness);
-            ctx.fillStyle = green;
-            ctx.fillRect(left + tip + cw * width - thickness, baseline(r), thickness, thickness);
-        }
+        const y = top + (row - pane.y - 1) * ch;
+        if (state.ink === undefined && elapsed < duration + 55)
+            state.ink = promptInk(state.live, left, y - style.head, length, ch, cw);
+        shimmer(ctx, state.ink, left, y, length, ch, cw, pen, elapsed, duration);
         ctx.save();
         ctx.shadowColor = green;
-        ctx.shadowBlur = cw;
+        ctx.shadowBlur = cw * 0.65;
         const handoff = elapsed - duration;
-        const width = settle((elapsed - 290) / 90);
-        // A delayed copy of the tip shortens the trail as the pen decelerates.
-        const tail = length * writingProgress((elapsed - 80) / duration);
-        const alpha = smooth(elapsed / 30) * smooth((revealMs - elapsed) / 60);
-        stroke(row, tail, pen, split ? alpha * smooth((25 - handoff) / 25) : alpha,
-            split ? 1 : 1 + (width - 1) * smooth(handoff / 25));
         if (split) {
-            returnArc(ctx, left, baseline(row), length, (cursor.y - row) * ch, handoff / 70, style);
-            stroke(cursor.y, target * smooth((marker - 20) / 40), finish,
-                smooth(marker / 15) * alpha, 1 + (width - 1) * smooth(marker / 40));
+            const mid = y + ch / 2;
+            returnArc(ctx, left, mid, length, baseline(cursor.y) - mid, handoff / 70, style);
+        }
+        // Only the input caret has a baseline. Never draw a rule under text.
+        const arrival = split ? marker - 40 : handoff;
+        if (arrival > 0) {
+            ctx.fillStyle = green;
+            ctx.globalAlpha = smooth(arrival / 22) * smooth((revealMs - elapsed) / 60);
+            ctx.fillRect(left + target, baseline(cursor.y), cw * settle((elapsed - 290) / 90), thickness);
         }
         ctx.restore();
     };
@@ -323,6 +387,8 @@ function createOpening(term, plan, box, live, resume) {
             dirty = false;
             const layout = promptLayout(term.buffer.active, pane);
             if (layout) {
+                if (layout.row !== state.layout?.row || layout.end !== state.layout?.end)
+                    state.ink = undefined;
                 state.layout = layout;
                 state.ready ??= Math.max(80, ms + 50);
             }

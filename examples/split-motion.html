@@ -33,7 +33,7 @@ small{color:#93a098;display:block;margin-top:18px}
 <script>
 const $=s=>document.querySelector(s), c=$('canvas').getContext('2d'), range=$('input')
 const tabs=[...document.querySelectorAll('nav button')]
-const notes=['草绿丝带从分割线铺开，笔尖沿路径前进，再划过一道浅弧，落在下一行。','同一行内，光尾随笔尖减速而收短，最终交给下划线光标。','短路径缩短笔程，留出更多时间让光标落稳。','长路径延长书写时间，分支名逐渐显现，换行仍保持 70 毫秒。']
+const notes=['草绿丝带从分割线铺开，白色流光扫过路径和分支名，再划过一道浅弧，落在下一行。','同一行内，流光沿字形渐次提亮，最终交给下划线光标。','短路径缩短流光行程，留出更多时间让光标落稳。','长路径延长流光时间，分支名逐渐显现，换行仍保持 70 毫秒。']
 const mint='#76e2c4',gold='#f6d79d',bg='#111615'
 let mode=0,raf,slow=false
 c.scale(2,2)
@@ -75,6 +75,7 @@ function draw(t){
  label(path,10,87,mint)
  if(branch) label(branch,10*(path.length+2),87,gold)
  label('❯',two?10:10*(count+2),two?107:87,green)
+ state.ink=promptInk(c.canvas,(527+10)*2,72*2,(state.layout.end-1)*20,40,20)
  drawOpening(c,state,style,t)
  c.globalAlpha=smooth((t-400)/60)
  rect(cursor.x*10,52+(cursor.y+1)*20-2,10,2,green)
