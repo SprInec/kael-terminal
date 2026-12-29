@@ -6,9 +6,9 @@ const css = rgb => '#' + rgb.toString(16).padStart(6, '0');
 
 // Match the provider's label, five rail cells and bold percentage. Use cell
 // coordinates: a CJK pane to the left makes string offsets unreliable.
-function meters(line, cols, cell) {
+function meters(line, cols, cell, text) {
     const result = [];
-    if (!line || !/Wk|Ctx/u.test(line.translateToString(true))) return result;
+    if (!line || !/Wk|Ctx/u.test(text ?? line.translateToString(true))) return result;
     for (let x = 0; x < cols; x++) {
         if (!line.getCell(x, cell) || !cell.isFgRGB()) continue;
         const label = cell.getChars() === 'W' ? 'Wk' : cell.getChars() === 'C' ? 'Ctx' : null;
@@ -103,12 +103,12 @@ function attachCodexMeters(term, settings = {}) {
         let active = false;
         for (const state of states.values()) {
             if (!state.from) continue;
-            rollDigits(context, state, reduced.matches || term.hasSelection() ? Infinity : now);
+            rollDigits(context, state, doc.hidden || reduced.matches || term.hasSelection() ? Infinity : now);
             if (state.from) active = true;
         }
         if (active) frame = win.requestAnimationFrame(tick);
     }
-    function update(layer, dimensions, first, last) {
+    function update(layer, dimensions, first, last, rowText) {
         const buf = term.buffer.active;
         const ctx = layer._ctx;
         const { width: w, height: h } = dimensions.device.cell;
@@ -127,7 +127,7 @@ function attachCodexMeters(term, settings = {}) {
             reset();
             return;
         }
-        const animate = settings.statusMotion !== false && !reduced.matches;
+        const animate = !doc.hidden && settings.statusMotion !== false && !reduced.matches;
         const now = win.performance.now();
         const cell = buf.getNullCell();
         const dirty = new Set();
@@ -135,7 +135,7 @@ function attachCodexMeters(term, settings = {}) {
         ctx.save();
         for (let row = first; row <= last; row++) {
             const line = buf.getLine(buf.viewportY + row);
-            for (const meter of meters(line, term.cols, cell)) {
+            for (const meter of meters(line, term.cols, cell, rowText?.[row])) {
                 const y = row * h;
                 drawBar(ctx, meter, y, w, h, h / dimensions.css.cell.height);
                 // A shorter field belongs to the old provider. Do not roll

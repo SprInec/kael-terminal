@@ -53,7 +53,33 @@ class SyncFrameBatcher {
     }
 
     feed(text) {
-        for (const char of text) {
+        // Scan ordinary runs in native code. Only control boundaries need
+        // the state machine, including a split OSC/DCS terminator.
+        // Complete SGR sequences cannot change synchronization. Keep
+        // fragmented or oversized CSI input on the bounded parser path.
+        const ground = /\x1b(?!\[[0-9;:]{0,250}m)|[\x90\x98\x9b\x9d-\x9f]/g;
+        const string = /[\x18\x1a\x1b\x9c]/g;
+        const osc = /[\x07\x18\x1a\x1b\x9c]/g;
+        for (let i = 0; i < text.length;) {
+            if (this.state === 'ground' || this.state === 'string') {
+                const pattern = this.state === 'ground' ? ground : this.stringKind === 'osc' ? osc : string;
+                pattern.lastIndex = i;
+                const end = pattern.test(text) ? pattern.lastIndex - 1 : text.length;
+                if (end > i) {
+                    if (this.active && this.frame.length + end - i > this.limit) {
+                        let cut = i + this.limit - this.frame.length + 1;
+                        if (cut < end && /[\ud800-\udbff]/.test(text[cut - 1]) &&
+                            /[\udc00-\udfff]/.test(text[cut])) cut++;
+                        this.append(text.slice(i, cut));
+                        i = cut;
+                    }
+                    if (end > i) this.append(text.slice(i, end));
+                    if (end === text.length) break;
+                    i = end;
+                }
+            }
+            const char = String.fromCodePoint(text.codePointAt(i));
+            i += char.length;
             switch (this.state) {
             case 'ground':
                 if (char === '\x1b') {

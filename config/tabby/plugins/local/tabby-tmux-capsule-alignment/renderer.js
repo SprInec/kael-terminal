@@ -313,9 +313,11 @@ function attachCapsuleAlignment(frontend, settings) {
             const dimensions = this.dimensions;
             if ((!canvas && !webgl) || !dimensions?.css?.cell?.height ||
                 !(dimensions?.device?.cell?.height >= 4) || !(dimensions.device.cell.width >= 1)) return original.call(this, first, last);
+            // Row contents are mutable. Share translations only for this paint.
+            const rowText = canvas && codexMeters ? [] : undefined;
             const drawNative = () => {
                 const result = original.call(this, first, last);
-                if (canvas) codexMeters?.update(layer, dimensions, first, last);
+                if (canvas) codexMeters?.update(layer, dimensions, first, last, rowText);
                 return result;
             };
             let frames = canvas ? paneBorders?.visibleFrames(first, last) : undefined;
@@ -334,7 +336,7 @@ function attachCapsuleAlignment(frontend, settings) {
             let topHeadroom = 0;
             let footerShift = 0;
             if (canvas && layer._getFont) {
-                statuses = findStatuses(terminal, first, last);
+                statuses = findStatuses(terminal, first, last, rowText);
                 const height = dimensions.device.cell.height;
                 const scale = height / dimensions.css.cell.height;
                 if (first === 0) {
@@ -357,17 +359,24 @@ function attachCapsuleAlignment(frontend, settings) {
                     }
                 }
                 if (frames && row > 0 && last >= row - 1) {
-                    const status = statuses.get(row) ?? findStatuses(terminal, row, row).get(row);
-                    const border = frames.get(row - 1) ?? paneBorders.visibleFrames(row - 1, row - 1).get(row - 1);
+                    const status = last === row ? statuses.get(row) : findStatuses(terminal, row, row, rowText).get(row);
+                    const border = first <= row - 1 ? frames.get(row - 1) : paneBorders.visibleFrames(row - 1, row - 1).get(row - 1);
                     if (reportMouse && status?.alignToPane && isOuterFrame(border, 0)) {
                         footerShift = Math.min(Math.round(7 * scale), Math.floor(height / 3));
                     }
                     if (shiftedFooter || footerShift) {
                         // The footer overlaps the preceding row. Repaint both when either changes.
-                        first = Math.min(first, row - 1);
-                        last = row;
-                        frames = paneBorders.visibleFrames(first, last);
-                        statuses = findStatuses(terminal, first, last);
+                        if (first === row) {
+                            if (border) frames.set(row - 1, border);
+                            const above = findStatuses(terminal, row - 1, row - 1, rowText).get(row - 1);
+                            if (above) statuses.set(row - 1, above);
+                            first--;
+                        } else if (last < row) {
+                            if (status) statuses.set(row, status);
+                            const bottom = paneBorders.visibleFrames(row, row).get(row);
+                            if (bottom) frames.set(row, bottom);
+                            last = row;
+                        }
                     }
                     shiftedFooter = undefined;
                 }

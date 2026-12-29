@@ -310,21 +310,37 @@ function M.setup()
     end))
   end
 
+  -- Identical formulas share immutable PNGs. Reuse dimensions across
+  -- preview rebuilds, but recompute cell geometry after a resize.
+  local dimensions, count = {}, 0
   local function formula(tex, display, color)
     tex = vim.trim(tex)
     if tex == "" or #tex > 8192 then return end
     local id = vim.fn.sha256("katex-1\n" .. color .. "\n" .. tostring(display) .. "\n" .. tex)
     local path = cache .. "/" .. id .. ".png"
-    local width, height = image.image_dimensions(path)
+    if pending[id] or failed[id] then return end
+    local size = dimensions[id]
+    if size and not vim.uv.fs_stat(path) then
+      dimensions[id] = nil
+      size = nil
+    end
+    local width, height
+    if size then
+      width, height = size[1], size[2]
+    else
+      width, height = image.image_dimensions(path)
+      if width and height then
+        if count >= 512 then dimensions, count = {}, 0 end
+        dimensions[id], count = { width, height }, count + 1
+      end
+    end
     if width and height then
       local columns = image.calc_display_size(width, height, 60, 1)
       return { id = id, path = path, columns = columns, width = width, height = height }
     end
-    if not pending[id] and not failed[id] then
-      pending[id] = true
-      queue[#queue + 1] = { id = id, tex = tex, display = display, color = color }
-      if #queue == 1 and not running then vim.defer_fn(flush, 60) end
-    end
+    pending[id] = true
+    queue[#queue + 1] = { id = id, tex = tex, display = display, color = color }
+    if #queue == 1 and not running then vim.defer_fn(flush, 60) end
   end
 
   local builder = require("md-render.content_builder").ContentBuilder

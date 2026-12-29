@@ -44,9 +44,17 @@ def sync_server(binary, socket, config_dir, config, report):
     pid, home, xdg = header.split('\t')
     if not pid.isdecimal() or Path(xdg or Path(home) / '.config') != config_dir:
         return
-    if not re.search(r'^@status-right-job .*tmux/status\.py', state, re.M):
+    if not re.search(r'^@status-right-job .*tmux/status(?:_client)?\.py', state, re.M):
         return
     commands = list(missing_controls(config, state))
+    # Upgrade only exact legacy defaults, leaving customized probes alone.
+    for line in config.splitlines():
+        if '/tmux/status_client.py"' not in line or not line.startswith('set -g @'):
+            continue
+        name, value = line.split(maxsplit=3)[2:]
+        old = value[1:-1].replace('/usr/bin/python3 -S ', 'python3 ').replace('status_client.py', 'status.py')
+        if run('show-options', '-gqv', name).rstrip('\n') == old:
+            commands.append(line)
     if commands:
         result = run('source-file', '-', ';', 'show-options', '-g', ';', 'list-keys', '-T', 'root',
                      source='\n'.join(commands) + '\n')
@@ -65,7 +73,7 @@ def sync_server(binary, socket, config_dir, config, report):
 
 def activate(binary, config_dir, source, report):
     folder = config_dir / 'tmux'
-    required = ('status.conf', 'status.py', 'monitor.py', 'usage.py', 'usage_actions.py')
+    required = ('status.conf', 'status.py', 'status_client.py', 'monitor.py', 'usage.py', 'usage_actions.py')
     conflicts = [name for name in required if not (folder / name).is_file()
                  or (folder / name).read_bytes() != (source / name).read_bytes()]
     if conflicts:
@@ -77,6 +85,8 @@ def activate(binary, config_dir, source, report):
     if not supports_hover(binary):
         report('!', f'当前 tmux 不支持新增悬停，请用 vendor/tmux/build.sh 重建 {binary}')
     config = (source / 'status.conf').read_text()
+    config += '\n' + '\n'.join(line for line in (source / 'tmux.conf').read_text().splitlines()
+                              if '/tmux/status_client.py"' in line)
     for socket in SOCKETS:
         try:
             sync_server(binary, socket, config_dir, config, report)

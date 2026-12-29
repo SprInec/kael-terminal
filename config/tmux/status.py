@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Small Linux tmux status helper; standard library only, no background daemon."""
+"""Linux tmux status queries for both one-shot and shared execution."""
 import colorsys
 import fcntl
 import json
@@ -32,8 +32,10 @@ def trim(text, limit, tail=False):
         return '…'[:max(0, limit)]
     chars = reversed(text) if tail else iter(text)
     result = ''
+    used = 0
     for char in chars:
-        if width(result + char) > limit - 1:
+        used += width(char)
+        if used > limit - 1:
             break
         result += char
     return '…' + result[::-1] if tail else result + '…'
@@ -124,14 +126,38 @@ def telemetry():
         elapsed = total - previous['total']
         load = 100 * (1 - (idle - previous['idle']) / elapsed) if elapsed > 0 else 0
         cpu = previous.get('cpu', [])[-19:] + [max(0, min(100, round(load)))]
-        usage = gpu_usage()
+        # Back off a missing driver across clients, even in one-shot mode.
+        retry = previous.get('gpu_retry', 0)
+        if not 0 < retry - now <= 30:
+            usage = gpu_usage()
+            retry = now + 30 if usage is None else 0
+        else:
+            usage = None
         if usage is None:
             usage = amd_usage()
         gpu = [] if usage is None else previous.get('gpu', [])[-19:] + [usage]
         state.seek(0)
         state.truncate()
-        json.dump(dict(time=now, total=total, idle=idle, cpu=cpu, gpu=gpu), state)
+        json.dump(dict(time=now, total=total, idle=idle, cpu=cpu, gpu=gpu, gpu_retry=retry), state)
         return cpu, gpu
+
+
+_sampling_pool = None
+_pending_sample = None
+_latest_sample = ([], [])
+
+
+def resource_history():
+    """Never make a shared bar wait for a GPU command or the first CPU interval."""
+    global _pending_sample, _latest_sample
+    if _sampling_pool is None:
+        return telemetry()
+    if _pending_sample is not None and _pending_sample.done():
+        completed, _pending_sample = _pending_sample, None
+        _latest_sample = completed.result()
+    if _pending_sample is None:
+        _pending_sample = _sampling_pool.submit(telemetry)
+    return _latest_sample
 
 
 def sparkline(history, gpu=False):
@@ -581,6 +607,16 @@ def foreground_processes(pane_pid):
     if foreground <= 0:
         return
     yield foreground
+    # An idle interactive shell owns its own foreground process group.
+    if foreground == int(pane_pid):
+        proc = Path('/proc') / str(foreground)
+        if (proc / 'comm').read_text().strip() in ('zsh', 'bash', 'fish', 'dash', 'sh'):
+            # Non-interactive wrappers may keep children in the shell group.
+            try:
+                if not (proc / 'task' / str(foreground) / 'children').read_bytes().strip():
+                    return
+            except OSError:
+                pass
     # Shell and package runners may lead the group while the application is a child.
     members = subprocess.check_output(
         ['/usr/bin/ps', '-s', str(session), '-o', 'pid=,pgid='],
@@ -715,24 +751,27 @@ def right_colours(accent):
     return tuple(themed)
 
 
-def codex_panes():
+def codex_panes(heights=None):
     """One foreground job per pane, including npm launchers and linked windows."""
     result = {}
     rows = subprocess.check_output(
         ['tmux', 'list-panes', '-a', '-F',
-         '#{session_id}:#{window_id}.#{pane_id} #{pane_pid} #{pane_current_command}'],
+         '#{session_id}:#{window_id}.#{pane_id} #{pane_pid} #{pane_current_command} #{pane_height}'],
         text=True, stderr=subprocess.DEVNULL, timeout=1)
     for row in rows.splitlines():
-        fields = row.split(maxsplit=2)
-        if len(fields) != 3 or fields[2] not in ('codex', 'codex.exe', 'node', 'nodejs', 'bun'):
+        fields = row.split()
+        if len(fields) not in (3, 4) or fields[2] not in ('codex', 'codex.exe', 'node', 'nodejs', 'bun'):
             continue
-        target, pid, _ = fields
+        target, pid = fields[:2]
         if not re.fullmatch(r'\$\d+:@\d+\.%\d+', target) or not pid.isdecimal():
             continue
         try:
             for process in foreground_processes(pid):
                 if cli_at_pid(process) == 'codex':
-                    result.setdefault(target.split('.')[1], (target, process))
+                    pane = target.split('.')[1]
+                    result.setdefault(pane, (target, process))
+                    if heights is not None and len(fields) == 4 and fields[3].isdecimal():
+                        heights[pane] = int(fields[3])
                     break
         except (OSError, ValueError, IndexError, subprocess.SubprocessError):
             continue
@@ -749,7 +788,8 @@ def activity(screen):
 
 
 def codex_counts():
-    panes = codex_panes()
+    heights = {}
+    panes = codex_panes(heights)
     busy = waiting = 0
     # Slow or disappearing panes must not hold up the entire status bar.
     deadline = time.monotonic() + .2
@@ -758,7 +798,8 @@ def codex_counts():
         if remaining <= 0:
             break
         try:
-            screen = subprocess.check_output(['tmux', 'capture-pane', '-pt', pane],
+            start = str(max(0, heights.get(pane, 0) - 14))
+            screen = subprocess.check_output(['tmux', 'capture-pane', '-p', '-S', start, '-t', pane],
                                              text=True, stderr=subprocess.DEVNULL, timeout=remaining)
             state = activity(' '.join(screen.splitlines()[-14:]))
             busy += state == '执行中'
@@ -782,12 +823,45 @@ def codex_field(online, busy, waiting, room, muted, done=0, failed=0):
     return field(4, spans)
 
 
+_repositories = {}
+_shared = False
+
+
+def file_stamp(path):
+    try:
+        stat = path.stat()
+        return stat.st_ino, stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return None
+
+
+def sampled_git(path, root):
+    if not _shared or root is None:
+        return git_status(path)
+    metadata = git_metadata(root)
+    if not metadata:
+        return git_status(path)
+    signature = tuple(file_stamp(metadata / name) for name in ('HEAD', 'index', 'config'))
+    now = time.monotonic()
+    cached = _repositories.get(root)
+    if cached and now < cached[0] and cached[2] == signature:
+        return cached[1]
+    value = git_status(path)
+    # Slow repositories get a longer recovery interval. Explicit hover
+    # actions still query fresh data and never share abbreviated results.
+    elapsed = time.monotonic() - now
+    if len(_repositories) >= 32:
+        _repositories.pop(next(iter(_repositories)))
+    _repositories[root] = now + min(5, max(.75, elapsed * 10)), value, signature
+    return value
+
+
 def render(path_string, columns, disk, session='', accent='', online=None, busy=0, waiting=0, done=0, failed=0):
     path = Path(path_string).resolve()
     root = git_root(path)
-    branch, suffix, provider = git_status(path)
+    branch, suffix, provider = sampled_git(path, root)
     try:
-        cpu_history, gpu_history = telemetry()
+        cpu_history, gpu_history = resource_history()
     except (OSError, ValueError, KeyError, TypeError):
         cpu_history, gpu_history = [], []
     cpu = f'{cpu_history[-1]}%' if cpu_history else '?'
@@ -895,51 +969,92 @@ def render(path_string, columns, disk, session='', accent='', online=None, busy=
     return result + '#[default]'
 
 
-if __name__ == '__main__':
-    if len(sys.argv) == 6 and sys.argv[1] == '--hover':
+_counts = None
+
+
+_last_poll = None
+
+
+def poll_tasks(codex_data, home, state):
+    global _last_poll
+    if not _shared:
+        return codex_data.poll(home, state)
+    paths = [codex_data.latest(home, prefix) for prefix in ('state_', 'thread_history_')]
+    paths.append(state / 'codex-sessions.sqlite')
+    # Watch WAL commits as well as checkpoints. Periodic resampling also
+    # handles time-based expiry and writer locks without database writes.
+    signature = tuple((p, file_stamp(p), file_stamp(Path(str(p) + '-wal'))) for p in paths if p)
+    now = time.monotonic()
+    if _last_poll and _last_poll[0] == signature and now - _last_poll[1] < 5:
+        return _last_poll[2]
+    result = codex_data.poll(home, state)
+    _last_poll = signature, now, result
+    return result
+
+
+def task_counts():
+    global _counts
+    now = time.monotonic()
+    if _shared and _counts and now - _counts[0] < .75:
+        return _counts[1]
+    try:
+        online, busy, waiting = codex_counts()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        online, busy, waiting = '—', 0, 0
+    done = failed = 0
+    try:
+        import codex_data
+        home = Path(os.getenv('CODEX_HOME') or Path.home() / '.codex')
+        state = Path(os.getenv('XDG_STATE_HOME') or Path.home() / '.local/state') / 'kael-terminal'
+        tasks = poll_tasks(codex_data, home, state)
+        if waiting and tasks.turns:
+            import codex_sessions
+            codex_sessions.snapshot(codex_sessions.history(home, True), {}, tasks)
+        busy = max(busy, len(tasks.active) - waiting)
+        if not tasks.muted:
+            done = sum(kind == 'completed' for kind, _ in tasks.notices.values())
+            failed = len(tasks.notices) - done
+    except (ImportError, OSError, ValueError, sqlite3.Error):
+        pass
+    counts = online, busy, waiting, done, failed
+    _counts = now, counts
+    return counts
+
+
+def query(args):
+    argv = [__file__, *args]
+    if len(argv) == 6 and argv[1] == '--hover':
         try:
-            rows = preview_rows(sys.argv[2], Path(sys.argv[3]).resolve(), int(sys.argv[4]), int(sys.argv[5]))
+            rows = preview_rows(argv[2], Path(argv[3]).resolve(), int(argv[4]), int(argv[5]))
         except (OSError, ValueError, KeyError, ZeroDivisionError):
             rows = ['暂时无法读取数据']
-        print(int(time.time()), *rows, sep='|')
-    elif len(sys.argv) == 3 and sys.argv[1] == '--accent-palette':
-        if re.fullmatch(r'[0-9a-fA-F]{6}', sys.argv[2]):
-            print(accent_palette(sys.argv[2]))
-    elif len(sys.argv) == 3 and sys.argv[1] == '--training-terminal':
-        pid = sys.argv[2]
-        print(int(pid.isascii() and pid.isdecimal() and foreground_training(int(pid))))
-    elif len(sys.argv) == 5 and sys.argv[1] == '--remote-terminal':
-        pane_pid, tty, command = sys.argv[2:]
-        print(int(remote_terminal(pane_pid, tty, command)))
-    elif len(sys.argv) == 4 and sys.argv[1] == '--foreground-cli':
-        pane_pid, command = sys.argv[2:]
+        return '|'.join([str(int(time.time())), *rows])
+    elif len(argv) == 3 and argv[1] == '--accent-palette':
+        if re.fullmatch(r'[0-9a-fA-F]{6}', argv[2]):
+            return accent_palette(argv[2])
+    elif len(argv) == 3 and argv[1] == '--training-terminal':
+        pid = argv[2]
+        return str(int(pid.isascii() and pid.isdecimal() and foreground_training(int(pid))))
+    elif len(argv) == 5 and argv[1] == '--remote-terminal':
+        pane_pid, tty, command = argv[2:]
+        return str(int(remote_terminal(pane_pid, tty, command)))
+    elif len(argv) == 4 and argv[1] == '--foreground-cli':
+        pane_pid, command = argv[2:]
         if pane_pid.isascii() and pane_pid.isdecimal() and re.fullmatch(r'[\w.-]+', command, re.ASCII):
             brand = foreground_cli(int(pane_pid))
             if brand:
                 # tmux may briefly reuse a job's output after focus moves to another pane.
-                print(f'{pane_pid}:{command}:{brand}')
+                return f'{pane_pid}:{command}:{brand}'
     else:
         try:
-            try:
-                online, busy, waiting = codex_counts()
-            except (OSError, ValueError, subprocess.SubprocessError):
-                online, busy, waiting = '—', 0, 0
-            done = failed = 0
-            try:
-                import codex_data
-                home = Path(os.getenv('CODEX_HOME') or Path.home() / '.codex')
-                state = Path(os.getenv('XDG_STATE_HOME') or Path.home() / '.local/state') / 'kael-terminal'
-                tasks = codex_data.poll(home, state)
-                if waiting and tasks.turns:
-                    import codex_sessions
-                    codex_sessions.snapshot(codex_sessions.history(home, True), {}, tasks)
-                busy = max(busy, len(tasks.active) - waiting)
-                if not tasks.muted:
-                    done = sum(kind == 'completed' for kind, _ in tasks.notices.values())
-                    failed = len(tasks.notices) - done
-            except (ImportError, OSError, ValueError, sqlite3.Error):
-                pass
-            print(render(sys.argv[1], max(1, int(sys.argv[2] or '80')), *sys.argv[3:],
-                         online=online, busy=busy, waiting=waiting, done=done, failed=failed))
+            online, busy, waiting, done, failed = task_counts()
+            return render(argv[1], max(1, int(argv[2] or '80')), *argv[3:],
+                          online=online, busy=busy, waiting=waiting, done=done, failed=failed)
         except Exception:
-            print(' status unavailable ')
+            return ' status unavailable '
+
+
+if __name__ == '__main__':
+    result = query(sys.argv[1:])
+    if result:
+        print(result)

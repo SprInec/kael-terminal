@@ -151,6 +151,51 @@ class StatusTest(unittest.TestCase):
             git('remote', 'set-url', 'work', 'https://example.org/github/repo.git')
             self.assertEqual(status.git_status(repo), ('main', '', ''))
 
+    def test_shared_git_rechecks_config_and_expires_slow_repos(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(status, '_shared', True), \
+                patch.object(status, '_repositories', {}), patch.object(status, 'git_status') as git, \
+                patch.object(status.time, 'monotonic') as clock:
+            root = Path(directory)
+            (root / '.git').mkdir()
+            clock.side_effect = [10, 10.4, 11, 12, 12.4, 17, 17.4]
+            git.side_effect = ['first', 'updated', 'expired']
+            self.assertEqual(status.sampled_git(root, root), 'first')
+            self.assertEqual(status.sampled_git(root / 'subdir', root), 'first')
+            (root / '.git/config').touch()
+            self.assertEqual(status.sampled_git(root, root), 'updated')
+            self.assertEqual(status.sampled_git(root, root), 'expired')
+
+    def test_status_only_requests_last_fourteen_visible_rows(self):
+        rows = '$0:@1.%1 101 node 55\n'
+        with patch.object(status.subprocess, 'check_output', side_effect=[rows, 'esc to interrupt']) as call, \
+                patch.object(status, 'foreground_processes', return_value=[102]), \
+                patch.object(status, 'cli_at_pid', return_value='codex'):
+            self.assertEqual(status.codex_counts(), (1, 1, 0))
+            self.assertEqual(call.call_args.args[0][-4:], ['-S', '41', '-t', '%1'])
+
+    def test_gpu_driver_backoff(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, XDG_CACHE_HOME=directory), \
+                patch.object(status.time, 'monotonic', side_effect=[10, 11, 12]), \
+                patch.object(status.time, 'sleep'), patch.object(status, 'amd_usage', return_value=21), \
+                patch.object(status, 'gpu_usage', return_value=None) as probe:
+            for _ in range(3):
+                self.assertEqual(status.telemetry()[1][-1], 21)
+            probe.assert_called_once()
+
+    def test_poll_cache_observes_wal_and_read_state(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as directory, patch.object(status, '_shared', True), \
+                patch.object(status, '_last_poll', None):
+            home = Path(directory)
+            data = Mock()
+            data.latest.return_value = home / 'threads.sqlite'
+            for change in (None, 'threads.sqlite-wal', 'codex-sessions.sqlite'):
+                if change:
+                    (home / change).touch()
+                status.poll_tasks(data, home, home)
+                status.poll_tasks(data, home, home)
+            self.assertEqual(data.poll.call_count, 3)
+
     def test_git_label_width(self):
         self.assertEqual(status.git_label('main', '!2 +12 ⇡3', 13), ' main !2…')
         self.assertEqual(status.git_label('main', '!2 ⇡3', 12, ''), ' main !2 ⇡3')

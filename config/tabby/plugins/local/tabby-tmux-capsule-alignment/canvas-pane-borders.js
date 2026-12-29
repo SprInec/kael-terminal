@@ -84,14 +84,15 @@ function attachPaneBorders(terminal) {
             for (let row = first; row <= last; row++) {
                 const line = buffer.lines.get(buffer.ydisp + row);
                 if (!line?._extendedAttrs || !line.getBg) continue;
-                const rowFrames = new Map();
-                for (const [column, attributes] of Object.entries(line._extendedAttrs)) {
+                let rowFrames;
+                for (const column in line._extendedAttrs) {
+                    const attributes = line._extendedAttrs[column];
                     const x = Number(column);
                     if (x >= terminal.cols || !(line.getBg(x) & extendedFlag)) continue;
                     const frame = frames.get(attributes);
-                    if (frame) rowFrames.set(x, frame);
+                    if (frame) (rowFrames ??= new Map()).set(x, frame);
                 }
-                if (rowFrames.size) result.set(row, rowFrames);
+                if (rowFrames?.size) result.set(row, rowFrames);
             }
             return result;
         },

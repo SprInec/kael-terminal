@@ -42,3 +42,24 @@ test('a watchdog flush preserves the escape prefix of a split Sixel terminator',
     batcher.feed(`${sixel.slice(-1)}${end}`);
     assert.equal(writes.join(''), sixel);
 });
+
+test('bulk runs preserve SGR, unicode and control strings at every split', () => {
+    const payload = '中文🪐\x1b[38:2:1:2:3m' + 'x'.repeat(80) +
+        '\x1b]0;' + end + '\x07' + sixel + '\x90' + begin + '\x9c' + '\x1b[0m';
+    const input = begin + payload + '\x9b?2026l';
+    for (let split = 0; split <= input.length; split++) {
+        const writes = [];
+        const batcher = new SyncFrameBatcher(text => writes.push(text));
+        batcher.feed(input.slice(0, split));
+        batcher.feed(input.slice(split));
+        assert.deepEqual(writes, [payload]);
+        assert.equal(batcher.state, 'ground');
+    }
+});
+
+test('a long run honors the size limit without splitting a surrogate pair', () => {
+    const writes = [];
+    const batcher = new SyncFrameBatcher(text => writes.push(text), { limit: 4 });
+    batcher.feed(begin + 'abcd🪐' + 'x'.repeat(1000) + end);
+    assert.deepEqual(writes, ['abcd🪐', 'x'.repeat(1000)]);
+});

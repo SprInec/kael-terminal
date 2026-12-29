@@ -75,8 +75,8 @@ function findTmuxStatus(line, cell, columns, buffer, row, defaultRGB) {
     return { cells, sessionEnd, barBackground, nativeBackground, segmentColors, alignToPane: paneEdges.has(paneCell?.getChars()) };
 }
 
-function findYaziStatus(line, cell, columns) {
-    if (!/ (NOR|SEL|UNS) /.test(line.translateToString(true))) return null;
+function findYaziStatus(line, cell, columns, text) {
+    if (!/ (NOR|SEL|UNS) /.test(text)) return null;
     const row = readCells(line, cell, columns);
     const cells = [];
     // The mode and its outgoing arrow identify the start, including within a split pane.
@@ -101,7 +101,7 @@ function findYaziStatus(line, cell, columns) {
     return { cells, barBackground: yaziBackground, segmentColors: yaziSegmentColors };
 }
 
-function findStatuses(terminal, first, last) {
+function findStatuses(terminal, first, last, rowText) {
     const statuses = new Map();
     const buffer = terminal.buffer.active;
     if (terminal.hasSelection() || buffer.viewportY !== buffer.baseY) return statuses;
@@ -111,7 +111,9 @@ function findStatuses(terminal, first, last) {
     for (let row = first; row <= last; row++) {
         const line = buffer.getLine(buffer.viewportY + row);
         if (!line) continue;
-        const yazi = findYaziStatus(line, cell, terminal.cols);
+        const text = line.translateToString(true);
+        if (rowText) rowText[row] = text;
+        const yazi = findYaziStatus(line, cell, terminal.cols, text);
         const status = yazi ?? (row === terminal.rows - 1 ? findTmuxStatus(line, cell, terminal.cols, buffer, row, defaultRGB) : null);
         if (status) statuses.set(row, status);
     }

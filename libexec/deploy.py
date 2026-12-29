@@ -265,6 +265,7 @@ def config_files(headless, tabby_modules, tudo_official=False):
         "tmux/codex_data.py": XDG_CONFIG / "tmux/codex_data.py",
         "tmux/codex_sessions.py": XDG_CONFIG / "tmux/codex_sessions.py",
         "tmux/codex_resume.py": XDG_CONFIG / "tmux/codex_resume.py",
+        "tmux/status_client.py": XDG_CONFIG / "tmux/status_client.py",
         "tmux/status.py": XDG_CONFIG / "tmux/status.py",
         "tmux/monitor.py": XDG_CONFIG / "tmux/monitor.py",
         "tmux/usage.py": XDG_CONFIG / "tmux/usage.py",
@@ -409,14 +410,14 @@ def apply(args):
         files = [file for file in files if file.target in targets]
     elif args.only == "codex-sessions":
         targets = handbook | {XDG_CONFIG / "tmux" / name for name in
-                              ("status.py", "status.conf", "monitor.py", "usage.py", "usage_actions.py", "codex_sessions.py",
+                              ("status.py", "status_client.py", "status.conf", "monitor.py", "usage.py", "usage_actions.py", "codex_sessions.py",
                                "codex_data.py", "codex_markdown.py", "codex_resume.py", "palette.py")}
         targets.update((DATA / "bin/codex-sixel", XDG_CONFIG / "kael-terminal/terminal-tools.zsh"))
         targets.update(TABBY / "plugins/local/tabby-tmux-capsule-alignment" / name
                        for name in ("status-motion.js", "monitor-bars.js", "workspace-motion.js", "renderer.js"))
         files = [file for file in files if file.target in targets]
     elif args.only == "shortcuts":
-        targets = {*handbook, HOME / ".tmux.conf",
+        targets = {*handbook, HOME / ".tmux.conf", XDG_CONFIG / "tmux/status_client.py", XDG_CONFIG / "tmux/status.py",
                    XDG_CONFIG / "kael-terminal/completion-sources.zsh",
                    XDG_CONFIG / "kael-terminal/terminal-tools.zsh",
                    XDG_CONFIG / "kael-terminal/completion.zsh",

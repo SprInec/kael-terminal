@@ -113,7 +113,8 @@ alias y='yazi'
 # A child shell (e.g. a new tmux pane) inherits the active environment,
 # but needs the shell functions. Avoid starting Python to activate it again.
 if [[ -x "$HOME/anaconda3/bin/conda" ]]; then
-  if [[ -n ${CONDA_PREFIX-} && ${CONDA_EXE-} == "$HOME/anaconda3/bin/conda" &&
+  if [[ ( ( -n ${CONDA_PREFIX-} && ${CONDA_EXE-} == "$HOME/anaconda3/bin/conda" ) ||
+          ( -z ${CONDA_PREFIX-} && ${KAEL_CONDA_INIT:-auto} == lazy ) ) &&
         -r "$HOME/anaconda3/etc/profile.d/conda.sh" ]]; then
     source "$HOME/anaconda3/etc/profile.d/conda.sh"
   elif __terminal_conda_setup="$("$HOME/anaconda3/bin/conda" shell.zsh hook 2>/dev/null)"; then
@@ -124,11 +125,50 @@ if [[ -x "$HOME/anaconda3/bin/conda" ]]; then
   unset __terminal_conda_setup
 fi
 
+# Generated code is private and atomically replaced. Keep initialization
+# at top level so plugin variables and widgets retain their normal scope.
+typeset _kael_init_cache=${XDG_CACHE_HOME:-$HOME/.cache}/kael-terminal
+[[ -d $_kael_init_cache ]] || command mkdir -p -m 700 -- "$_kael_init_cache"
+_kael_generate() {
+  local target=$1 tmp=$1.$$ config=$HOME/.atuin/config.toml
+  shift
+  [[ -f $target && $target -nt ${commands[$1]} &&
+     ( $1 != atuin || ! -f $config || $target -nt $config ) &&
+     $target -nt $_kael_config/kael-terminal/terminal-tools.zsh ]] && return 0
+  (umask 077; setopt noclobber
+   exec > "$tmp" || exit 1
+   command "$@" || { command rm -f -- "$tmp"; exit 1; }) &&
+    command mv -f -- "$tmp" "$target"
+}
+
 if (( $+commands[zoxide] )); then
-  eval "$(zoxide init zsh)"
+  if [[ -z ${_ZO_RESOLVE_SYMLINKS-} && -z ${_ZO_ECHO-} && -z ${_ZO_FZF_OPTS-} ]] &&
+      _kael_generate "$_kael_init_cache/zoxide.zsh" zoxide init zsh; then
+    source "$_kael_init_cache/zoxide.zsh"
+  else
+    eval "$(zoxide init zsh)"
+  fi
 fi
 if (( $+commands[starship] )); then
   export STARSHIP_CONFIG="${STARSHIP_CONFIG:-$_kael_config/starship.toml}"
+  # Ask Starship for its configured distro symbol once per config/OS change.
+  if [[ $STARSHIP_CONFIG == "$_kael_config/starship.toml" ]]; then
+    _kael_icon_file=$_kael_init_cache/os-icon
+    if [[ -f $_kael_icon_file && $_kael_icon_file -nt $STARSHIP_CONFIG &&
+          $_kael_icon_file -nt /etc/os-release && $_kael_icon_file -nt $commands[starship] ]]; then
+      KAEL_OS_ICON=$(<"$_kael_icon_file")
+    else
+      KAEL_OS_ICON=$(STARSHIP_SHELL=fish command starship module os)
+      KAEL_OS_ICON=${KAEL_OS_ICON#*$'\e['*m}
+      KAEL_OS_ICON=${KAEL_OS_ICON%%$'\e['*}
+      if [[ -n $KAEL_OS_ICON ]]; then
+        (umask 077; setopt noclobber; print -r -- "$KAEL_OS_ICON" > "$_kael_icon_file.$$") &&
+          command mv -f -- "$_kael_icon_file.$$" "$_kael_icon_file"
+      fi
+    fi
+    export KAEL_OS_ICON
+    unset _kael_icon_file
+  fi
   eval "$(starship init zsh)"
   # Only explain needs a dynamic legend. Keep prompt rendering native.
   starship() {
@@ -167,13 +207,25 @@ fi
   source /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh
 
 if (( $+commands[atuin] )); then
-  eval "$(atuin init zsh)"
+  if [[ -z ${ATUIN_CONFIG_DIR-} && -z ${ATUIN_HOME-} ]] &&
+      _kael_generate "$_kael_init_cache/atuin.zsh" atuin init zsh; then
+    source "$_kael_init_cache/atuin.zsh"
+  else
+    eval "$(atuin init zsh)"
+  fi
 fi
 
 if (( $+commands[fzf] )); then
-  FZF_CTRL_R_COMMAND= FZF_ALT_C_COMMAND= source <(fzf --zsh)
+  if _kael_generate "$_kael_init_cache/fzf.zsh" fzf --zsh; then
+    FZF_CTRL_R_COMMAND= FZF_ALT_C_COMMAND= source "$_kael_init_cache/fzf.zsh"
+  else
+    FZF_CTRL_R_COMMAND= FZF_ALT_C_COMMAND= source <(fzf --zsh)
+  fi
   bindkey '^I' expand-or-complete
 fi
+
+unfunction _kael_generate
+unset _kael_init_cache
 
 # Load after fzf binds Tab, before local overrides and syntax highlighting.
 if [[ ${KAEL_COMPLETION:-menu} == native && -r "$_kael_config/kael-terminal/completion-view.zsh" ]]; then
@@ -194,14 +246,17 @@ fi
 
 # Cache the available widgets before applying personal bindings.
 _kael_keys_init() {
-  local dir=${XDG_CACHE_HOME:-$HOME/.cache}/kael-terminal map
-  if command mkdir -p -m 700 -- "$dir"; then
-    {
+  local dir=${XDG_CACHE_HOME:-$HOME/.cache}/kael-terminal map keys
+  if [[ -d $dir ]]; then
+    keys=$(
       for map in emacs menuselect viins vicmd; do
         print -r -- "$map"
         bindkey -M "$map"
       done
-    } >| "$dir/zsh-keys.$$" && command mv -f -- "$dir/zsh-keys.$$" "$dir/zsh-keys"
+    )
+    if [[ ! -f $dir/zsh-keys || "$(<"$dir/zsh-keys")" != "$keys" ]]; then
+      print -r -- "$keys" >| "$dir/zsh-keys.$$" && command mv -f -- "$dir/zsh-keys.$$" "$dir/zsh-keys"
+    fi
   fi
   [[ ! -r "$_kael_config/kael-terminal/keys.zsh" ]] ||
     source "$_kael_config/kael-terminal/keys.zsh"

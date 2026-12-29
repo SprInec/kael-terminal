@@ -77,7 +77,7 @@ def explain(args):
     for line in result.stdout.splitlines(keepends=True):
         sys.stdout.write(line)
         value, separator, description = COLOR.sub("", line).rpartition(" - ")
-        if separator and description.strip() == "Git 图例":
+        if separator and description.strip() in ("Git 图例", "Symbol representing the state of the repo"):
             for entry in legend(value.strip(), bool(COLOR.search(line))):
                 print(entry)
     return result.returncode

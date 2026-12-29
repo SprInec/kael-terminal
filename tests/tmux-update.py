@@ -35,6 +35,8 @@ with tempfile.TemporaryDirectory() as directory:
                              and '--hover memory' not in line and '--hover disk' not in line
                              and '--hover clock' not in line and '--hover host' not in line
                              and '--hover load' not in line) + '\n')
+    old.write_text(old.read_text().replace('/usr/bin/python3 -S ', 'python3 ')
+                   .replace('/tmux/status_client.py', '/tmux/status.py'))
     started = {}
     try:
         for socket, exe in zip(sockets, (legacy, binary)):
@@ -44,6 +46,7 @@ with tempfile.TemporaryDirectory() as directory:
             assert not tm(socket, 'show', '-gqv', '@kael-clock-preview')
         tm(sockets[0], 'bind-key', '-n', 'MouseDown1Control5', 'display-message', 'custom')
         tm(sockets[0], 'set', '-g', '@kael-load-preview', 'custom')
+        tm(sockets[0], 'set', '-g', '@status-cli', 'custom')
         assert '状态栏' in update('--dry-run')
         assert not tm(sockets[1], 'show', '-gqv', '@kael-clock-preview')
         result = update()
@@ -53,6 +56,9 @@ with tempfile.TemporaryDirectory() as directory:
         for socket in sockets:
             assert tm(socket, 'display', '-p', '#{pid}:#{pane_id}') == started[socket]
             assert tm(socket, 'show', '-gqv', '@kael-window-preview').strip() == 'off'
+            assert 'status_client.py' in tm(socket, 'show', '-gqv', '@status-right-job')
+            if socket == sockets[0]:
+                assert tm(socket, 'show', '-gqv', '@status-cli').strip() == 'custom'
             bindings = tm(socket, 'list-keys', '-T', 'root')
             for key in ('MouseDown1Control5', 'MouseDown3Control5', 'MouseDown1Control6', 'MouseDown3Control6'):
                 assert key in bindings

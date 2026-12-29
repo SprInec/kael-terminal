@@ -659,6 +659,12 @@ The official binary does not include the repository's Kael theme or cursor patch
 | Xclip / wl-clipboard | `xclip -selection clipboard -o`, `wl-paste` | Read the clipboard on X11 or Wayland. Supplied by desktop installation |
 | ncurses / terminfo | `tic -V`, `infocmp xterm-256color` | Inspect terminal capabilities |
 
+### Startup and status refresh
+
+Kael respects Conda's automatic activation by default. To activate environments on demand, add `export KAEL_CONDA_INIT=lazy` before the managed Kael block in `~/.zshrc`. A new shell still inherits an active environment. Otherwise run `conda activate base` or specify another environment name.
+
+Zsh caches tool initialization scripts and the OS icon in `$XDG_CACHE_HOME/kael-terminal` (default `~/.cache/kael-terminal`). A local tmux worker starts on demand and exits after 15 idle seconds. Panes share samples, so CPU and GPU readings may appear one refresh later. Slow repositories cache Git status for up to five seconds. Hover details still query Git directly.
+
 System dependencies also include APT, CA certificates and curl, tar/unzip/xz, checksum utilities, a C compiler, Autoconf, Automake, Bison, pkg-config, patch, and the development packages for libevent, ncurses, zlib, and libpng. Check the environment with `cc --version`, `pkg-config --modversion libevent`, or `./bootstrap.sh --dry-run`. [btop configuration](config/btop/btop.conf) · [System dependency list](bootstrap.sh)
 
 ## Configuration and maintenance

@@ -101,3 +101,8 @@ test('reduced motion keeps accurate bars without animation and empty rails have 
     assert.equal(m.bars.at(-2)[2], 45);
     assert.equal(m.pending(), false);
 });
+
+test('reuse text already translated for this paint on ordinary output', () => {
+    const row = { translateToString() { assert.fail('translated twice'); } };
+    assert.deepEqual(meters(row, 80, {}, 'ordinary output'), []);
+});

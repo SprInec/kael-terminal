@@ -671,6 +671,12 @@ tudo
 | Xclip / wl-clipboard | `xclip -selection clipboard -o`、`wl-paste` | 分别在 X11 与 Wayland 读取剪贴板。由桌面安装提供 |
 | ncurses / terminfo | `tic -V`、`infocmp xterm-256color` | 检查终端能力描述 |
 
+### 启动与状态刷新
+
+默认保留 Conda 的自动激活设置。如果希望新终端按需激活环境，在 `~/.zshrc` 的 Kael 托管块之前加入 `export KAEL_CONDA_INIT=lazy`。新 Shell 仍继承已激活的环境。没有继承环境时，运行 `conda activate base` 或指定环境名即可。
+
+Zsh 在 `$XDG_CACHE_HOME/kael-terminal`（默认 `~/.cache/kael-terminal`）缓存工具初始化脚本和系统图标。tmux 在收到状态请求时启动本机采集进程，闲置 15 秒后退出。多个窗格共用采样结果，CPU 和 GPU 数值可能晚一次刷新显示。慢仓库的 Git 状态最多缓存 5 秒，悬停详情仍会实时查询。
+
 系统依赖还包括 APT、证书包与 curl、tar/unzip/xz、校验工具、C 编译器、Autoconf、Automake、Bison、pkg-config、patch 以及 libevent、ncurses、zlib、libpng 的开发包。需要检查构建环境时可运行 `cc --version`、`pkg-config --modversion libevent` 或 `./bootstrap.sh --dry-run`。[btop 配置](config/btop/btop.conf) · [系统依赖声明](bootstrap.sh)
 
 ## 配置与维护
