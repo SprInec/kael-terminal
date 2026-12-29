@@ -428,6 +428,53 @@ function drawCommitBadge(layer, cap, badge, col, row, cw, ch) {
     } finally { ctx.restore(); }
 }
 
+// Keep the seven rows inside their terminal hit boxes. Move the outer
+// weekdays towards Thursday, leaving both vertical rules continuous.
+function weekdayShift(day, height) {
+    return Math.sign(3 - day) * Math.round(Math.abs(3 - day) * height * 0.075);
+}
+
+function weekdayRow(buffer, col, row, height) {
+    const y = buffer.viewportY + row;
+    const line = buffer.getLine(y);
+    if (!line || col + 2 >= line.length) return;
+    const day = '一二三四五六日'.indexOf(line.getCell(col + 2)?.getChars() || ' ');
+    if (day < 0 || row <= day) return;
+    const heading = buffer.getLine(y - day - 1);
+    if (!heading?.translateToString(true).includes('按星期提交')) return;
+    let divider = col + 4;
+    while (divider < line.length && line.getCell(divider).getChars() !== '│') divider++;
+    if (divider + 13 > line.length ||
+        heading.translateToString(true, divider + 3, divider + 13) !== '按星期提交') return;
+    let end = divider + 1;
+    while (end < line.length && line.getCell(end).getChars() !== '│') end++;
+    return { row, start: col, divider, end, dy: weekdayShift(day, height) };
+}
+
+// A partial repaint can start at a tile. In the heatmap-only layout
+// Gitoui omits 周 and labels just Monday, Wednesday, Friday and Sunday.
+function heatmapRow(buffer, col, row, height) {
+    const y = buffer.viewportY + row;
+    const line = buffer.getLine(y);
+    for (let x = col - 1; x >= 0; x--) {
+        const c = line?.getCell(x)?.getChars();
+        if (c === '周') return weekdayRow(buffer, x, row, height);
+        if (c !== '│') continue;
+        const start = x + 2;
+        if (col !== start && (col < start + 4 || (col - start) % 2)) return;
+        for (let day = 0; day < 7 && day + 2 <= row; day++) {
+            const monday = y - day;
+            if (buffer.getLine(monday)?.getCell(start)?.getChars() !== '一') continue;
+            const tab = buffer.getLine(monday - 2)?.translateToString(true, start, start + 12);
+            if (!tab?.match(/H (近 30 天|全部历史)/)) continue;
+            let end = col + 1;
+            while (end < line.length && line.getCell(end).getChars() !== '│') end++;
+            return { row, start, divider: end, end, dy: weekdayShift(day, height) };
+        }
+        return;
+    }
+}
+
 // Box-drawing characters can ignore bold in the xterm atlas. Paint the
 // filled run once, preserving the native thin track and Gitoui's hover RGB.
 function drawWeekdayBar(buffer, ctx, cell, col, row, cw, ch) {
@@ -444,7 +491,7 @@ function drawWeekdayBar(buffer, ctx, cell, col, row, cw, ch) {
                 next.getFgColor() !== color || next.isInverse() || next.isInvisible()) break;
             end++;
         }
-        const thickness = Math.max(2, Math.round(ch * 0.27));
+        const thickness = Math.max(2, Math.round(ch * 0.36));
         ctx.save();
         ctx.fillStyle = cssRgb(color);
         ctx.fillRect(col * cw, row * ch + Math.round((ch - thickness) / 2), (end - col) * cw, thickness);
@@ -493,8 +540,7 @@ function withGitouiIcons(term, layer, dimensions, draw) {
         };
     }
     let paintedRow = -1, paintedStart, paintedEnd;
-    layer._drawChars = function (cell, col, row) {
-        if (row === paintedRow && col > paintedStart && col < paintedEnd) return;
+    function drawCell(cell, col, row) {
         const icon = cell.getChars();
         if (icon === '━' && cell.isBold() && cell.isFgRGB() && !cell.isInverse() && !cell.isInvisible()) {
             const end = drawWeekdayBar(buffer, layer._ctx, cell, col, row, width, height);
@@ -591,6 +637,31 @@ function withGitouiIcons(term, layer, dimensions, draw) {
             center = textCenters[Number(bold)] ??= textCenter(layer, height, bold);
         }
         drawIcon(layer._ctx, icon, col, row, width, height, rgb, scale, before === '', center);
+    }
+    let weekday;
+    layer._drawChars = function (cell, col, row) {
+        if (row === paintedRow && col > paintedStart && col < paintedEnd) return;
+        const char = cell.getChars();
+        if (char === '周') weekday = weekdayRow(buffer, col, row, height);
+        const tile = char === '\u{f0764}';
+        const compactLabel = /^[一三五日]$/.test(char) && col >= 2 &&
+            buffer.getLine(buffer.viewportY + row)?.getCell(col - 2)?.getChars() === '│';
+        if ((tile || compactLabel) && (weekday?.row !== row || col < weekday.start || col >= weekday.end))
+            weekday = heatmapRow(buffer, col, row, height);
+        if (!weekday || weekday.row !== row || col < weekday.start ||
+            col === weekday.divider || col >= weekday.end) return drawCell.apply(this, arguments);
+        const ctx = layer._ctx;
+        ctx.save();
+        try {
+            if (tile && col < weekday.divider && cell.isFgRGB() && !cell.isInverse() && !cell.isInvisible()) {
+                // Use the same centre as the bar, independent of font baseline and atlas clipping.
+                ctx.fillStyle = cssRgb(cell.getFgColor());
+                ctx.fillRect(col * width, row * height + Math.round((height - width) / 2) + weekday.dy, width, width);
+                return;
+            }
+            ctx.translate(0, weekday.dy);
+            return drawCell.apply(this, arguments);
+        } finally { ctx.restore(); }
     };
     try { return draw(); } finally {
         layer._drawChars = native;

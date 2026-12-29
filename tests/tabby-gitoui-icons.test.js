@@ -197,6 +197,44 @@ test('commit badges centre visible ink with equal padding and keep the next cell
     }
 });
 
+test('weekday labels, heatmap and counts move together without shifting rules or adjacent panes', () => {
+    const dims = { device: { cell: { width: 8, height: 25 } }, css: { cell: { height: 25 } } };
+    const stack = [], offsets = [], boxes = [];
+    let dy = 0;
+    const ctx = { save() { stack.push(dy); }, restore() { dy = stack.pop(); }, translate(x, y) { dy += y; },
+        fillRect(x, y, w, h) { boxes.push([this.fillStyle, x, y + dy, w, h]); } };
+    const layer = { _ctx: ctx, _drawChars() { offsets.push(dy); } };
+    const heading = { translateToString: (_, start, end) =>
+        start === undefined || (start === 11 && end === 21) ? '按星期提交' : '' };
+    for (const [i, day] of [...'一二三四五六日'].entries()) {
+        const cells = [...('周 ' + day + '   \u{f0764} │  ─         3 │X')].map(c => ({
+            getChars: () => c, isFgRGB: () => true, getFgColor: () => 0xf3b849,
+            isInverse: () => false, isInvisible: () => false,
+        }));
+        const line = { length: cells.length, getCell: x => cells[x] };
+        const term = { buffer: { active: { type: 'alternate', viewportY: 4,
+            getLine: y => y === 5 ? heading : line } } };
+        offsets.length = 0;
+        withGitouiIcons(term, layer, dims, () => {
+            for (const x of [0, 2, 6, 8, 11, 21, 23, 24]) layer._drawChars(cells[x], x, i + 2);
+        });
+        const shift = [6, 4, 2, 0, -2, -4, -6][i];
+        assert.deepEqual(offsets, [shift, shift, 0, shift, shift, 0, 0]);
+        const box = ['#f3b849', 48, (i + 2) * 25 + 9 + shift, 8, 8];
+        assert.deepEqual(boxes.pop(), box);
+        withGitouiIcons(term, layer, dims, () => layer._drawChars(cells[6], 6, i + 2));
+        assert.deepEqual(boxes.pop(), box);
+
+        // Without the chart, only alternating rows have a weekday label.
+        cells[0] = { getChars: () => '│' };
+        cells[2] = { getChars: () => i % 2 ? ' ' : day };
+        term.buffer.active.getLine = y => y === 4 ? { translateToString: () => ' H 全部历史 ' } :
+            y === i + 6 ? line : y === 6 ? { getCell: () => ({ getChars: () => '一' }) } : undefined;
+        withGitouiIcons(term, layer, dims, () => layer._drawChars(cells[6], 6, i + 2));
+        assert.deepEqual(boxes.pop(), box);
+    }
+});
+
 test('weekday bars thicken only the coloured run beneath the matching heading', () => {
     for (const height of [18, 23, 36]) {
         const boxes = [], native = [];
@@ -213,7 +251,7 @@ test('weekday bars thicken only the coloured run beneath the matching heading', 
         }) } } };
         const draw = row => cells.forEach((cell, x) => layer._drawChars(cell, x, row));
         withGitouiIcons(term, layer, dims, () => draw(8));
-        const h = Math.round(height * 0.27);
+        const h = Math.round(height * 0.36);
         assert.deepEqual(boxes, [['#f3b849', 27, 8 * height + Math.round((height - h) / 2), 27, h]]);
         assert.deepEqual(native, [0, 1, 2, 6, 7, 8, 9, 10]);
         native.length = 0;

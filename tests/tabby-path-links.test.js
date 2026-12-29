@@ -76,7 +76,7 @@ test('hover and release send coordinates once, drag restores ordinary selection,
     element.dispatchEvent(new Mouse('mousedown'));
     assert.equal(input.length, 0);
     doc.dispatchEvent(new Mouse('mouseup'));
-    assert.deepEqual(input, ['\x1b[<28;9;2M\x1b[<28;9;2m']);
+    assert.deepEqual(input, ['\x1b[<24;9;2M\x1b[<24;9;2m\x1b[<28;9;2M\x1b[<28;9;2m']);
     assert.equal(native, 0);
     element.dispatchEvent(new Mouse('mousedown'));
     doc.dispatchEvent(new Mouse('mousemove', { clientX: 100 }));
@@ -102,7 +102,7 @@ test('floating contents are clickable, mixed layers, borders and stale presses a
     assert.equal(rule.style.display, 'block');
     element.dispatchEvent(new Mouse('mousedown'));
     doc.dispatchEvent(new Mouse('mouseup'));
-    assert.deepEqual(input, ['\x1b[<28;9;2M\x1b[<28;9;2m']);
+    assert.deepEqual(input, ['\x1b[<24;9;2M\x1b[<24;9;2m\x1b[<28;9;2M\x1b[<28;9;2m']);
     element.dispatchEvent(new Mouse('mousedown'));
     row.get(0).floating = row.get(15).floating = false;
     doc.dispatchEvent(new Mouse('mouseup'));
@@ -154,11 +154,12 @@ test('Sixel image click, stale mouseup and plain path', () => {
  element.dispatchEvent(new Mouse('mousemove'));
  assert.equal(screen.style.cursor,'pointer');
  element.dispatchEvent(new Mouse('mousedown'));doc.dispatchEvent(new Mouse('mouseup'));
- assert.deepEqual(opened,[canvas]); assert.equal(input.length,0);
+ assert.deepEqual(opened,[canvas]);
+ assert.deepEqual(input, ['\x1b[<24;9;2M\x1b[<24;9;2m']);
  element.dispatchEvent(new Mouse('mousedown'));attrs[8].imageId=2;doc.dispatchEvent(new Mouse('mouseup'));
- assert.equal(opened.length,1);
+ assert.equal(opened.length,1); assert.equal(input.length,1);
  delete attrs[8];element.dispatchEvent(new Mouse('mousedown'));doc.dispatchEvent(new Mouse('mouseup'));
- assert.equal(input.length,1);adapter.dispose();
+ assert.equal(input.length,2);adapter.dispose();
 });
 
 test('open the unique original or retain a private preview when lookup or viewer fails', async () => {

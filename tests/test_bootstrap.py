@@ -1,9 +1,11 @@
 """Offline bootstrap tests with real configuration deployment in a temporary HOME."""
 
 import hashlib
+import json
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -248,6 +250,22 @@ chmod +x "$1"
         self.assertEqual(log.read_text(), "gitoui\n")
         self.assertEqual((self.home / "events").read_text().splitlines(),
                          ["update", "install", "installed"])
+
+    @unittest.skipUnless(shutil.which("npm"), "requires npm")
+    def test_tabby_uninstall_does_not_fetch_host_dependencies(self):
+        self.bootstrap()
+        plugins = self.home / ".config/tabby/plugins"
+        lock = plugins / "package-lock.json"
+        before = json.loads(lock.read_text())["packages"]
+        # Tabby uses Arborist without bootstrap's --legacy-peer-deps. Removing
+        # SFTP+ must not pull in the host APIs used by cursor-trail.
+        subprocess.run(["npm", "uninstall", "--package-lock-only", "--offline",
+                        "--cache", self.home / "empty-cache", "--ignore-scripts",
+                        "--no-audit", "--no-fund", "tabby-sftp-plus"],
+                       cwd=plugins, check=True, stdout=subprocess.PIPE)
+        after = json.loads(lock.read_text())["packages"]
+        self.assertIn("node_modules/tabby-sftp-plus", before)
+        self.assertEqual(set(after), set(before) - {"node_modules/tabby-sftp-plus"})
 
     def test_uninstall_keeps_plugin_replaced_by_directory(self):
         self.bootstrap()

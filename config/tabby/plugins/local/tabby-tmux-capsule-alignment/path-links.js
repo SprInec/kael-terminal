@@ -180,14 +180,21 @@ function attachPathLinks(tab, visibleFrames, openImage = openBitmap) {
         if (!end || end.floating !== link.floating || end.end !== link.end ||
             end.row !== link.row || end.left !== link.left || end.value !== link.value ||
             Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) >= 4) return;
+        // The captured press never reaches tmux's MouseDown1Pane. Use the
+        // focus-only binding after drag and stale-click checks, even for
+        // missing paths and images opened entirely in Tabby.
+        const coords = ';' + (link.col + 1) + ';' + (link.row + 1);
+        const focus = '\x1b[<24' + coords;
+        const selectPane = focus + 'M' + focus + 'm';
         if (link.addon) {
+            tab.sendInput(selectPane);
             const canvas = link.addon.getImageAtBufferCell(link.col, link.y);
             if (canvas) Promise.resolve(openImage(canvas)).catch(err => console.error('Kael image preview', err));
             return;
         }
         // SGR Ctrl+Alt+Shift+left. Only coordinates cross the terminal boundary.
-        const mouse = '\x1b[<28;' + (link.col + 1) + ';' + (link.row + 1);
-        tab.sendInput(mouse + 'M' + mouse + 'm');
+        const mouse = '\x1b[<28' + coords;
+        tab.sendInput(selectPane + mouse + 'M' + mouse + 'm');
     }
     function click(event) {
         if (!suppressClick) return;

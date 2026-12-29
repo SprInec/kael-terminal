@@ -35,7 +35,8 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([repo / 'install.sh', '--no-tui', '--only', 'path-links'], env=env, check=True)
     conf = (root / 'tmux/independent-borders.conf').read_text()
     helper = next(line for line in conf.splitlines() if line.startswith('set -g @kael-codex-path-helper '))
-    (root / 'bindings').write_text(f'set -g mouse on\n{helper}\n')
+    focus = [line for line in conf.splitlines() if line.startswith('bind-key -T root C-M-Mouse') and '1Pane' in line]
+    (root / 'bindings').write_text('\n'.join(['set -g mouse on', helper, *focus, '']))
     for name in ('xdg-open', 'nvim'):
         exe = root / name
         exe.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/' + name + '.args"\n')
@@ -74,8 +75,9 @@ qa!
                                       '#{pane_left} #{pane_top} #{pane_width}').split())
 
         def click(col, row=top):
-            report = f'\033[<28;{left + col + 1};{row + 1}'
-            tm('outer', 'send-keys', '-l', report + 'M' + report + 'm')
+            coords = f';{left + col + 1};{row + 1}'
+            tm('outer', 'send-keys', '-l', ''.join(
+                f'\033[<{button}{coords}M\033[<{button}{coords}m' for button in (24, 28)))
 
         def flags(x, y):
             pattern = rb'\x1b\]7757;%d;%d;1;(\d+);' % (x, y)
@@ -89,6 +91,10 @@ qa!
         click(19 - left)
         time.sleep(.2)
         assert not (root / 'xdg-open.args').exists() and not (root / 'nvim.args').exists()
+        # A path-shaped token captures the click even if no file exists.
+        assert tm('inner', 'display', '-p', '#{pane_id}') != pane
+        click(44)
+        wait_for(lambda: tm('inner', 'display', '-p', '#{pane_id}') == pane)
         click(9)
         editor = root / 'nvim.args'
         wait_for(editor.exists)
