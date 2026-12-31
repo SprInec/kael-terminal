@@ -9,6 +9,18 @@ for (const [composer, history] of [[0x1e1e1e, 0x282828], [0x323232, 0x3c3c3c]]) 
 }
 const inactiveComposer = 0x212121;
 const foreground = 0xcacaca;
+const isHistoryMark = mark => mark === '›';
+const isPromptMark = mark => mark === '›' || mark === '»';
+
+// Codex changes Max and Ultra ink when the terminal answers OSC 10/11.
+// Keep the fallback palette for launches without color replies.
+function activePrompt(cell) {
+    if (!cell.isBold() || !cell.isFgRGB()) return false;
+    const mark = cell.getChars(), ink = cell.getFgColor();
+    return (mark === '›' && (ink === foreground || ink === 0xf7b555 || ink === 0xffb242)) ||
+        (mark === '»' && (ink === 0xbc8cf7 || ink === 0xba82ff));
+}
+
 const composerInk = opacity => `rgba(194, 205, 201, ${opacity})`;
 const glowInk = opacity => `rgba(174, 219, 204, ${opacity})`;
 const ruleInk = composerInk(0.17);
@@ -118,9 +130,12 @@ function drawPrompt(layer, glyph, x, y, width, height, ripples) {
         ctx.lineCap = ctx.lineJoin = 'round';
         ctx.strokeStyle = promptInk;
         if (glyph.isDim?.()) ctx.globalAlpha *= 0.5;
-        ctx.moveTo(left + stroke / 2, top + stroke / 2);
-        ctx.lineTo(left + w - stroke / 2, top + h / 2);
-        ctx.lineTo(left + stroke / 2, top + h - stroke / 2);
+        const step = glyph.getChars() === '»' ? w / 2 : 0;
+        for (const start of step ? [left, left + step] : [left]) {
+            ctx.moveTo(start + stroke / 2, top + stroke / 2);
+            ctx.lineTo(start + (w - step) - stroke / 2, top + h / 2);
+            ctx.lineTo(start + stroke / 2, top + h - stroke / 2);
+        }
         ctx.stroke();
         const glow = ripples?.promptGlow(x, y);
         if (glow > 0) {
@@ -189,9 +204,8 @@ function attachCodexRipples(term, settings = {}) {
         const same = (col, row) => at(col, row) && cell.getBgColor() === color;
         let left = x, prompt = y, row = y, right = x + 1;
         while (same(left - 1, y)) left--;
-        while (same(left, prompt) && cell.getChars() !== '›') prompt--;
-        if (!same(left, prompt) || cell.getChars() !== '›' || !cell.isBold() ||
-            !cell.isFgRGB() || cell.getFgColor() !== foreground) return;
+        while (same(left, prompt) && !isPromptMark(cell.getChars())) prompt--;
+        if (!same(left, prompt) || !activePrompt(cell)) return;
         while (same(left, row + 1)) row++;
         if (row <= y || !same(x, row)) return;
         while (same(right, row)) right++;
@@ -334,13 +348,13 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames, frameAt)
             cell.getBgColor() === color;
     }
     function prompt(x, y, color) {
-        if (!matches(x, y, color) || cell.getChars() !== '›') return false;
+        if (!matches(x, y, color) || !isPromptMark(cell.getChars())) return false;
         if (color === inactiveComposer) {
             // Require the padded composer shape, not just a grey background.
             return matches(x, y - 1, color) && !cell.getChars().trim() &&
                 matches(x, y + 1, color);
         }
-        return cell.isBold() && cell.isFgRGB() && cell.getFgColor() === foreground;
+        return activePrompt(cell);
     }
     // When the chevron scrolls out, the history block touches the fixed
     // tab strip. Only inspect this pane's columns, even on a one-row redraw.
@@ -420,14 +434,14 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames, frameAt)
             // A later user message survives even when the composer is
             // covered. Its subdued chevron uses the history palette, and
             // the clipped block's left margin may be dim on every row.
-            if (matches(x, row, color) && cell.getChars() === '›' &&
+            if (matches(x, row, color) && isHistoryMark(cell.getChars()) &&
                 matches(x + count - 1, row, color)) return true;
             if (prompt(x, row, composer) && defaultInk) return true;
             if (/[┌╭]/u.test(cell.getChars())) return hintBesideFloat(x, x + count, row);
             if (/[─└╰]/u.test(cell.getChars())) break;
             // The prompt can be subdued while a pane menu is open. Confirm
             // the padded composer in the same columns as the history.
-            if (cell.getChars() === '›' && matches(x, row, composer) &&
+            if (isPromptMark(cell.getChars()) && matches(x, row, composer) &&
                 matches(x, row - 1, composer) && matches(x, row + 1, composer) &&
                 matches(x + count - 1, row, composer)) {
                 for (let col = x + 1; col < x + count - 1; col++) {
@@ -442,10 +456,10 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames, frameAt)
     function inputRow(x, y, count, { color, composer }) {
         // A quoted or queued message can use a subdued chevron instead of
         // the bold composer prompt. Recheck its first row on partial repaints.
-        const first = matches(x, y + 1, color) && cell.getChars() === '›' ? y + 1 : y;
-        let top = first;
+        const isMark = color === composer ? isPromptMark : isHistoryMark;
+        let top = matches(x, y + 1, color) && isMark(cell.getChars()) ? y + 1 : y;
         for (; matches(x, top, color); top--) {
-            if (cell.getChars() !== '›') continue;
+            if (!isMark(cell.getChars())) continue;
             if (color !== composer || prompt(x, top, color)) return true;
         }
         if (color === composer) {
@@ -712,7 +726,7 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames, frameAt)
         ctx.restore();
     };
     layer._drawChars = function (glyph, x, y) {
-        if (glyph.getChars() === '›' && glyph.isBgRGB() && !glyph.isInverse()) {
+        if (isPromptMark(glyph.getChars()) && glyph.isBgRGB() && !glyph.isInverse()) {
             const bg = glyph.getBgColor();
             if ((bg === 0x1e1e1e || bg === 0x323232 || bg === inactiveComposer) &&
                 (x === 0 || !matches(x - 1, y, bg)) && matches(x, y - 1, bg) &&

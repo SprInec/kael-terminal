@@ -441,3 +441,48 @@ test('Context menu icons use the References scale, stroke and centre only in Git
         assert.equal(native.length, rows.length);
     }
 });
+
+test('Gitoui centers top and bottom rules like tmux, including partial repaints', () => {
+    for (const scale of [1, 1.25, 2]) {
+        const w = Math.round(9 * scale), h = Math.round(24 * scale), t = Math.round(scale);
+        const rows = ['◆ gitoui', ' ┌──▲─┐', ' │ Git│', ' ├────┤', ' │Zoom│', ' └────┘'];
+        const cell = (x, y) => {
+            const ch = rows[y][x];
+            return { getChars: () => ch, isInverse: () => false, isInvisible: () => false,
+                isFgRGB: () => true, getFgColor: () => ch === '▲' ? 0xb1e969 : 0x48533e,
+                isBgRGB: () => x > 0 && y > 0, getBgColor: () => 0x18212a };
+        };
+        const term = { rows: rows.length, cols: 8, buffer: { active: {
+            type: 'alternate', viewportY: 0, getLine: y => ({
+                translateToString: () => rows[y], getCell: x => cell(x, y),
+            }),
+        } } };
+        const dims = { device: { cell: { width: w, height: h } }, css: { cell: { height: 24 } } };
+        const fills = [], native = [];
+        const layer = { _ctx: { save() {}, restore() {}, fillRect(...args) { fills.push(args); } },
+            _drawChars(c) { native.push(c.getChars()); } };
+        const paint = (x, y) => withGitouiIcons(term, layer, dims, () => layer._drawChars(cell(x, y), x, y));
+        paint(1, 1);
+        paint(6, 5);
+        paint(1, 2);
+        paint(6, 4);
+        paint(4, 1);
+        paint(1, 3);
+        paint(2, 1);
+        paint(2, 5);
+        const mid = Math.floor((h - t) / 2);
+        assert.deepEqual(fills, [
+            [w, h+mid, t, h-mid], [w, h+mid, w, t],
+            [7*w-t, 5*h, t, mid+t], [6*w, 5*h+mid, w, t],
+            [w, 2*h, t, h], [7*w-t, 4*h, t, h],
+            [w, 3*h, t, h], [w, 3*h+mid, w, t],
+            [2*w, h+mid, w, t], [2*w, 5*h+mid, w, t],
+        ]);
+        rows[1] = ' ┌ sh ┐';
+        paint(1, 1);
+        rows[1] = ' ┌────┐';
+        rows[0] = 'editor';
+        paint(6, 4);
+        assert.deepEqual(native, ['▲', '┌', '│']);
+    }
+});

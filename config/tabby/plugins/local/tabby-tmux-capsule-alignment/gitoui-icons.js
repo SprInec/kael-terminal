@@ -506,6 +506,45 @@ function drawWeekdayBar(buffer, ctx, cell, col, row, cw, ch) {
 const comparison = 0x2d7870;
 const comparisonTint = 'rgba(66, 217, 200, 0.5)';
 
+// Find the untitled Gitoui menu even if xterm repaints just one side.
+// Native tmux menus share these colors but have a title in the top rule.
+function contextFrame(term, buffer, col, row) {
+    const line = y => buffer.getLine(buffer.viewportY + y);
+    const at = (x, y) => line(y)?.getCell(x);
+    const menu = c => c?.isBgRGB?.() && c.getBgColor() === 0x18212a;
+    let left = col, top = row;
+    while (left > 0 && menu(at(left - 1, row))) left--;
+    while (top > 0 && /^[│├└]$/.test(at(left, top)?.getChars())) top--;
+    if (at(left, top)?.getChars() !== '┌') return null;
+    let right = left + 1;
+    while (right < term.cols && /^[─▲]$/.test(at(right, top)?.getChars())) right++;
+    if (right >= term.cols || at(right, top)?.getChars() !== '┐') return null;
+    let bottom = top + 1;
+    while (bottom < term.rows && /^[│├]$/.test(at(left, bottom)?.getChars())) bottom++;
+    if (bottom >= term.rows || at(left, bottom)?.getChars() !== '└' ||
+        at(right, bottom)?.getChars() !== '┘') return null;
+    for (let y = top - 1; y >= 0; y--) {
+        if (gitouiHeader.test(line(y)?.translateToString(true))) return { left, right, top, bottom };
+    }
+    return null;
+}
+
+// Center horizontal rules in their rows like tmux. Stop each side at the
+// corner so a partial repaint cannot extend past the top or bottom rule.
+function drawContextEdge(ctx, frame, col, row, glyph, w, h, scale) {
+    const x = col * w, y = row * h, stroke = Math.max(1, Math.round(scale));
+    const mid = Math.floor((h - stroke) / 2);
+    ctx.save();
+    ctx.fillStyle = '#48533e';
+    if (col === frame.left || col === frame.right) {
+        const start = row === frame.top ? mid : 0;
+        const end = row === frame.bottom ? mid + stroke : h;
+        ctx.fillRect(col === frame.left ? x : x + w - stroke, y + start, stroke, end - start);
+    }
+    if (glyph !== '│') ctx.fillRect(x, y + mid, w, stroke);
+    ctx.restore();
+}
+
 function withGitouiIcons(term, layer, dimensions, draw) {
     const buffer = term.buffer?.active;
     if (buffer?.type !== 'alternate' || term.hasSelection?.()) return draw();
@@ -539,9 +578,20 @@ function withGitouiIcons(term, layer, dimensions, draw) {
             } finally { ctx.restore(); }
         };
     }
+    let frame;
     let paintedRow = -1, paintedStart, paintedEnd;
     function drawCell(cell, col, row) {
         const icon = cell.getChars();
+        if (/^[┌┐└┘├┤│─▲▼]$/.test(icon) && cell.isBgRGB?.() && cell.getBgColor() === 0x18212a &&
+            cell.isFgRGB() && !cell.isInverse() && !cell.isInvisible()) {
+            const marker = icon === '▲' || icon === '▼';
+            if (cell.getFgColor() !== (marker ? 0xb1e969 : 0x48533e)) return native.apply(this, arguments);
+            if (frame === undefined) frame = contextFrame(term, buffer, col, row);
+            if (frame && col >= frame.left && col <= frame.right && row >= frame.top && row <= frame.bottom) {
+                if (marker) return native.apply(this, arguments);
+                return drawContextEdge(layer._ctx, frame, col, row, icon, width, height, scale);
+            }
+        }
         if (icon === '━' && cell.isBold() && cell.isFgRGB() && !cell.isInverse() && !cell.isInvisible()) {
             const end = drawWeekdayBar(buffer, layer._ctx, cell, col, row, width, height);
             if (!end) return native.apply(this, arguments);

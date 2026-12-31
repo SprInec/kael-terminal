@@ -3,6 +3,7 @@ use crate::git::Ref;
 use crate::text_fit::{ellipsize_middle, width};
 use ratatui::text::Line;
 
+const MENU_BG: Color = Color::Rgb(24, 33, 42);
 const MERGE_SUFFIX: &str = "到当前分支";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -12,6 +13,7 @@ pub(super) enum Kind {
     Remote,
     Tag,
     Worktree,
+    Pane,
 }
 
 #[derive(Debug)]
@@ -36,10 +38,76 @@ struct Entry {
 enum Command {
     Event(E),
     Message(String),
+    Pane { key: char, enabled: bool, args: Vec<String> },
+}
+
+// Query the owning pane on each open, including when it is not active.
+fn pane_entries(entries: &mut Vec<Entry>) {
+    if std::env::var_os("TMUX").is_none() {
+        return;
+    }
+    let Ok(id) = std::env::var("TMUX_PANE") else { return };
+    if !id.strip_prefix('%').is_some_and(|n| n.parse::<u32>().is_ok()) {
+        return;
+    }
+    let Ok(out) = std::process::Command::new("tmux")
+        .args(["display-message", "-p", "-t", &id,
+            "#{pane_floating_flag}:#{window_panes}:#{window_zoomed_flag}"])
+        .output() else { return };
+    if out.status.success() {
+        append_panes(entries, &id, String::from_utf8_lossy(&out.stdout).trim());
+    }
+}
+
+fn append_panes(entries: &mut Vec<Entry>, id: &str, state: &str) {
+    let fields: Vec<_> = state.split(':').collect();
+    let [floating, count, zoomed] = fields[..] else { return };
+    let multiple = count.parse::<usize>().is_ok_and(|n| n > 1);
+    let first = entries.len();
+    let mut add = |key, label, enabled, args: &[&str]| {
+        entries.push(Entry {
+            icon: "",
+            color: TEXT,
+            label,
+            detail: String::new(),
+            group: first > 0 && entries.len() == first,
+            action: Command::Pane {
+                key,
+                enabled,
+                args: args.iter().map(|s| s.to_string()).collect(),
+            },
+        });
+    };
+    match floating {
+        "1" => add('t', "Tile", true, &["join-pane", "-s", id, "-t", id]),
+        "0" => add('f', "Float", true, &[
+            "break-pane", "-s", id, "-W", "-x", "80%", "-y", "80%",
+            ";", "move-pane", "-t", id, "-P", "centre",
+        ]),
+        _ => {} // Older tmux versions lack floating panes.
+    }
+    add(
+        'z',
+        if zoomed == "1" { "Unzoom" } else { "Zoom" },
+        multiple,
+        &["resize-pane", "-Z", "-t", id],
+    );
 }
 
 impl Entry {
+    fn enabled(&self) -> bool {
+        !matches!(self.action, Command::Pane { enabled: false, .. })
+    }
+
     fn line(&self, available: usize) -> Line<'_> {
+        if let Command::Pane { key, enabled, .. } = self.action {
+            let label = format!(" {}", self.label);
+            return if enabled {
+                Line::raw(format!("{label:<pad$}({key}) ", pad = available.saturating_sub(4)))
+            } else {
+                Line::raw(label)
+            };
+        }
         // Match the References icon gutter and Tabby's vector drawing contract.
         let mut spans = vec![
             Span::styled(format!(" {}  ", self.icon), strong(self.color)),
@@ -74,6 +142,26 @@ fn anchor_at(area: Rect, anchor: (u16, u16), w: u16, h: u16) -> Rect {
     rect
 }
 
+// A border through a double-width glyph leaves a blank half outside the popup.
+// Expand by at most one cell per side when that preserves more complete glyphs.
+fn fit_edges(buf: &ratatui::buffer::Buffer, area: Rect, mut rect: Rect) -> Rect {
+    let cuts = |x: u16| {
+        if x == area.left() || x == area.right() {
+            return 0;
+        }
+        (rect.top()..rect.bottom())
+            .filter(|&y| Span::raw(buf[(x - 1, y)].symbol()).width() > 1)
+            .count()
+    };
+    let left = rect.left();
+    let right = rect.right();
+    let extend_left = left > area.left() && cuts(left) > cuts(left - 1);
+    let extend_right = right < area.right() && cuts(right) > cuts(right + 1);
+    rect.x -= u16::from(extend_left);
+    rect.width += u16::from(extend_left) + u16::from(extend_right);
+    rect
+}
+
 impl Menu {
     pub(super) fn badge(c: &CommitInfo, state: &State, x: u16, y: u16) -> (Kind, String) {
         if c.is_uncommitted {
@@ -100,12 +188,26 @@ impl Menu {
         if !hit(items, x, y) {
             return None;
         }
-        self.rows.iter().position(|&row| row == (y - items.y) as usize)
+        self.rows
+            .iter()
+            .position(|&row| row == (y - items.y) as usize)
+            .filter(|&i| self.entries[i].enabled())
     }
 }
 
 impl Desk {
     pub(super) fn open_menu(&mut self, x: u16, y: u16, kind: Kind, name: String) {
+        self.open_menu_with(x, y, kind, name, pane_entries);
+    }
+
+    fn open_menu_with(
+        &mut self,
+        x: u16,
+        y: u16,
+        kind: Kind,
+        name: String,
+        panes: impl FnOnce(&mut Vec<Entry>),
+    ) {
         use Command::{Event, Message};
         let mut entries = Vec::new();
         let mut add = |icon, color, label, detail: &str, group, action| {
@@ -115,20 +217,29 @@ impl Desk {
         let copy =
             |label: &str| Event(E::CopyToClipboard { name: label.into(), value: name.clone() });
         let target = name.clone();
+        // Tabby reserves bold lime on the menu background for the active row.
         match kind {
+            Kind::Pane => {}
             Kind::Commit => {
                 add("", DIM, "复制提交哈希", "", false, copy("SHA"));
                 add("", DIM, "复制提交信息", "", false, Message(name.clone()));
                 add("↶", GOLD, "重置分支", "", true, dialog(D::Reset { target: target.clone() }));
                 add(
                     "",
-                    GREEN,
+                    MINT,
                     "创建分支",
                     "",
                     false,
                     dialog(D::CreateBranch { target: target.clone() }),
                 );
-                add(BOOKMARK, GOLD, "添加标签", "", false, dialog(D::AddTag { target: target.clone() }));
+                add(
+                    BOOKMARK,
+                    GOLD,
+                    "添加标签",
+                    "",
+                    false,
+                    dialog(D::AddTag { target: target.clone() }),
+                );
                 add(
                     "⇄",
                     MINT,
@@ -139,7 +250,7 @@ impl Desk {
                 );
                 add(
                     "",
-                    GREEN,
+                    MINT,
                     "Cherry Pick",
                     "",
                     false,
@@ -148,7 +259,7 @@ impl Desk {
                 add("↩", GOLD, "Revert", "", false, dialog(D::Revert { target: target.clone() }));
                 add(
                     "",
-                    GREEN,
+                    MINT,
                     "合并",
                     &name[..8.min(name.len())],
                     true,
@@ -201,7 +312,7 @@ impl Desk {
                 } else {
                     add(
                         "↑",
-                        GREEN,
+                        MINT,
                         "推送分支",
                         "",
                         !current,
@@ -211,7 +322,7 @@ impl Desk {
                 if !current {
                     add(
                         "",
-                        GREEN,
+                        MINT,
                         "合并",
                         &name,
                         false,
@@ -222,21 +333,50 @@ impl Desk {
             }
             Kind::Worktree => {
                 add("", MINT, "查看工作区", "", false, Event(E::OpenUncommitted));
-                add("✓", GREEN, "提交更改", "", false, dialog(D::CommitWithMessage));
+                add("✓", MINT, "提交更改", "", false, dialog(D::CommitWithMessage));
             }
         }
+        let git_width = entries.iter().map(|e| e.line(52).width() + 4).max().unwrap_or(0);
+        panes(&mut entries);
+        if entries.is_empty() {
+            return;
+        }
+        let width = git_width.clamp(21, 54) as u16;
         self.last_click = None;
         self.show(Panel::Menu);
-        let width =
-            entries.iter().map(|e| e.line(52).width() + 4).max().unwrap_or(0).clamp(21, 54) as u16;
         self.menu = Some(Menu { anchor: (x, y), width, entries, rows: Vec::new() });
+    }
+
+    pub(super) fn menu_key(&mut self, key: char, ec: &EventController) {
+        if let Some(i) = self.menu.as_ref().and_then(|menu| {
+            menu.entries.iter().position(
+                |e| matches!(e.action, Command::Pane { key: k, enabled: true, .. } if key == k),
+            )
+        }) {
+            self.cursor = i;
+            self.run_menu(ec);
+        }
     }
 
     pub(super) fn run_menu(&mut self, ec: &EventController) {
         let Some(mut menu) = self.menu.take() else { return };
         let index = self.cursor.min(menu.entries.len() - 1);
+        if !menu.entries[index].enabled() {
+            self.menu = Some(menu);
+            return;
+        }
         self.close();
         match menu.entries.swap_remove(index).action {
+            Command::Pane { args, .. } => {
+                match std::process::Command::new("tmux").args(args).output() {
+                    Ok(out) if out.status.success() => {}
+                    Ok(out) => ec.send(E::NotifyWarn(format!(
+                        "tmux: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ))),
+                    Err(err) => ec.send(E::NotifyWarn(format!("tmux: {err}"))),
+                }
+            }
             Command::Event(event) => ec.send(event),
             Command::Message(hash) => {
                 match data::git(&self.root, &["show", "-s", "--format=%B", &hash]) {
@@ -258,12 +398,10 @@ impl Desk {
         let divided = count + groups + 2 <= self.area.height as usize;
         let height = count + 2 + if divided { groups } else { 0 };
         let rect = anchor_at(self.area, menu.anchor, menu.width, height as u16);
+        let rect = fit_edges(f.buffer_mut(), self.area, rect);
         self.overlay = rect;
         clip_left_edge(f.buffer_mut(), rect);
-        let border = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(style(GREEN))
-            .style(style(TEXT).bg(PANEL));
+        let border = Block::bordered().border_style(style(EDGE)).style(style(TEXT).bg(MENU_BG));
         let inner = border.inner(rect);
         f.render_widget(Clear, rect);
         f.render_widget(border, rect);
@@ -288,7 +426,7 @@ impl Desk {
                 }
             }
         }
-        let rule = format!(" {}", "─".repeat(inner.width.saturating_sub(2) as usize));
+        let rule = format!("├{}┤", "─".repeat(inner.width as usize));
         let mut row = 0;
         for (i, e) in menu.entries.iter().enumerate() {
             if i < self.list_offset || row >= h {
@@ -296,13 +434,19 @@ impl Desk {
                 continue;
             }
             if divided && e.group {
-                put(f, inner, row, &rule, style(EDGE));
+                put(f, rect, row + 1, &rule, style(EDGE));
                 row += 1;
             }
             menu.rows.push(row);
             let area = Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
-            let selected = i == self.cursor;
-            let row_style = if selected { active() } else { style(TEXT).bg(PANEL) };
+            let row_style = if !e.enabled() {
+                style(Color::Rgb(119, 128, 112))
+            } else if i == self.cursor {
+                strong(GREEN)
+            } else {
+                style(TEXT)
+            }
+            .bg(MENU_BG);
             let line = e.line(inner.width as usize);
             f.render_widget(Paragraph::new(line).style(row_style), area);
             row += 1;
@@ -313,6 +457,49 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn edges_preserve_neighbors_and_avoid_splitting_wide_text() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut desk = Desk::new(tmp.path());
+        desk.open_menu_with(5, 2, Kind::Pane, String::new(), |entries| {
+            append_panes(entries, "%5", "0:1:0")
+        });
+        let mut term = Terminal::new(TestBackend::new(50, 20)).unwrap();
+        term.draw(|f| {
+            desk.area = f.area();
+            for y in 0..20 {
+                f.buffer_mut().set_string(
+                    0,
+                    y,
+                    "abcd中".to_owned() + &"x".repeat(19) + "文end",
+                    style(TEXT),
+                );
+            }
+            desk.draw_menu(f);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let r = desk.overlay;
+        assert_eq!((r.left(), r.right()), (4, 27));
+        assert_eq!(r.height, 4);
+        assert_eq!(desk.items.top(), r.top() + 1);
+        assert_eq!(desk.items.bottom(), r.bottom() - 1);
+        for y in r.top()..r.bottom() {
+            assert_eq!(buf[(3, y)].symbol(), "d");
+            assert_eq!(buf[(27, y)].symbol(), "e");
+        }
+        for x in 6..25 {
+            assert_eq!(buf[(x, r.top() - 1)].symbol(), "x");
+            assert_eq!(buf[(x, r.bottom())].symbol(), "x");
+        }
+        let menu = desk.menu.unwrap();
+        assert_eq!(menu.entries.len(), 2);
+        assert_eq!(menu.entries[0].label, "Float");
+        assert_eq!(menu.entries[1].label, "Zoom");
+        assert_eq!(menu.at(desk.items, 6, desk.items.y + 1), None);
+    }
+
     #[test]
     fn fits_corners_and_resized_windows() {
         for w in [0, 1, 18, 40, 90] {
@@ -333,7 +520,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut desk = Desk::new(tmp.path());
         let name = "upstream/feature/很长的分支名称/some-more-text/issue-239";
-        desk.open_menu(75, 19, Kind::Remote, name.into());
+        desk.open_menu_with(75, 19, Kind::Remote, name.into(), |_| {});
         let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
         term.draw(|f| {
             desk.area = f.area();

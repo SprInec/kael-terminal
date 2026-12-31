@@ -101,6 +101,24 @@ test('zoomed history keeps the padding tint when the chevron scrolls above a tab
     }
 });
 
+test('Max and Ultra keep the composer transparent across full and partial repaints', () => {
+    for (const bg of [input, 0x323232]) {
+        for (const [mark, ink] of [
+            ['›', 0xf7b555], ['»', 0xbc8cf7], // Ada with terminal color replies
+            ['›', 0xffb242], ['»', 0xba82ff], // fallback palette
+        ]) {
+            const rows = [[bg], [bg, mark, 3, ink, true], [bg], [bg]];
+            assert.deepEqual(render(rows), { fills: [], lines: [[35, 82, 590, 1]] });
+            assert.deepEqual(render(rows, false, [3]), { fills: [], lines: [[35, 82, 590, 1]] });
+            rows[1][4] = false;
+            assert.deepEqual(render(rows).fills, [0, 1, 2, 3]);
+        }
+    }
+    for (const [mark, ink] of [['»', 0xf7b555], ['›', 0xbc8cf7]]) {
+        assert.deepEqual(render([[input], [input, mark, 3, ink, true], [input]]).fills, [0, 1, 2]);
+    }
+});
+
 test('ordinary dark fills and other prompt colors pass through', () => {
     assert.deepEqual(render([[input], [history], [input, '›', 3, 0xffffff], [0x333333]]),
         { fills: [0,1,2,3], lines: [] });
@@ -292,6 +310,7 @@ test('prompt glow follows the underline pulse and respects pane changes and redu
     const { attachCodexRipples } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/codex-input');
     const media = new EventTarget();
     let now = 0, tick, input;
+    let mark = '›', ink = 0xcacaca;
     const win = Object.assign(new EventTarget(), { performance: { now: () => now }, matchMedia: () => media,
         requestAnimationFrame(fn) { tick = fn; return 1; }, cancelAnimationFrame() { tick = null; } });
     const doc = Object.assign(new EventTarget(), { defaultView: win });
@@ -299,7 +318,7 @@ test('prompt glow follows the underline pulse and respects pane changes and redu
         getLine: y => ({ getCell(x, cell) {
             return Object.assign(cell, { isBgRGB: () => x >= 4 && x < 44 && y >= 1 && y <= 4,
                 getBgColor: () => 0x323232, isInverse: () => false, isBold: () => true,
-                getChars: () => x === 4 && y === 2 ? '›' : ' ', isFgRGB: () => true, getFgColor: () => 0xcacaca });
+                getChars: () => x === 4 && y === 2 ? mark : ' ', isFgRGB: () => true, getFgColor: () => ink });
         } }) };
     const sub = { dispose() {} };
     const refreshed = [];
@@ -317,6 +336,8 @@ test('prompt glow follows the underline pulse and respects pane changes and redu
     assert.equal(tick, undefined);
     let firstWave;
     for (const key of ['中', 'a', '\x7f', '\r']) {
+        if (key === 'a') ink = 0xf7b555;
+        if (key === '\x7f') { mark = '»'; ink = 0xbc8cf7; }
         input(key);
         now += 20;
         tick(now);
@@ -506,6 +527,7 @@ test('a pane menu over clipped history keeps both sides tinted on independent re
 
 test('only the composer chevron shrinks and shifts right without changing stroke weight', () => {
     for (const scale of [1, 1.25, 2]) {
+        let mark = '›', ink = 0xcacaca;
         const calls = [];
         const ctx = {
             save() {}, restore() {}, beginPath() {}, clip() {},
@@ -523,8 +545,8 @@ test('only the composer chevron shrinks and shifts right without changing stroke
         const buf = { viewportY: 0, getNullCell: () => ({}), getLine: y => ({
             getCell(x, cell) {
                 return Object.assign(cell, { isInverse: () => false, isBgRGB: () => true,
-                    getBgColor: () => x < 3 ? history : input, getChars: () => y === 1 ? '›' : ' ',
-                    isFgRGB: () => true, getFgColor: () => 0xcacaca, isBold: () => true });
+                    getBgColor: () => x < 3 ? history : input, getChars: () => y === 1 ? mark : ' ',
+                    isFgRGB: () => true, getFgColor: () => ink, isBold: () => true });
             },
         }) };
         const dims = { device: { cell: { width: 10 * scale, height: 24 * scale } } };
@@ -538,11 +560,21 @@ test('only the composer chevron shrinks and shifts right without changing stroke
             [left + stroke / 2, top + stroke / 2], [left + 7.2 * scale - stroke / 2, top + 3.6 * scale],
             [left + stroke / 2, top + 7.2 * scale - stroke / 2], [stroke, 'rgba(194, 205, 201, 0.3)', 1], 5]);
         calls.length = 0;
+        ink = 0xf7b555;
         withCodexInput({ rows: 3, buffer: { active: buf } }, layer, dims, () => {
             layer._drawChars(buf.getLine(1).getCell(3, {}), 3, 1);
         }, { promptGlow: (x, y) => x === 3 && y === 1 ? 0.7 : 0 });
         assert.deepEqual(calls.slice(-2), [[stroke, 'rgba(194, 205, 201, 0.3)', 1],
             [stroke, 'rgba(174, 219, 204, 0.5)', 0.7]]);
+        calls.length = 0;
+        mark = '»';
+        ink = 0xbc8cf7;
+        withCodexInput({ rows: 3, buffer: { active: buf } }, layer, dims, () => {
+            layer._drawChars(buf.getLine(1).getCell(3, {}), 3, 1);
+        });
+        assert.equal(calls.length, 8); // clip, two three-point chevrons, one stroke
+        assert.ok(calls[2][0] < calls[4][0]);
+        assert.ok(calls[5][0] < 40 * scale);
     }
 });
 

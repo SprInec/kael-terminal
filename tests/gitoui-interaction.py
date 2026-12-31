@@ -289,13 +289,19 @@ with tempfile.TemporaryDirectory() as tmp:
             "复制提交哈希", "复制提交信息", "重置分支", "创建分支", "添加标签",
             "Checkout", "Cherry Pick", "Revert", "到当前分支",
         )), commit_menu
-        # Kael's active row, border and reference icons share the list palette.
+        assert "Zoom" in commit_menu
+        assert not any(label in commit_menu for label in (
+            "Horizontal Split", "Vertical Split", "Swap Up", "Swap Down",
+            "Swap Marked", "Kill Pane", "Respawn Pane", " Mark ",
+        )), commit_menu
+        top = next(i for i, line in enumerate(commit_menu.splitlines()) if "复制提交哈希" in line) - 1
         menu_colors = tm("capture-pane", "-p", "-e").splitlines()
-        assert "38;2;177;233;105" in menu_colors[8], menu_colors[8]
-        assert "48;2;41;51;34" in menu_colors[9], menu_colors[9]
+        assert "38;2;72;83;62" in menu_colors[top], menu_colors[top]
+        assert "48;2;24;33;42" in menu_colors[top+1], menu_colors[top+1]
+        assert "38;2;177;233;105" in menu_colors[top+1], menu_colors[top+1]
         assert "  创建分支" in commit_menu and "  添加标签" in commit_menu
-        assert "38;2;72;83;62" in menu_colors[11], menu_colors[11]
-        hover(62, 17)  # Cherry Pick, below two dividers
+        assert "38;2;72;83;62" in menu_colors[top+3], menu_colors[top+3]
+        hover(62, top + 9)  # Cherry Pick, below two dividers
         time.sleep(0.15)
         key("Enter")
         cherry = snap("pick-target")

@@ -112,9 +112,21 @@ with tempfile.TemporaryDirectory() as tmp:
                 tm("send-keys", "-l", f"\033[<2;{x+1};{y+1}M\033[<2;{x+1};{y+1}m")
                 time.sleep(0.4)
                 frame = capture()
-                top = y if y == 6 else y - 13
+                top = next(i for i, r in enumerate(frame) if "┌" in r[x-1:x+1])
+                assert frame[top].index("┌", x-1) in (x-1, x)
+                x = frame[top].index("┌", x-1)
+                bottom = next(i for i, r in enumerate(frame) if r[x:x+1] == ["└"])
+                assert (top if y == 6 else bottom) == y
                 assert "复制提交哈希" in "".join(frame[top+1]), frame[top+1]
-                assert "".join(r[x] for r in frame[top:top+14]) == "╭" + "│"*12 + "╰"
+                right = frame[top].index("┐", x)
+                for row in frame[top+1:bottom]:
+                    assert (row[x], row[right]) in (("│", "│"), ("├", "┤")), row
+                    if row[x] == "├":
+                        assert set(row[x+1:right]) == {"─"}
+                assert frame[bottom][right] == "┘"
+                assert "Zoom" in "".join(frame[bottom-1][x:right]), frame[bottom-1]
+                for edge in (top, bottom):
+                    assert set(frame[edge][x+1:right]) == {"─"}
                 assert sum("复制提交哈希" in "".join(r) for r in frame) == 1
             tm("send-keys", "Escape")
             time.sleep(0.4)
@@ -141,6 +153,33 @@ with tempfile.TemporaryDirectory() as tmp:
                     if time.monotonic() >= deadline:
                         raise AssertionError((renderer, title, "content not restored"))
                     time.sleep(0.05)
+            if renderer == "ascii":
+                # Use only disposable panes on this test's private socket.
+                pane = tm("display", "-p", "#{pane_id}").strip()
+
+                def action(key, label):
+                    tm("send-keys", "-t", pane, "-l", "\033[<2;24;7M\033[<2;24;7m")
+                    time.sleep(0.25)
+                    menu = tm("capture-pane", "-t", pane, "-p")
+                    assert label in menu, menu
+                    tm("send-keys", "-t", pane, key)
+                    time.sleep(0.35)
+
+                def state(fmt):
+                    return tm("display", "-p", "-t", pane, fmt).strip()
+
+                tm("split-window", "-dh", "-t", pane, "sleep 60")
+                assert state("#{window_panes}") == "2"
+                action("z", "Zoom")
+                assert state("#{window_zoomed_flag}") == "1"
+                action("z", "Unzoom")
+                assert state("#{window_zoomed_flag}") == "0"
+                if state("#{pane_floating_flag}") == "0":
+                    action("f", "Float")
+                    assert state("#{pane_floating_flag}") == "1"
+                    action("t", "Tile")
+                    assert state("#{pane_floating_flag}") == "0"
+                print("tmux pane actions OK")
         finally:
             subprocess.run(
                 ["tmux", "-S", tmp + "/socket", "kill-server"],

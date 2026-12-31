@@ -1302,6 +1302,12 @@ impl Desk {
                     K::Char('j') | K::Tab => self.cursor = self.cursor.saturating_add(1),
                     K::Char('k') => self.cursor = self.cursor.saturating_sub(1),
                     K::Char('q') => self.close(),
+                    K::Char(ch)
+                        if panel == Panel::Menu
+                            && !k.modifiers.intersects(Mod::ALT | Mod::CONTROL) =>
+                    {
+                        self.menu_key(ch, ec)
+                    }
                     _ => {}
                 }
                 return true;
@@ -1481,6 +1487,7 @@ impl Desk {
                 || (l && x + 1 == self.left.right())
                 || hit(self.ws.rail, x, y))
         {
+            self.open_menu(x, y, menu::Kind::Pane, String::new());
             return true;
         }
         let double = self
@@ -1510,6 +1517,9 @@ impl Desk {
         }
         if l {
             if y + 1 >= self.left.bottom() {
+                if m.kind == M::Down(B::Right) {
+                    self.open_menu(x, y, menu::Kind::Pane, String::new());
+                }
                 return true;
             }
             if let Some((name, h, _)) = self
@@ -1534,7 +1544,7 @@ impl Desk {
                     ] {
                         if let Some(label) = name.strip_prefix(prefix) {
                             self.open_menu(x, y, kind, label.to_owned());
-                            break;
+                            return true;
                         }
                     }
                 } else if double {
@@ -1544,6 +1554,9 @@ impl Desk {
                         })
                     }
                 }
+            }
+            if m.kind == M::Down(B::Right) {
+                self.open_menu(x, y, menu::Kind::Pane, String::new());
             }
             return true;
         }
@@ -1572,6 +1585,9 @@ impl Desk {
         };
         let idx = state.offset + row as usize;
         if idx >= state.commits.len() {
+            if m.kind == M::Down(B::Right) {
+                self.open_menu(x, y, menu::Kind::Pane, String::new());
+            }
             return true;
         }
         Self::jump(state, idx);

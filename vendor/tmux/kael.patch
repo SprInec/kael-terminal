@@ -3959,3 +3959,546 @@ index 0333894..b266e6d 100644
  				gcp = &gc;
  
  #ifdef ENABLE_IMAGES
+--- a/cmd-find.c
++++ b/cmd-find.c
+@@ -989,8 +989,8 @@
+ 	cmd_find_clear_state(fs, flags);
+ 
+ 	/* Find current state. */
+-	if (server_check_marked() && (flags & CMD_FIND_DEFAULT_MARKED)) {
+-		fs->current = &marked_pane;
++	if ((flags & CMD_FIND_DEFAULT_MARKED) && server_find_marked(&current)) {
++		fs->current = &current;
+ 		log_debug("%s: current is marked pane", __func__);
+ 	} else if (cmd_find_valid_state(cmdq_get_current(item))) {
+ 		fs->current = cmdq_get_current(item);
+@@ -1058,12 +1058,12 @@
+ 
+ 	/* Marked target is a plain ~ or {marked}. */
+ 	if (strcmp(target, "~") == 0 || strcmp(target, "{marked}") == 0) {
+-		if (!server_check_marked()) {
++		if (!server_find_marked(&current)) {
+ 			if (~flags & CMD_FIND_QUIET)
+ 				cmdq_error(item, "no marked target");
+ 			goto error;
+ 		}
+-		cmd_find_copy_state(fs, &marked_pane);
++		cmd_find_copy_state(fs, &current);
+ 		goto found;
+ 	}
+ 
+--- a/cmd-select-pane.c
++++ b/cmd-select-pane.c
+@@ -89,55 +89,31 @@
+ 	struct cmd_find_state	*target = cmdq_get_target(item);
+ 	struct event_payload	*ep;
+ 	struct cmd_find_state	 fs;
+-	struct winlink		*wl = target->wl;
+-	struct window_pane	*wp = target->wp, *lwp = NULL, *mwp;
+-	struct session		*s = target->s;
++	struct window_pane	*wp = target->wp, *lwp, *mwp, *changed;
+ 
+ 	if (args_has(args, 'm') && !window_pane_is_visible(wp))
+ 		return (CMD_RETURN_NORMAL);
+-	if (server_check_marked())
+-		lwp = marked_pane.wp;
+ 
+-	if (args_has(args, 'M') || server_is_marked(s, wl, wp))
++	lwp = server_last_marked();
++	if (args_has(args, 'M'))
+ 		server_clear_marked();
+ 	else
+-		server_set_marked(s, wl, wp);
+-	mwp = marked_pane.wp;
++		server_toggle_marked(target->s, wp);
++	mwp = server_last_marked();
+ 
+ 	ep = event_payload_create();
+-	if (mwp != NULL)
+-		cmd_find_from_pane(&fs, mwp, 0);
+-	else if (lwp != NULL)
+-		cmd_find_from_pane(&fs, lwp, 0);
+-	else
+-		cmd_find_from_pane(&fs, wp, 0);
++	changed = args_has(args, 'M') && lwp != NULL ? lwp : wp;
++	cmd_find_from_pane(&fs, changed, 0);
+ 	event_payload_set_target(ep, &fs);
+-	if (mwp != NULL) {
+-		event_payload_set_pane(ep, "pane", mwp);
++	event_payload_set_pane(ep, "pane", changed);
++	event_payload_set_window(ep, "window", changed->window);
++	if (mwp != NULL)
+ 		event_payload_set_pane(ep, "new_pane", mwp);
+-		event_payload_set_window(ep, "window", mwp->window);
+-	} else if (lwp != NULL) {
+-		event_payload_set_pane(ep, "pane", lwp);
+-		event_payload_set_window(ep, "window", lwp->window);
+-	} else {
+-		event_payload_set_pane(ep, "pane", wp);
+-		event_payload_set_window(ep, "window", wp->window);
+-	}
+ 	if (lwp != NULL)
+ 		event_payload_set_pane(ep, "old_pane", lwp);
+-	event_payload_set_int(ep, "marked", mwp != NULL);
++	event_payload_set_int(ep, "marked", server_is_marked(changed));
+ 	events_fire("marked-pane-changed", ep);
+ 
+-	if (lwp != NULL) {
+-		lwp->flags |= (PANE_REDRAW|PANE_STYLECHANGED|PANE_THEMECHANGED);
+-		server_redraw_window_borders(lwp->window);
+-		server_status_window(lwp->window);
+-	}
+-	if (mwp != NULL) {
+-		mwp->flags |= (PANE_REDRAW|PANE_STYLECHANGED|PANE_THEMECHANGED);
+-		server_redraw_window_borders(mwp->window);
+-		server_status_window(mwp->window);
+-	}
+ 	if (window_pane_is_floating(wp)) {
+ 		window_redraw_active_switch(wp->window, wp);
+ 		window_set_active_pane(wp->window, wp, 1);
+--- a/cmd-swap-window.c
++++ b/cmd-swap-window.c
+@@ -78,8 +78,6 @@
+ 	wl_src->window = w_dst;
+ 	TAILQ_INSERT_TAIL(&w_dst->winlinks, wl_src, wentry);
+ 
+-	if (marked_pane.wl == wl_src)
+-		marked_pane.wl = wl_dst;
+ 	if (args_has(args, 'd')) {
+ 		session_select(dst, wl_dst->idx);
+ 		if (src != dst)
+--- a/format.c
++++ b/format.c
+@@ -2596,7 +2596,7 @@
+ format_cb_pane_marked(struct format_tree *ft)
+ {
+ 	if (ft->wp != NULL) {
+-		if (server_check_marked() && marked_pane.wp == ft->wp)
++		if (server_is_marked(ft->wp))
+ 			return (xstrdup("1"));
+ 		return (xstrdup("0"));
+ 	}
+@@ -2608,7 +2608,7 @@
+ format_cb_pane_marked_set(struct format_tree *ft)
+ {
+ 	if (ft->wp != NULL) {
+-		if (server_check_marked())
++		if (server_last_marked() != NULL)
+ 			return (xstrdup("1"));
+ 		return (xstrdup("0"));
+ 	}
+@@ -3105,7 +3105,7 @@
+ format_cb_session_marked(struct format_tree *ft)
+ {
+ 	if (ft->s != NULL) {
+-		if (server_check_marked() && marked_pane.s == ft->s)
++		if (server_has_marked(ft->s, NULL))
+ 			return (xstrdup("1"));
+ 		return (xstrdup("0"));
+ 	}
+@@ -3391,7 +3391,7 @@
+ format_cb_window_marked_flag(struct format_tree *ft)
+ {
+ 	if (ft->wl != NULL) {
+-		if (server_check_marked() && marked_pane.wl == ft->wl)
++		if (server_has_marked(NULL, ft->wl->window))
+ 			return (xstrdup("1"));
+ 		return (xstrdup("0"));
+ 	}
+--- a/key-bindings.c
++++ b/key-bindings.c
+@@ -421,7 +421,7 @@
+ 		"bind -N 'Choose and detach a client from a list' D { choose-client -Z }",
+ 		"bind -N 'Spread panes out evenly' E { select-layout -E }",
+ 		"bind -N 'Switch to the last client' L { switch-client -l }",
+-		"bind -N 'Clear the marked pane' M { select-pane -M }",
++		"bind -N 'Clear all pane marks' M { select-pane -M }",
+ 		"bind -N 'Change the pane title' T { command-prompt -I'#T' { select-pane -T '%%' } }",
+ 		"bind -N 'Enter copy mode' [ { copy-mode }",
+ 		"bind -N 'Paste the most recent paste buffer' ] { paste-buffer -p }",
+@@ -430,7 +430,7 @@
+ 		"bind -N 'Search for a pane' f { command-prompt { find-window -Z -- '%%' } }",
+ 		"bind -N 'Display window information' i { display-message }",
+ 		"bind -N 'Select the previously current window' l { last-window }",
+-		"bind -N 'Toggle the marked pane' m { select-pane -m }",
++		"bind -N 'Toggle the pane mark' m { select-pane -m }",
+ 		"bind -N 'Select the next window' n { next-window }",
+ 		"bind -N 'Select the next pane' o { select-pane -t:.+ }",
+ 		"bind -N 'Customize options' C { customize-mode -Z }",
+--- a/screen-redraw.c
++++ b/screen-redraw.c
+@@ -295,7 +295,6 @@
+ 	struct redraw_scene	*scene;
+ 
+ 	struct window_pane	*active;
+-	struct window_pane	*marked;
+ 
+ 	u_int			 status_lines;
+ 	u_int			 side_left;
+@@ -1936,9 +1935,11 @@
+ 	/* Separate borders use the style owner's mark, including at corners. */
+ 	if (!blank &&
+ 	    span->data.type == REDRAW_SPAN_BORDER &&
+-	    dctx->marked != NULL &&
+ 	    (dctx->border_type == PANE_BORDER_TYPE_JOINED ?
+-	    redraw_data_has_pane(&span->data, dctx->marked) : wp == dctx->marked))
++	    (server_is_marked(span->data.b.top_wp) ||
++	    server_is_marked(span->data.b.bottom_wp) ||
++	    server_is_marked(span->data.b.left_wp) ||
++	    server_is_marked(span->data.b.right_wp)) : server_is_marked(wp)))
+ 		gc.attr ^= GRID_ATTR_REVERSE;
+ 	if (blank) {
+ 		gc.attr &= ~GRID_ATTR_CHARSET;
+@@ -2195,7 +2196,7 @@
+ 			continue;
+ 		}
+ 		window_pane_get_border_style(wp, c, &gc);
+-		if (wp == dctx->marked)
++		if (server_is_marked(wp))
+ 			gc.attr ^= GRID_ATTR_REVERSE;
+ 		progress = window_pane_border_progress_init(wp, &glow, &percent);
+ 		glowing = !progress && window_pane_border_glow_init(wp, &glow);
+@@ -2488,8 +2489,6 @@
+ 	memset(dctx, 0, sizeof *dctx);
+ 	dctx->scene = scene;
+ 
+-	if (server_is_marked(s, s->curw, marked_pane.wp))
+-		dctx->marked = marked_pane.wp;
+ 	dctx->active = w->active;
+ 	dctx->border_type = options_get_number(w->options, "pane-border-type");
+ 	if (window_border_is_compact(w) &&
+--- a/server-fn.c
++++ b/server-fn.c
+@@ -332,8 +332,6 @@
+ 	if (dstwl == NULL)
+ 		return (-1);
+ 
+-	if (marked_pane.wl == srcwl)
+-		marked_pane.wl = dstwl;
+ 	if (selectflag)
+ 		session_select(dst, dstwl->idx);
+ 	server_redraw_session_group(dst);
+--- a/server.c
++++ b/server.c
+@@ -49,7 +49,7 @@
+ static struct event	 server_ev_tidy;
+ static struct event	 server_ev_border_glow;
+ 
+-struct cmd_find_state	 marked_pane;
++static struct window_panes marked_panes = TAILQ_HEAD_INITIALIZER(marked_panes);
+ 
+ static u_int		 message_next;
+ struct message_list	 message_log;
+@@ -64,43 +64,92 @@
+ static void	server_child_exited(pid_t, int);
+ static void	server_child_stopped(pid_t, int);
+ 
+-/* Set marked pane. */
+-void
+-server_set_marked(struct session *s, struct winlink *wl, struct window_pane *wp)
++/* Marks travel with panes. Only single-target commands need a winlink. */
++struct window_pane *
++server_last_marked(void)
+ {
+-	cmd_find_clear_state(&marked_pane, 0);
+-	marked_pane.s = s;
+-	marked_pane.wl = wl;
+-	if (wl != NULL)
+-		marked_pane.w = wl->window;
+-	marked_pane.wp = wp;
++	return (TAILQ_FIRST(&marked_panes));
+ }
+ 
+-/* Clear marked pane. */
+-void
+-server_clear_marked(void)
++int
++server_find_marked(struct cmd_find_state *fs)
+ {
+-	cmd_find_clear_state(&marked_pane, 0);
++	struct window_pane	*wp;
++	struct session		*s;
++
++	TAILQ_FOREACH(wp, &marked_panes, mark_entry) {
++		s = session_find_by_id(wp->mark_session);
++		if (s != NULL &&
++		    cmd_find_from_session_window(fs, s, wp->window, 0) == 0) {
++			fs->wp = wp;
++			return (1);
++		}
++		if (cmd_find_from_pane(fs, wp, 0) == 0)
++			return (1);
++	}
++	return (0);
+ }
+ 
+-/* Is this the marked pane? */
+ int
+-server_is_marked(struct session *s, struct winlink *wl, struct window_pane *wp)
++server_is_marked(struct window_pane *wp)
+ {
+-	if (s == NULL || wl == NULL || wp == NULL)
+-		return (0);
+-	if (marked_pane.s != s || marked_pane.wl != wl)
+-		return (0);
+-	if (marked_pane.wp != wp)
+-		return (0);
+-	return (server_check_marked());
++	return (wp != NULL && wp->marked);
+ }
+ 
+-/* Check if the marked pane is still valid. */
+ int
+-server_check_marked(void)
++server_has_marked(struct session *s, struct window *w)
++{
++	struct window_pane	*wp;
++
++	TAILQ_FOREACH(wp, &marked_panes, mark_entry) {
++		if (w != NULL && wp->window == w)
++			return (1);
++		if (s != NULL && winlink_find_by_window(&s->windows,
++		    wp->window) != NULL)
++			return (1);
++	}
++	return (0);
++}
++
++static void
++server_redraw_marked(struct window_pane *wp)
+ {
+-	return (cmd_find_valid_state(&marked_pane));
++	wp->flags |= (PANE_REDRAW|PANE_STYLECHANGED|PANE_THEMECHANGED);
++	server_redraw_window_borders(wp->window);
++	server_status_window(wp->window);
++}
++
++void
++server_remove_marked(struct window_pane *wp)
++{
++	if (wp->marked) {
++		TAILQ_REMOVE(&marked_panes, wp, mark_entry);
++		wp->marked = 0;
++	}
++}
++
++void
++server_toggle_marked(struct session *s, struct window_pane *wp)
++{
++	if (wp->marked)
++		server_remove_marked(wp);
++	else {
++		wp->marked = 1;
++		wp->mark_session = s->id;
++		TAILQ_INSERT_HEAD(&marked_panes, wp, mark_entry);
++	}
++	server_redraw_marked(wp);
++}
++
++void
++server_clear_marked(void)
++{
++	struct window_pane	*wp;
++
++	while ((wp = server_last_marked()) != NULL) {
++		server_remove_marked(wp);
++		server_redraw_marked(wp);
++	}
+ }
+ 
+ /* Create server socket. */
+--- a/session.c
++++ b/session.c
+@@ -748,7 +748,7 @@
+ 	struct winlinks		 old_wins;
+ 	struct winlink_stack	 old_lastw;
+ 	u_int			 n;
+-	int			 new_idx, new_curw_idx, marked_idx = -1;
++	int			 new_idx, new_curw_idx;
+ 
+ 	/* Start renumbering from the base-index if it's set. */
+ 	new_idx = options_get_number(s->options, "base-index");
+@@ -771,8 +771,6 @@
+ 		winlink_set_window(wl_new, wl->window);
+ 		wl_new->flags |= wl->flags & WINLINK_ALERTFLAGS;
+ 
+-		if (wl == marked_pane.wl)
+-			marked_idx = wl_new->idx;
+ 		if (wl == s->curw)
+ 			new_curw_idx = wl_new->idx;
+ 
+@@ -793,11 +791,6 @@
+ 	}
+ 
+ 	/* Set the current window. */
+-	if (marked_idx != -1) {
+-		marked_pane.wl = winlink_find_by_index(&s->windows, marked_idx);
+-		if (marked_pane.wl == NULL)
+-			server_clear_marked();
+-	}
+ 	s->curw = winlink_find_by_index(&s->windows, new_curw_idx);
+ 
+ 	/* Free the old winlinks (reducing window references too). */
+--- a/tmux.1
++++ b/tmux.1
+@@ -341,7 +341,7 @@
+ .Ic select\-pane
+ .Fl m ) .
+ .It M
+-Clear the marked pane.
++Clear all pane marks.
+ .It n
+ Change to the next window.
+ .It o
+@@ -3098,8 +3098,8 @@
+ .It Li "<" Ta "Scroll list of previews left"
+ .It Li ">" Ta "Scroll list of previews right"
+ .It Li "C\-s" Ta "Search by name"
+-.It Li "m" Ta "Set the marked pane"
+-.It Li "M" Ta "Clear the marked pane"
++.It Li "m" Ta "Toggle the pane mark"
++.It Li "M" Ta "Clear all pane marks"
+ .It Li "n" Ta "Repeat last search forwards"
+ .It Li "N" Ta "Repeat last search backwards"
+ .It Li "t" Ta "Toggle if item is tagged"
+@@ -4180,7 +4180,11 @@
+ .Fl M
+ are used to set and clear the
+ .Em marked pane .
+-There is one marked pane at a time, setting a new marked pane clears the last.
++.Fl m
++toggles the target pane independently and
++.Fl M
++clears all marks.
++The most recently marked pane still marked is used for single targets.
+ The marked pane is the default target for
+ .Fl s
+ to
+--- a/tmux.h
++++ b/tmux.h
+@@ -1311,6 +1311,9 @@
+ 	u_int		 id;
+ 	int		 references;
+ 	u_int		 active_point;
++	u_int		 mark_session;
++	int		 marked;
++	TAILQ_ENTRY(window_pane) mark_entry;
+ 
+ 	struct window	*window;
+ 	struct options	*options;
+@@ -3385,15 +3388,15 @@
+ /* server.c */
+ extern struct tmuxproc *server_proc;
+ extern struct clients clients;
+-extern struct cmd_find_state marked_pane;
+ extern struct message_list message_log;
+ extern time_t current_time;
+-void	 server_set_marked(struct session *, struct winlink *,
+-	     struct window_pane *);
++void	 server_toggle_marked(struct session *, struct window_pane *);
+ void	 server_clear_marked(void);
+-int	 server_is_marked(struct session *, struct winlink *,
+-	     struct window_pane *);
+-int	 server_check_marked(void);
++void	 server_remove_marked(struct window_pane *);
++int	 server_is_marked(struct window_pane *);
++int	 server_has_marked(struct session *, struct window *);
++int	 server_find_marked(struct cmd_find_state *);
++struct window_pane *server_last_marked(void);
+ int	 server_start(struct tmuxproc *, uint64_t, struct event_base *, int,
+ 	     char *);
+ void	 server_update_socket(void);
+--- a/window-border.c
++++ b/window-border.c
+@@ -468,12 +468,6 @@
+ }
+ 
+ static int
+-window_pane_border_marked(struct window_pane *wp)
+-{
+-	return (marked_pane.wp == wp && server_check_marked());
+-}
+-
+-static int
+ window_pane_border_prompt_failed(struct window_pane *wp)
+ {
+ 	return (options_get_only(wp->options, "@pane-prompt-failed") != NULL &&
+@@ -582,7 +576,7 @@
+ 	if (wp == NULL || !window_pane_is_visible(wp) ||
+ 	    (wp->flags & (PANE_EXITED|PANE_DESTROYED)) ||
+ 	    window_pane_border_prompt_failed(wp) ||
+-	    window_pane_border_marked(wp))
++	    server_is_marked(wp))
+ 		return (0);
+ 	now = get_timer();
+ 	notice = window_pane_border_notice(wp, now, &age, percent);
+@@ -667,7 +661,7 @@
+ 	    PANE_BORDER_TYPE_SEPARATE_ACTIVE))
+ 		return (0);
+ 	now = get_timer();
+-	marked = window_pane_border_marked(wp);
++	marked = server_is_marked(wp);
+ 	value = options_get(oo, "@pane-border-glow") == NULL ? "off" :
+ 	    options_get_string(oo, "@pane-border-glow");
+ 	enable = strcmp(value, "off") != 0 && strcmp(value, "0") != 0;
+@@ -975,7 +969,7 @@
+ 	border_y = pane_status == PANE_STATUS_TOP ?
+ 	    (int)wp->yoff - 1 : (int)(wp->yoff + wp->sy);
+ 	/* Status cells do not get the marked-border reverse toggle. */
+-	if (window_pane_border_marked(wp))
++	if (server_is_marked(wp))
+ 		gc.attr &= ~GRID_ATTR_REVERSE;
+ 	border_style = gc;
+ 	for (i = 0; i < width; i++) {
+--- a/window-tree.c
++++ b/window-tree.c
+@@ -1081,9 +1081,9 @@
+ 	"#[fg=themelightgrey]"
+ 	"          > #[#{E:tree-mode-border-style},acs]x#[default] Scroll previews right",
+ 	"#[fg=themelightgrey]"
+-	"          m #[#{E:tree-mode-border-style},acs]x#[default] Set the marked pane",
++	"          m #[#{E:tree-mode-border-style},acs]x#[default] Toggle the pane mark",
+ 	"#[fg=themelightgrey]"
+-	"          M #[#{E:tree-mode-border-style},acs]x#[default] Clear the marked pane",
++	"          M #[#{E:tree-mode-border-style},acs]x#[default] Clear all pane marks",
+ 	"#[fg=themelightgrey]"
+ 	"          i #[#{E:tree-mode-border-style},acs]x#[default] Toggle session, window and pane information",
+ 	"#[fg=themelightgrey]"
+@@ -1477,7 +1477,8 @@
+ 		break;
+ 	case 'm':
+ 		window_tree_pull_item(item, &ns, &nwl, &nwp);
+-		server_set_marked(ns, nwl, nwp);
++		if (ns != NULL && nwp != NULL)
++			server_toggle_marked(ns, nwp);
+ 		mode_tree_build(data->data);
+ 		break;
+ 	case 'M':
+--- a/window.c
++++ b/window.c
+@@ -1235,8 +1235,6 @@
+ static void
+ window_forget_pane(struct window *w, struct window_pane *wp)
+ {
+-	if (wp == marked_pane.wp)
+-		server_clear_marked();
+ 	if (wp == w->modal_last)
+ 		w->modal_last = NULL;
+ 	if (wp == w->modal_parent)
+@@ -1443,7 +1441,7 @@
+ 		flags[pos++] = '*';
+ 	if (wl == TAILQ_FIRST(&s->lastw))
+ 		flags[pos++] = '-';
+-	if (server_check_marked() && wl == marked_pane.wl)
++	if (server_has_marked(NULL, wl->window))
+ 		flags[pos++] = 'M';
+ 	if (wl->window->modal != NULL)
+ 		flags[pos++] = 'O';
+@@ -1675,6 +1673,7 @@
+ static void
+ window_pane_destroy(struct window_pane *wp)
+ {
++	server_remove_marked(wp);
+ 	window_pane_wait_finish(wp);
+ 	spawn_editor_finish(wp);
+ 

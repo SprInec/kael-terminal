@@ -50,6 +50,47 @@ def mouse(button, column, row=24, final='M'):
     keys('-l', f'\033[<{button};{column};{row}{final}')
 
 
+def check_pane_marks():
+    def state(pane):
+        return run('inner', 'display', '-pt', pane,
+                   '#{pane_marked}#{window_marked_flag}#{session_marked}#{pane_marked_set}')
+
+    def latest():
+        return run('inner', 'display', '-pt', '{marked}', '#{pane_id}')
+
+    first = run('inner', 'new-window', '-P', '-F', '#{pane_id}', 'exec sleep 120')
+    second = run('inner', 'split-window', '-hP', '-F', '#{pane_id}', 'exec sleep 120')
+    run('inner', 'set-window-option', 'pane-border-format', '#{?pane_marked,MARKED,plain}')
+    run('inner', 'select-pane', '-mt', first)
+    keys('C-b', 'm')
+    wait_for(lambda rows: rows[0].count('MARKED') == 2)
+    assert state(first) == state(second) == '1111' and latest() == second
+    run('inner', 'select-pane', '-mt', first)
+    assert state(first) == '0111' and latest() == second
+    run('inner', 'select-pane', '-mt', first)
+    other = run('inner', 'new-window', '-P', '-F', '#{pane_id}', 'exec sleep 120')
+    assert state(other) == '0011'
+    # Swap Marked takes one source. Both marks follow their panes.
+    run('inner', 'swap-pane', '-t', other)
+    assert state(other) == '0111' and state(first) == '1111'
+    assert latest() == first
+    run('inner', 'swap-pane', '-t', other)
+    assert state(other) == '0011'
+    run('inner', 'select-pane', '-mt', other)
+    assert state(first) == state(other) == '1111' and latest() == other
+    run('inner', 'kill-pane', '-t', other)
+    assert latest() == first
+    run('inner', 'kill-pane', '-t', first)
+    assert latest() == second
+    run('inner', 'split-window', '-h', 'exec sleep 120')
+    run('inner', 'select-pane', '-m')
+    wait_for(lambda rows: rows[0].count('MARKED') == 2)
+    keys('C-b', 'M')
+    wait_for(lambda rows: rows[0].count('plain') == 2)
+    assert state(second) == '0000'
+    run('inner', 'kill-window', '-t', second)
+
+
 def check_title_drag():
     source = run('inner', 'new-window', '-P', '-F', '#{pane_id}', 'bash --norc')
     run('inner', 'select-pane', '-T', 'drag-source')
@@ -334,6 +375,7 @@ with tempfile.TemporaryDirectory() as tmp:
         run('inner', 'select-pane', '-T', 'original-title')
         wait_for(lambda rows: 'original-title' in rows[0])
         check_pane_keys()
+        check_pane_marks()
         check_title_drag()
         target = run('inner', 'split-window', '-dhP', '-F', '#{pane_id}', 'bash --norc')
         wait_for(lambda rows: sum('bash' in row for row in rows[1:]) >= 1)
