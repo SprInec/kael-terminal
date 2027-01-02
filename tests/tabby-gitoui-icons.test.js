@@ -60,6 +60,13 @@ test('Gitoui uses matching shallow corners only on the selected commit', () => {
             [5 * width, height, width, height, [0, r, r, 0]]]);
         assert.deepEqual(clears, [[5 * width, height, width, height]]);
         assert.equal(native, 1);
+        // A menu corner interrupting the same selection must not round
+        // off the last space before the top stroke.
+        cells[6] = glyph('┌', 0x18212a);
+        boxes.length = clears.length = 0;
+        withGitouiIcons(term, layer, dims, () => layer._drawChars(cells[0], 0, 1));
+        assert.deepEqual(boxes, [[0, height, width, height, [r, 0, 0, r]]]);
+        assert.deepEqual(clears, []);
     }
 });
 

@@ -50,6 +50,7 @@ BEGIN = b"# >>> kael-terminal >>>"
 END = b"# <<< kael-terminal <<<"
 LEGACY_ZSHRC = "dbb541a13f8cffb9b1ee3f7298bcc7f008b3651b174c33b631e181aa94053073"
 PLUGINS = CONFIG / "tabby/plugins"
+CANVAS_PLUGIN = TABBY / "plugins/local/tabby-tmux-capsule-alignment"
 YAZI_KEYMAP_HEADER = b"# Kael bindings for installed Yazi plugins.\n"
 
 
@@ -401,6 +402,9 @@ def disk_scanner():
 def apply(args):
     changes = []
     files = config_files(args.headless, args.tabby_modules, args.tudo_official)
+    # The renderer imports other local modules at load time. Ship the bundle
+    # together so partial installs also work on older Tabby installations.
+    canvas = {file.target for file in files if CANVAS_PLUGIN in file.target.parents}
     handbook = {DATA / "bin/kael", DATA / "bin/kael_ui.py",
                 XDG_CONFIG / "tmux/shortcuts.py", XDG_CONFIG / "tmux/keyapps.py"}
     if args.only == "kael":
@@ -413,8 +417,8 @@ def apply(args):
                               ("status.py", "status_client.py", "status.conf", "monitor.py", "usage.py", "usage_actions.py", "codex_sessions.py",
                                "codex_data.py", "codex_markdown.py", "codex_resume.py", "palette.py")}
         targets.update((DATA / "bin/codex-sixel", XDG_CONFIG / "kael-terminal/terminal-tools.zsh"))
-        targets.update(TABBY / "plugins/local/tabby-tmux-capsule-alignment" / name
-                       for name in ("status-motion.js", "monitor-bars.js", "workspace-motion.js", "renderer.js"))
+        # Keep the optional image lookup helper scoped to the path tools.
+        targets.update(path for path in canvas if path.suffix in (".js", ".json"))
         files = [file for file in files if file.target in targets]
     elif args.only == "shortcuts":
         targets = {*handbook, HOME / ".tmux.conf", XDG_CONFIG / "tmux/status_client.py", XDG_CONFIG / "tmux/status.py",
@@ -432,13 +436,11 @@ def apply(args):
                  file.target in (XDG_CONFIG / "tmux/palette.py", XDG_CONFIG / "tmux/monitor.py", XDG_CONFIG / "tmux/usage.py",
                                  XDG_CONFIG / "tmux/usage_actions.py") or
                  plugin_dir in file.target.parents]
-    elif args.only in ("file-drop", "path-links"):
-        plugin = TABBY / "plugins/local/tabby-tmux-capsule-alignment"
-        targets = {plugin / "index.js", plugin / "file-drop.js",
-                   plugin / "path-links.js", plugin / "path-patterns.json", plugin / "renderer.js",
-                   plugin / "canvas-pane-borders.js", plugin / "image-original.py",
-                   XDG_CONFIG / "tmux/path_links.py", XDG_CONFIG / "tmux/path-patterns.json",
-                   XDG_CONFIG / "tmux/independent-borders.conf"}
+    elif args.only in ("file-drop", "path-links", "pane-layout"):
+        targets = canvas | {TABBY / "plugins/node_modules" / CANVAS_PLUGIN.name,
+                            XDG_CONFIG / "tmux/independent-borders.conf"}
+        if args.only != "pane-layout":
+            targets.update(XDG_CONFIG / "tmux" / name for name in ("path_links.py", "path-patterns.json"))
         files = [file for file in files if file.target in targets]
     elif args.only == "blink-icons":
         targets = {XDG_CONFIG / "nvim/lua/plugins/kael-statusline.lua",
@@ -488,17 +490,23 @@ def apply(args):
     previous = read_file(PROFILE)
     if state.fingerprint() != file_fingerprint(previous):
         changes.append((state, previous))
-    write_changes(changes, args.dry_run, args.incremental)
+    write_changes(changes, args.dry_run, args.incremental and not args.only)
     # Repair servers left behind by an earlier updater even on a no-op run.
     if args.incremental and not args.dry_run and not args.only:
         from tmux_update import activate
         try:
             activate(location("KAEL_TMUX_BIN", DATA / "bin/tmux"), XDG_CONFIG,
-                     CONFIG / "tmux", ui.status)
+                     CONFIG / "tmux", ui.status, pane_layout=not args.headless)
         except OSError as exc:
             ui.status("!", f"无法检查 tmux 状态栏：{exc}")
-        if any(new and new.target.name == "monitor-bars.js" for new, _ in changes):
-            ui.status("!", "请重启 Tabby 加载新版状态栏绘制插件。")
+    if (not args.dry_run and not args.headless and
+            any(new and new.target in canvas for new, _ in changes)):
+        ui.status("!", "请重启 Tabby 加载新版绘制插件。")
+        if args.only and any(new and new.target.parent == CANVAS_PLUGIN and
+                             new.target.name in {"pane-layout.js", "border-glow.js", "pane-drop.js"}
+                             for new, _ in changes):
+            ui.status("!", "独立窗格布局、本地边框动画与拖动预览需要新版定制 tmux。若仍在使用旧版，请先重建，"
+                      "等现有会话正常结束后再启动服务。")
 
 
 def write_changes(changes, dry_run, incremental=False):
@@ -742,7 +750,8 @@ def main():
     parser.add_argument("--force", action="store_true", help="回滚时允许覆盖后来修改过的配置")
     parser.add_argument("--tabby-modules", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tudo-official", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--only", choices=("tmux-usage", "codex-sessions", "tmux-sessionx", "completion", "blink-icons", "shortcuts", "kael", "file-drop", "path-links"),
+    parser.add_argument("--only", choices=("tmux-usage", "codex-sessions", "tmux-sessionx", "completion",
+                                           "blink-icons", "shortcuts", "kael", "file-drop", "path-links", "pane-layout"),
                         help="仅部署指定组件及其配置")
     parser.add_argument("--incremental", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--bootstrap", action="store_true", help=argparse.SUPPRESS)

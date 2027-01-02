@@ -21,13 +21,22 @@ def missing_controls(config, state):
             yield line
 
 
-def supports_hover(binary):
-    # Releases before and after Control5..9 share the same tmux version string.
-    # This literal belongs to the native preview dispatcher, not the config.
-    return b'@kael-memory-preview' in binary.read_bytes()
+def missing_features(binary, pane_layout):
+    # Different builds share a version string. Check the native preview
+    # dispatcher and the OSC layout writer in each executable only once.
+    data = binary.read_bytes()
+    missing = []
+    if b'@kael-memory-preview' not in data:
+        missing.append('新增悬停')
+    if pane_layout:
+        if b'\033]7759;1;' not in data:
+            missing.append('Tabby 独立窗格布局')
+        elif b'\033]7760;?' not in data or b'\033]7761;1;' not in data:
+            missing.append('Tabby 本地边框动画与拖动预览')
+    return '、'.join(missing)
 
 
-def sync_server(binary, socket, config_dir, config, report):
+def sync_server(binary, socket, config_dir, config, report, pane_layout):
     def run(*args, source=''):
         return subprocess.run([binary, '-N', '-L', socket, *args], text=True, input=source,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -63,15 +72,15 @@ def sync_server(binary, socket, config_dir, config, report):
         else:
             report('OK', f'{socket} 已补齐 {len(commands)} 项状态栏绑定与悬停配置')
     try:
-        native = supports_hover(Path('/proc') / pid / 'exe')
+        missing = missing_features(Path('/proc') / pid / 'exe', pane_layout)
     except OSError:
-        report('!', f'{socket} 无法确认运行版本；旧服务需在会话结束后重新启动以启用新增悬停')
+        report('!', f'{socket} 无法确认运行版本。若仍在使用旧版 tmux，请在会话结束后重新启动服务。')
     else:
-        if not native:
-            report('!', f'{socket} 仍在运行旧版 tmux。新增悬停在该服务所有会话结束后下次启动生效；仅重新连接无效。')
+        if missing:
+            report('!', f'{socket} 仍在运行旧版 tmux。请等所有会话正常结束后重新启动服务以启用{missing}。仅断开重连无效。')
 
 
-def activate(binary, config_dir, source, report):
+def activate(binary, config_dir, source, report, *, pane_layout=False):
     folder = config_dir / 'tmux'
     required = ('status.conf', 'status.py', 'status_client.py', 'monitor.py', 'usage.py', 'usage_actions.py')
     conflicts = [name for name in required if not (folder / name).is_file()
@@ -82,13 +91,13 @@ def activate(binary, config_dir, source, report):
     if not binary.is_file() or not os.access(binary, os.X_OK):
         report('!', f'未找到定制 tmux：{binary}，请检查 KAEL_TMUX_BIN 或运行 ./bootstrap.sh')
         return
-    if not supports_hover(binary):
-        report('!', f'当前 tmux 不支持新增悬停，请用 vendor/tmux/build.sh 重建 {binary}')
+    if missing := missing_features(binary, pane_layout):
+        report('!', f'当前 tmux 不支持{missing}，请用 vendor/tmux/build.sh 重建 {binary}')
     config = (source / 'status.conf').read_text()
     config += '\n' + '\n'.join(line for line in (source / 'tmux.conf').read_text().splitlines()
                               if '/tmux/status_client.py"' in line)
     for socket in SOCKETS:
         try:
-            sync_server(binary, socket, config_dir, config, report)
+            sync_server(binary, socket, config_dir, config, report, pane_layout)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             report('!', f'{socket} 状态栏热加载失败（{type(exc).__name__}），可在该服务内重新加载 status.conf')

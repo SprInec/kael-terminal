@@ -10,6 +10,58 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class UpdateTest(unittest.TestCase):
+    def test_partial_canvas_installs_keep_profile_and_renderer_dependencies(self):
+        plugin = "tabby-tmux-capsule-alignment"
+        source = ROOT / "config/tabby/plugins/local" / plugin
+        for component in ("pane-layout", "codex-sessions", "file-drop", "path-links"):
+            with self.subTest(component=component), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                tabby = home / "my tabby"
+                tabby.mkdir()
+                profile = tabby / "config.yaml"
+                custom = "kaelEffects:\n  paneLayout: false\ncustom: keep\n"
+                profile.write_text(custom)
+                env = {"HOME": tmp, "PATH": "/usr/bin:/bin", "TABBY_CONFIG_DIRECTORY": str(tabby)}
+
+                def install(*args):
+                    return subprocess.check_output(
+                        [ROOT / "install.sh", "--no-tui", "--only", component, *args],
+                        env=env, text=True, timeout=15)
+
+                target = tabby / "plugins/local" / plugin
+                plan = install("--dry-run", "--incremental")
+                self.assertIn("pane-layout.js", plan)
+                self.assertNotIn("config.yaml", plan)
+                self.assertNotIn("重启 Tabby", plan)
+                self.assertFalse(target.exists())
+                result = install("--incremental")
+                self.assertIn("重启 Tabby", result)
+                self.assertIn("独立窗格布局", result)
+                self.assertEqual(profile.read_text(), custom)
+                for name in ("renderer.js", "pane-layout.js", "popup-edges.js", "canvas-pane-borders.js",
+                             "pane-drop.js", "pane-damage.js", "border-glow.js", "graphical-menus.js",
+                             "pane-motion.js", "pane-open.js", "status-motion.js", "eza-icons.json"):
+                    self.assertEqual((target / name).read_bytes(), (source / name).read_bytes())
+                if node := shutil.which("node"):
+                    subprocess.run([node, "-e", "require(process.argv[1])", target / "renderer.js"],
+                                   env=env, check=True, timeout=5)
+                if component == "pane-layout":
+                    borders = home / ".config/tmux/independent-borders.conf"
+                    self.assertIn("align=centre,fg=#a5bb8b", borders.read_text())
+                    self.assertNotIn("@@TMUX_BASE@@", borders.read_text())
+                    self.assertFalse((home / ".config/tmux/path_links.py").exists())
+                    self.assertEqual((tabby / "plugins/node_modules" / plugin).resolve(), target)
+                    for path in source.iterdir():
+                        if path.is_file():
+                            self.assertEqual((target / path.name).read_bytes(), path.read_bytes())
+                    (target / "renderer.js").write_text("// local\n")
+                    borders.write_text("# custom settings\n")
+                    unchanged = install("--incremental")
+                    self.assertIn("保留本地修改", unchanged)
+                    self.assertNotIn("重启 Tabby", unchanged)
+                    self.assertEqual((target / "renderer.js").read_text(), "// local\n")
+                    self.assertEqual(borders.read_text(), "# custom settings\n")
+
     def test_fast_forward_preview_conflict_and_rollback(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

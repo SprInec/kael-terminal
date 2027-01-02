@@ -33,6 +33,7 @@ function attachPaneBorders(terminal) {
     const service = terminal._core?._bufferService;
     if (!service || !terminal.parser?.registerOscHandler) return null;
     const frames = new WeakMap();
+    let revision = 0;
     const subscription = terminal.parser.registerOscHandler(frameOsc, message => {
         const fields = message.split(';');
         if (fields.length !== 7 || fields.slice(0, 4).some(field => !/^\d+$/.test(field))) return true;
@@ -49,6 +50,7 @@ function attachPaneBorders(terminal) {
         if (!line?.loadCell || !line.setCell || column + count > line.length) return true;
         const edges = fields.slice(4).map(field => readEdge(field, count));
         if (edges.includes(undefined)) return true;
+        revision++;
 
         const cell = terminal.buffer.active.getNullCell();
         const defaultAttributes = cell.extended;
@@ -70,6 +72,7 @@ function attachPaneBorders(terminal) {
 
     return {
         dispose: () => subscription.dispose(),
+        get revision() { return revision; },
         // Single-cell lookup for context outside the current repaint.
         frameAt(x, y) {
             const buffer = service.buffer;
@@ -140,6 +143,22 @@ function titledTopColumns(columns) {
     return titled;
 }
 
+function borderMetrics(dimensions) {
+    const { width, height } = dimensions.device.cell;
+    const pixelRatio = dimensions.device.canvas?.width / dimensions.css.canvas?.width ||
+        height / dimensions.css.cell.height;
+    const stroke = Math.min(width, Math.floor(height / 2), Math.max(1, Math.round(pixelRatio)));
+    // Mirror the side strokes so both have the same whole-pixel clearance as the horizontal strokes.
+    const gap = Math.min(Math.floor((width - stroke) / 2), Math.floor((height - 2 * stroke) / 2));
+    return { width, height, gap, stroke };
+}
+
+function titleInset(titled, row, floating, height, gap, stroke, shift, layout) {
+    const inset = titled ? Math.floor((height - stroke) / 2) : gap;
+    return inset + (!floating && (row === 0 || (layout && titled)) ? shift : 0);
+}
+
+// The animated renderer records these same rectangles in pane-local coordinates.
 function drawHorizontal(context, edge, color, x, y, width, height, gap, stroke, upper, inset = gap) {
     const { mask, fill } = edge;
     const lineY = y + (upper ? inset : height - inset - stroke);
@@ -163,7 +182,18 @@ function drawHorizontal(context, edge, color, x, y, width, height, gap, stroke, 
     else context.fillRect(x + stem, lineY + stroke, stroke, inset);
 }
 
-function drawFrames(layer, dimensions, rows, topShift, pulse) {
+function drawSide(context, edge, color, x, y, width, height, gap, stroke) {
+    const stem = edge.mask & right ? width - gap - stroke : gap;
+    if (edge.fill) {
+        context.fillStyle = edge.fill;
+        context.fillRect(x + (edge.mask & right ? stem + stroke : 0), y, gap, height);
+    }
+    context.fillStyle = color;
+    const length = edge.mask & down ? height : Math.floor(height / 2);
+    context.fillRect(x + stem, y + (edge.mask & up ? 0 : height - length), stroke, length);
+}
+
+function drawFrames(layer, dimensions, rows, topShift, pulse, layout) {
     const pane = pulse?.pane;
     const tint = pulse && 'rgb(' + pulse.base.map(c => Math.round(c * pulse.brightness)).join(',') + ')';
     function border(edge, offset, column, row, side) {
@@ -183,11 +213,7 @@ function drawFrames(layer, dimensions, rows, topShift, pulse) {
         return ratio >= 0.51 && ratio <= 1 && Math.abs(red * ratio - r) <= 1.5 &&
             Math.abs(green * ratio - g) <= 1.5 && Math.abs(blue * ratio - b) <= 1.5 ? tint : native;
     }
-    const { width, height } = dimensions.device.cell;
-    const pixelRatio = dimensions.device.canvas.width / dimensions.css.canvas.width;
-    const stroke = Math.min(width, Math.floor(height / 2), Math.max(1, Math.round(pixelRatio)));
-    // Mirror the side strokes so both have the same whole-pixel clearance as the horizontal strokes.
-    const gap = Math.min(Math.floor((width - stroke) / 2), Math.floor((height - 2 * stroke) / 2));
+    const { width, height, gap, stroke } = borderMetrics(dimensions);
     const colors = layer._themeService.colors;
     const context = layer._ctx;
     context.save();
@@ -202,20 +228,12 @@ function drawFrames(layer, dimensions, rows, topShift, pulse) {
                         x, y, width, height, gap, stroke, true);
                 }
                 if (lower && (mode !== topTitleMode || boxGlyph)) {
-                    const inset = titled.has(column) ? Math.floor((height - stroke) / 2) : gap;
                     drawHorizontal(context, lower, border(lower, offset, column, row, 1),
                         x, y, width, height, gap, stroke, false,
-                        inset + (row === 0 && !floating ? topShift : 0));
+                        titleInset(titled.has(column), row, floating, height, gap, stroke, topShift, layout));
                 }
                 if (side) {
-                    const stem = side.mask & right ? width - gap - stroke : gap;
-                    if (side.fill) {
-                        context.fillStyle = side.fill;
-                        context.fillRect(x + (side.mask & right ? stem + stroke : 0), y, gap, height);
-                    }
-                    context.fillStyle = border(side, offset, column, row, 2);
-                    const length = side.mask & down ? height : Math.floor(height / 2);
-                    context.fillRect(x + stem, y + (side.mask & up ? 0 : height - length), stroke, length);
+                    drawSide(context, side, border(side, offset, column, row, 2), x, y, width, height, gap, stroke);
                 }
             }
         }
@@ -287,13 +305,13 @@ function withCanvasPaneBorders(layer, dimensions, rows, title, draw, buffer) {
     const titleOffset = (title.canvas ? title.headroom : 0) - title.shift;
     layer._drawBackground = function (first, last) {
         drawBackground.call(this, first, last);
-        drawFrames(this, dimensions, rows, title.shift, title.pulse);
+        drawFrames(this, dimensions, rows, title.shift, title.pulse, title.layout);
     };
     layer._drawChars = function (cell, column, row) {
         const frame = rows.get(row)?.get(column);
         if (frame?.mode === 0 || frame?.boxGlyph) return;
-        if (!frame && drawDropIcon(context, cell, column, row, buffer, dimensions.device.cell)) return;
-        if (row === 0 && title.shift && frame?.mode === topTitleMode && !frame.floating) {
+        if (!frame && drawDropIcon(this._ctx, cell, column, row, buffer, dimensions.device.cell)) return;
+        if ((row === 0 || title.layout) && title.shift && frame?.mode === topTitleMode && !frame.floating) {
             // Keep the native glyphs intact when the title extends above the main canvas.
             this._ctx = titleContext;
             titleContext.save();
@@ -315,4 +333,4 @@ function withCanvasPaneBorders(layer, dimensions, rows, title, draw, buffer) {
     }
 }
 
-module.exports = { attachPaneBorders, withCanvasPaneBorders };
+module.exports = { attachPaneBorders, withCanvasPaneBorders, borderMetrics, drawHorizontal, drawSide, titleInset, titledTopColumns };

@@ -13,6 +13,10 @@ const { withCodexInput, attachCodexRipples } = require('./codex-input');
 const { withGitouiIcons } = require('./gitoui-icons');
 const { attachWorkspaceMotion } = require('./workspace-motion');
 const { withMonitorBars } = require('./monitor-bars');
+const { attachPopupEdges } = require('./popup-edges');
+const { attachPaneLayout } = require('./pane-layout');
+const { attachPaneDrop, withLegacyDrop } = require('./pane-drop');
+const { attachBorderGlow } = require('./border-glow');
 const { attachLiquidCursor } = require('./liquid-cursor');
 
 const leftCap = '\ue0b6';
@@ -263,6 +267,25 @@ function patchCanvasCursor(renderer) {
     };
 }
 
+// The terminal caret and the liquid trail are composited above text.
+// An opaque border cell can still have a transparent half underneath;
+// suppress both caret variants for the full duration of the occlusion.
+function cursorOcclusion(screen) {
+    const saved = new Map();
+    return function (covered) {
+        if (covered && !saved.size) {
+            const cursors = screen?.querySelectorAll?.('.xterm-cursor-layer, .kael-liquid-cursor') ?? [];
+            for (const el of cursors) {
+                saved.set(el, el.style.opacity);
+                el.style.opacity = '0';
+            }
+        } else if (!covered && saved.size) {
+            for (const [el, opacity] of saved) el.style.opacity = opacity;
+            saved.clear();
+        }
+    };
+}
+
 function attachCapsuleAlignment(frontend, settings) {
     const terminal = frontend?.xterm;
     const service = terminal?._core?._renderService;
@@ -295,12 +318,26 @@ function attachCapsuleAlignment(frontend, settings) {
         const vimDelete = attachVimDelete(terminal, renderer, settings,
             () => paneBorders?.visibleFrames(0, terminal.rows - 1));
         const liquid = attachLiquidCursor(terminal, renderer, settings);
-        const workspace = attachWorkspaceMotion(terminal, settings);
-        const codexMeters = attachCodexMeters(terminal, settings);
+        const popupEdges = attachPopupEdges(terminal, paneBorders?.frameAt, settings);
+        const panes = attachPaneLayout(frontend, renderer, settings, popupEdges.reset);
+        const hideCursor = cursorOcclusion(terminal._core.screenElement);
+        const updateCursor = () => {
+            const buf = terminal.buffer.active;
+            hideCursor(drops?.active || popupEdges.covers(buf.cursorX, buf.cursorY));
+        };
+        const drops = attachPaneDrop(terminal, panes, paneBorders, renderer, updateCursor);
+        const cursorMoved = terminal.onCursorMove?.(updateCursor);
+        const glow = panes && attachBorderGlow(terminal, paneBorders, motion, settings);
+        const present = panes && ((first, last) => {
+            panes.paint(first, last);
+            glow?.update(renderer._renderLayers[0], renderer.dimensions, panes.current, first, last);
+        });
+        const workspace = attachWorkspaceMotion(terminal, settings, present);
+        const codexMeters = attachCodexMeters(terminal, settings, present);
         const ripples = attachCodexRipples(terminal, settings);
         const original = renderer.renderRows;
         let topTitleCanvas;
-        const renderRows = function (first, last) {
+        const renderRows = function (first, last, layout, overlay) {
             const row = terminal.rows - 1;
             const layer = this._renderLayers?.[0];
             patchCanvasLightBorders(layer?._charAtlas);
@@ -316,7 +353,8 @@ function attachCapsuleAlignment(frontend, settings) {
             // Row contents are mutable. Share translations only for this paint.
             const rowText = canvas && codexMeters ? [] : undefined;
             const drawNative = () => {
-                const result = original.call(this, first, last);
+                const result = layout ? panes.render(layer, () => original.call(this, first, last), first, last, overlay) :
+                    original.call(this, first, last);
                 if (canvas) codexMeters?.update(layer, dimensions, first, last, rowText);
                 return result;
             };
@@ -343,10 +381,10 @@ function attachCapsuleAlignment(frontend, settings) {
                     const outerTop = isOuterFrame(frames?.get(0), 1);
                     const buffer = terminal.buffer.active;
                     if (buffer.viewportY === buffer.baseY) {
-                        terminal.element?.classList.toggle('kael-compact-frames', outerTop);
+                        terminal.element?.classList.toggle('kael-compact-frames', !!layout || outerTop);
                     }
                     const charTop = layer._deviceCharTop ?? 0;
-                    if (outerTop) {
+                    if (outerTop && !layout) {
                         topShift = Math.min(Math.round(10 * scale), Math.floor(height / 2), charTop + Math.round(6 * scale));
                         topHeadroom = Math.max(0, topShift - charTop);
                     }
@@ -358,7 +396,7 @@ function attachCapsuleAlignment(frontend, settings) {
                         topTitleCanvas = undefined;
                     }
                 }
-                if (frames && row > 0 && last >= row - 1) {
+                if (!layout && frames && row > 0 && last >= row - 1) {
                     const status = last === row ? statuses.get(row) : findStatuses(terminal, row, row, rowText).get(row);
                     const border = first <= row - 1 ? frames.get(row - 1) : paneBorders.visibleFrames(row - 1, row - 1).get(row - 1);
                     if (reportMouse && status?.alignToPane && isOuterFrame(border, 0)) {
@@ -381,13 +419,19 @@ function attachCapsuleAlignment(frontend, settings) {
                     shiftedFooter = undefined;
                 }
             }
-            const title = { shift: topShift, headroom: topHeadroom, canvas: topTitleCanvas, alpha: layer?._alpha };
+            if (layout) {
+                shiftedFooter = undefined;
+                // Center the title in its own pixel strip, away from the
+                // lower rail of the pane above it on shared separators.
+                topShift = -Math.floor(layout.bottom / 2);
+            }
+            const title = { layout, shift: topShift, headroom: topHeadroom, canvas: topTitleCanvas, alpha: layer?._alpha };
             if (first === 0 && last >= row - 1) {
                 liquid?.update(frames);
                 vimDelete?.update(frames);
-                motion?.update(layer?._ctx?.canvas, frames, title, footerShift, layer?._themeService?.colors, dimensions.device.cell);
+                motion?.update(layer?._ctx?.canvas, frames, title, layout?.footerShift ?? footerShift, layer?._themeService?.colors, dimensions.device.cell);
             }
-            title.pulse = motion?.focusPulse();
+            title.pulse = glow?.active ? undefined : motion?.focusPulse();
             if (first === 0 && topTitleCanvas) {
                 topTitleCanvas.getContext('2d').clearRect(0, 0, topTitleCanvas.width, topTitleCanvas.height);
             }
@@ -395,9 +439,11 @@ function attachCapsuleAlignment(frontend, settings) {
                 () => withGitouiIcons(terminal, layer, dimensions,
                     () => withMonitorBars(terminal, layer, dimensions,
                         () => withBlinkMenu(terminal, layer, dimensions, drawNative))), ripples, frames, paneBorders?.frameAt) : drawNative;
-            const draw = frames ? () => withCanvasPaneBorders(layer, dimensions, frames, title, content, terminal.buffer.active) : content;
+            const draw = frames ? () => withCanvasPaneBorders(layer, dimensions, frames, title,
+                layout && !layout.tmuxOverlay ? content : () => withLegacyDrop(layer, frames, content),
+                terminal.buffer.active) : content;
             if (statuses?.size) {
-                const result = withCanvasStatuses(this, layer, statuses, draw);
+                const result = withCanvasStatuses(this, layer, statuses, draw, layout);
                 if (footerShift) {
                     raiseStatusRow(layer, dimensions, row, footerShift);
                     const shift = Math.round(footerShift * dimensions.css.cell.height / dimensions.device.cell.height);
@@ -415,10 +461,22 @@ function attachCapsuleAlignment(frontend, settings) {
         };
         const drawWorkspace = function (first, last) {
             const layer = this._renderLayers?.[0];
-            if (!workspace || !layer?._drawChars || !this.dimensions?.device?.cell) return renderRows.call(this, first, last);
-            workspace.restore();
-            const result = renderRows.call(this, first, last);
-            workspace.update(layer, this.dimensions, first, last);
+            if (!layer?._drawChars || !this.dimensions?.device?.cell) return renderRows.call(this, first, last);
+            const layout = panes?.prepare(layer, this.dimensions);
+            workspace?.restore();
+            const wasOpen = popupEdges.active;
+            if (popupEdges.pending) {
+                first = 0;
+                last = terminal.rows - 1;
+            }
+            popupEdges.before(layer, this.dimensions, first, last, layout);
+            const result = renderRows.call(this, first, last, layout, wasOpen || popupEdges.active);
+            const decorated = popupEdges.after(layer, this.dimensions, first, last, layout);
+            workspace?.update(layer, this.dimensions, first, last);
+            panes?.paint(first, last, !decorated);
+            glow?.update(layer, this.dimensions, layout, first, last);
+            drops?.update();
+            updateCursor();
             return result;
         };
         renderer.renderRows = drawWorkspace;
@@ -431,6 +489,12 @@ function attachCapsuleAlignment(frontend, settings) {
             unpatchCursor?.();
             topTitleCanvas?.remove();
             if (renderer.renderRows === drawWorkspace) renderer.renderRows = original;
+            cursorMoved?.dispose();
+            drops?.dispose();
+            hideCursor(false);
+            glow?.dispose();
+            panes?.dispose();
+            popupEdges.dispose();
         };
     }
 
@@ -456,4 +520,4 @@ function attachCapsuleAlignment(frontend, settings) {
     };
 }
 
-module.exports = { attachCapsuleAlignment, patchCanvasCursor };
+module.exports = { attachCapsuleAlignment, patchCanvasCursor, cursorOcclusion };

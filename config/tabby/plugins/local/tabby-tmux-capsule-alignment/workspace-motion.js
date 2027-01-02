@@ -125,7 +125,7 @@ function transitions(old, next) {
 
 // Keep one clean frame of the popup. Restore it before xterm does a partial
 // repaint. No overlay div, pointer interception or animation outside the popup.
-function attachWorkspaceMotion(term, settings = {}) {
+function attachWorkspaceMotion(term, settings = {}, present) {
     const doc = term.element?.ownerDocument, win = doc?.defaultView;
     if (!win || settings.enabled === false || settings.statusMotion === false) return;
     const reduced = win.matchMedia('(prefers-reduced-motion: reduce)');
@@ -149,7 +149,12 @@ function attachWorkspaceMotion(term, settings = {}) {
         if (!current) return;
         const { ctx, image, cw, ch, x, y } = current;
         restore();
-        if (doc.hidden || reduced.matches || term.hasSelection?.()) return reset();
+        if (!current) return;
+        const flush = () => present?.(current.info.top, current.info.bottom);
+        if (doc.hidden || reduced.matches || term.hasSelection?.()) {
+            flush();
+            return reset();
+        }
         jobs = jobs.filter(job => now - job.start < job.duration);
         for (const job of jobs) {
             const t = ease((now - job.start) / job.duration);
@@ -192,6 +197,7 @@ function attachWorkspaceMotion(term, settings = {}) {
             ctx.restore();
             painted = true;
         }
+        flush();
         if (jobs.length) frame = win.requestAnimationFrame(paint);
     }
     function update(layer, dimensions, first, last) {

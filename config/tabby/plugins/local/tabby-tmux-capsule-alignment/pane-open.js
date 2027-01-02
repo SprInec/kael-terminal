@@ -101,7 +101,7 @@ function drawGrowth(ctx, state, style, ms) {
 // On transparent terminals subtract only the unrevealed rectangle from
 // the live text layer. CSS percentages keep the mask aligned at any DPR.
 function maskBody(live, x, y, w, h) {
-    const css = live.style;
+    const css = (live.parentElement?.querySelector?.('.kael-pane-viewports') ?? live).style;
     const props = ['maskImage', 'maskPosition', 'maskSize', 'maskRepeat', 'maskComposite'];
     const saved = props.map(key => css[key]);
     css.maskRepeat = 'no-repeat';

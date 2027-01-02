@@ -335,6 +335,10 @@ kaelEffects:
   enterFeedback: true
   deleteFall: true
   enabled: true
+  paneLayout: true
+  partialRedraw: true
+  graphicalMenus: true
+  menuOpacity: 0.8
   paneMotion: true
   statusMotion: true
   attachReveal: true

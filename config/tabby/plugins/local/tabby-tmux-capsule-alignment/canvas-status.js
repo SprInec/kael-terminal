@@ -271,7 +271,7 @@ function centerAtlasIcon(context, centerY, draw) {
     }
 }
 
-function withCanvasStatuses(renderer, layer, statuses, draw) {
+function withCanvasStatuses(renderer, layer, statuses, draw, layout) {
     const { width, height } = renderer.dimensions.device.cell;
     const scale = height / renderer.dimensions.css.cell.height;
     const context = layer._ctx;
@@ -286,8 +286,11 @@ function withCanvasStatuses(renderer, layer, statuses, draw) {
 
     for (const [row, status] of statuses) {
         const top = row * height;
-        // At fractional display scales the canvas can end partway through the last device pixel row.
-        const rowHeight = Math.min(height, context.canvas.height - top);
+        // Leave a slim lower margin inside the detached tmux row. Keep
+        // the upper gap, terminal grid and Yazi status lines unchanged.
+        const padding = layout && status.sessionEnd !== undefined ?
+            Math.min(Math.round(3 * scale), Math.floor(height / 7)) : 0;
+        const rowHeight = Math.min(height - padding, context.canvas.height - top);
         if (rowHeight <= 0) {
             statuses.delete(row);
             continue;
@@ -312,6 +315,7 @@ function withCanvasStatuses(renderer, layer, statuses, draw) {
         const current = status?.cells[column];
         if (!current) return drawChars.call(this, cell, column, line);
         if (current.solid || current.thin) return;
+        const context = this._ctx;
         const { cells, geometry } = status;
         const { centerY, inset, textShift, top } = geometry;
         const render = () => drawChars.call(this, cell, column, line);
@@ -334,7 +338,7 @@ function withCanvasStatuses(renderer, layer, statuses, draw) {
 
         context.save();
         context.beginPath();
-        context.rect(0, top + inset, context.canvas.width, geometry.height - 2 * inset);
+        context.rect(0, top + inset, renderer.dimensions.device.canvas?.width ?? context.canvas.width, geometry.height - 2 * inset);
         context.clip();
         context.translate(0, textShift);
         try {
@@ -344,7 +348,23 @@ function withCanvasStatuses(renderer, layer, statuses, draw) {
         }
     };
     try {
-        return draw();
+        const result = draw();
+        // xterm paints the original cell background across the full row.
+        // Clear that tail for the static bar as well as the animated one.
+        if (layout) {
+            for (const { geometry: g, sessionEnd, transparent, barBackground } of statuses.values()) {
+                if (sessionEnd === undefined || g.height >= height) continue;
+                const y = g.top + g.height;
+                if (transparent) context.clearRect(0, y, context.canvas.width, height - g.height);
+                else {
+                    context.save();
+                    context.fillStyle = color(barBackground);
+                    context.fillRect(0, y, context.canvas.width, height - g.height);
+                    context.restore();
+                }
+            }
+        }
+        return result;
     } finally {
         layer._drawBackground = drawBackground;
         layer._drawChars = drawChars;

@@ -754,7 +754,7 @@ function attachStatusMotion(term, settings = {}) {
             canvas.className = 'kael-status-motion';
             canvas.width = source.width;
             canvas.height = g.height;
-            canvas.style.cssText = `position:absolute;pointer-events:none;z-index:8;left:0;width:100%;top:${100 * top / source.height}%;height:${100 * g.height / source.height}%`;
+            canvas.style.cssText = `position:absolute;pointer-events:none;z-index:8;left:0;width:100%;top:var(--kael-footer-top, ${100 * top / source.height}%);height:${100 * g.height / source.height}%`;
             canvas.setAttribute('aria-hidden', 'true');
             if (!canvas.getContext('2d')) return reset();
             source.parentElement.appendChild(canvas);

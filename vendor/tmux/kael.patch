@@ -4502,3 +4502,873 @@ index 0333894..b266e6d 100644
  	window_pane_wait_finish(wp);
  	spawn_editor_finish(wp);
  
+--- a/tmux.h
++++ b/tmux.h
+@@ -2314,6 +2314,7 @@
+ 	size_t			 redraw;
+ 
+ 	struct redraw_scene	*redraw_scene;
++	char			*tabby_layout;
+ 
+ 	struct event		 repeat_timer;
+ 	struct event		 preview_timer;
+--- a/screen-redraw.c
++++ b/screen-redraw.c
+@@ -223,6 +223,8 @@
+ 
+ /* A scene representing all the spans on the client. */
+ struct redraw_scene {
++	u_int			 layout_active; /* Pane ID plus one. */
++	u_int			 layout_flags;
+ 	enum pane_drop		 drop;
+ 	u_int			 drop_id;
+ 	u_int			 resource_generation;
+@@ -2574,6 +2576,107 @@
+ 	screen_free(&screen);
+ }
+ 
++/*
++ * OSC 7759 describes the same client grid as the following OSC 7757 edges.
++ * Only send numeric, zero-based pane bodies; never embed titles or commands.
++ * A menu may cover the frame cells, so report overlays explicitly and leave
++ * the underlying pane IDs intact. Floats follow tmux's stacking order.
++ */
++#define TABBY_ZOOMED 0x1
++#define TABBY_OVERLAY 0x2
++#define TABBY_FLOATING 0x4
++
++static void
++redraw_send_layout(struct redraw_draw_ctx *dctx, int force)
++{
++	struct redraw_scene	*scene = dctx->scene;
++	struct client		*c = scene->c;
++	struct window		*w = scene->w;
++	struct tty		*tty = &c->tty;
++	struct window_pane	*wp;
++	char			*message, *p;
++	u_int			 flags = 0, count = 0;
++	uint64_t		 floats = 0;
++	enum pane_lines		 lines;
++
++	if (~dctx->flags & REDRAW_TABBY_FRAME ||
++	    dctx->border_type != PANE_BORDER_TYPE_SEPARATE ||
++	    !window_border_has_bottom(w) ||
++	    window_get_pane_status(w) != PANE_STATUS_TOP ||
++	    dctx->status_lines != 1 || (dctx->flags & REDRAW_STATUS_TOP) ||
++	    status_side_size(c) != 0 || w->active == NULL ||
++	    scene->ox != 0 || scene->oy != 0 ||
++	    tty->sx != w->sx || tty->sy != w->sy + 1)
++		goto clear;
++	lines = window_get_pane_lines(w);
++	if (lines != PANE_LINES_SINGLE && lines != PANE_LINES_ROUNDED)
++		goto clear;
++
++	if (w->flags & WINDOW_ZOOMED)
++		flags |= TABBY_ZOOMED;
++	if (w->menu != NULL || w->modal != NULL || scene->preview ||
++	    scene->prefix_hint || scene->drop >= DROP_GUIDE)
++		flags |= TABBY_OVERLAY;
++
++	/* Geometry and stacking are constant for the life of a scene. */
++	if (!force && c->tabby_layout != NULL &&
++	    scene->layout_active == w->active->id + 1 &&
++	    scene->layout_flags == flags)
++		return;
++	scene->layout_active = w->active->id + 1;
++	scene->layout_flags = flags;
++	TAILQ_FOREACH_REVERSE(wp, &w->z_index, window_panes_zindex, zentry) {
++		if (!window_pane_is_visible(wp))
++			continue;
++		if (wp->xoff < 1 || wp->yoff < 1 || wp->sx == 0 || wp->sy == 0 ||
++		    wp->xoff + wp->sx >= w->sx || wp->yoff + wp->sy >= w->sy ||
++		    window_pane_scrollbar_reserve(wp))
++			goto clear;
++		/* Match the viewport allocation limits in pane-layout.js. */
++		if (window_pane_is_floating(wp)) {
++			floats += (uint64_t)(wp->sx + 2) * (wp->sy + 2);
++			if (floats > (uint64_t)3 * tty->sx * tty->sy)
++				goto clear;
++			flags |= TABBY_FLOATING;
++		}
++		if (++count > 256)
++			goto clear;
++	}
++	if (count == 0)
++		goto clear;
++
++	/* At most six 10-digit numbers and delimiters per record. */
++	message = xreallocarray(NULL, count + 1, 80);
++	p = message + xsnprintf(message, 80, "\033]7759;1;%u;%u;%u;%u;%u",
++	    tty->sx, tty->sy, w->id, w->active->id, flags);
++	TAILQ_FOREACH_REVERSE(wp, &w->z_index, window_panes_zindex, zentry) {
++		if (!window_pane_is_visible(wp))
++			continue;
++		p += xsnprintf(p, 80, ";%u,%d,%d,%u,%u,%d", wp->id,
++		    wp->xoff, wp->yoff, wp->sx, wp->sy,
++		    window_pane_is_floating(wp));
++	}
++	memcpy(p, "\033\\", 3);
++
++	/* A complete redraw also recovers a packet lost to tty throttling. */
++	if (!force && c->tabby_layout != NULL &&
++	    strcmp(message, c->tabby_layout) == 0) {
++		free(message);
++		return;
++	}
++	tty_puts(tty, message);
++	free(c->tabby_layout);
++	c->tabby_layout = message;
++	return;
++
++clear:
++	if (c->tabby_layout != NULL) {
++		tty_puts(tty, "\033]7759;0\033\\");
++		free(c->tabby_layout);
++		c->tabby_layout = NULL;
++	}
++}
++
+ /* Draw scene to client. */
+ static void
+ redraw_draw(struct client *c, struct window_pane *wp, int flags)
+@@ -2679,6 +2782,7 @@
+ 		}
+ 	}
+ 	tty_sync_start(tty); /* end in server_client_reset_state */
++	redraw_send_layout(&dctx, REDRAW_IS_ALL(flags));
+ #ifdef ENABLE_IMAGES
+ 	if (wp == NULL && (flags & REDRAW_PANE)) {
+ 		y = 0;
+@@ -3005,6 +3109,7 @@
+ 	}
+ 
+ 	tty_sync_start(tty);
++	redraw_send_layout(&dctx, 0);
+ 	tty_update_mode(tty, tty->mode & ~CURSOR_MODES, NULL);
+ 
+ 	TAILQ_FOREACH(rd, &w->damage, entry) {
+--- a/tty.c
++++ b/tty.c
+@@ -502,6 +502,11 @@
+ 	if (tcsetattr(c->fd, TCSANOW, &tty->tio) == -1)
+ 		return;
+ 
++	if (c->tabby_layout != NULL) {
++		tty_raw(tty, "\033]7759;0\033\\");
++		free(c->tabby_layout);
++		c->tabby_layout = NULL;
++	}
+ 	tty_raw(tty, tty_term_string_ii(tty->term, TTYC_CSR, 0, ws.ws_row - 1));
+ 	if (tty_acs_needed(tty))
+ 		tty_raw(tty, tty_term_string(tty->term, TTYC_RMACS));
+--- a/server-client.c
++++ b/server-client.c
+@@ -558,6 +558,7 @@
+ 
+ 	free(c->title);
+ 	free(c->path);
++	free(c->tabby_layout);
+ 	free((void *)c->cwd);
+ 	free(c->exit_session);
+ 	free(c->exit_message);
+--- a/tmux.h
++++ b/tmux.h
+@@ -424,6 +424,7 @@
+ 	KEYC_REPORT_COLOURS,
+ 	KEYC_REPORT_PALETTE,
+ 	KEYC_REPORT_WINSZ,
++	KEYC_REPORT_TABBY,
+ 
+ 	/* Mouse state. */
+ 	KEYC_MOUSE, /* unclassified mouse event */
+@@ -2315,6 +2316,10 @@
+ 
+ 	struct redraw_scene	*redraw_scene;
+ 	char			*tabby_layout;
++	char			*tabby_effects;
++	int			 tabby_queried;
++	int			 tabby_local;
++	int			 tabby_native;
+ 
+ 	struct event		 repeat_timer;
+ 	struct event		 preview_timer;
+@@ -3442,6 +3447,7 @@
+ void	 server_redraw_window(struct window *);
+ void	 server_redraw_window_menu(struct window *);
+ void	 server_redraw_window_borders(struct window *);
++void	 server_border_wake(void);
+ void	 server_status_window(struct window *);
+ void	 server_lock(void);
+ void	 server_lock_session(struct session *);
+@@ -3943,6 +3949,9 @@
+ 		     int, int);
+ 
+ /* window-border.c */
++int		 window_pane_border_local_mode(const struct border_glow *);
++int		 window_pane_border_client_glow(struct window_pane *,
++		     struct client *, struct border_glow *);
+ int		 window_pane_border_glow_init(struct window_pane *,
+ 		     struct border_glow *);
+ void		 window_pane_border_notice_tick(struct window_pane *, uint64_t);
+--- a/tty-keys.c
++++ b/tty-keys.c
+@@ -81,6 +81,8 @@
+ 		    int);
+ static int	tty_keys_palette(struct tty *, const char *, size_t, size_t *,
+ 		    int);
++static int	tty_keys_tabby(struct tty *, const char *, size_t, size_t *,
++		    int);
+ static int	tty_keys_winsz(struct tty *, const char *, size_t, size_t *,
+ 		    int);
+ static int	tty_keys_next1(struct tty *, const char *, size_t,
+@@ -99,6 +101,7 @@
+ 	{ KEYC_REPORT_COLOURS, tty_keys_colours1 },
+ 	{ KEYC_REPORT_PALETTE, tty_keys_palette },
+ 	{ KEYC_REPORT_WINSZ, tty_keys_winsz },
++	{ KEYC_REPORT_TABBY, tty_keys_tabby },
+ #ifdef ENABLE_IMAGES
+ 	{ KEYC_REPORT_KITTY_GRAPHICS, tty_keys_kitty_graphics }
+ #endif
+@@ -1852,6 +1855,42 @@
+ 	return (n);
+ }
+ 
++/*
++ * Tabby can opt into local border animation or hand it back after a
++ * renderer change. Accept only a fixed reply to our own per-tty query.
++ * Parsing can run more than once for prefix keys and partial reads.
++ */
++static int
++tty_keys_tabby(struct tty *tty, const char *buf, size_t len, size_t *size,
++    int apply)
++{
++	struct client	*c = tty->client;
++	const char	 on[] = "\033]7760;1\033\\", off[] = "\033]7760;0\033\\";
++	size_t		 n = sizeof on - 1;
++	int		 enabled;
++
++	if (c == NULL || !c->tabby_queried)
++		return (-1);
++	enabled = memcmp(buf, on, len < n ? len : n) == 0;
++	if (!enabled && memcmp(buf, off, len < n ? len : n) != 0)
++		return (-1);
++	if (len < n)
++		return (1);
++	*size = n;
++	if (apply && c->tabby_local != enabled &&
++	    (!enabled || c->tabby_layout != NULL)) {
++		c->tabby_local = enabled;
++		if (enabled)
++			c->flags |= CLIENT_REDRAWBORDERS;
++		else {
++			/* A replacement renderer needs its own layout and query. */
++			server_redraw_client(c);
++			server_border_wake();
++		}
++	}
++	return (0);
++}
++
+ /* Handle OSC 4 palette colour responses. */
+ static int
+ tty_keys_palette(struct tty *tty, const char *buf, size_t len, size_t *size,
+--- a/window-border.c
++++ b/window-border.c
+@@ -550,6 +550,7 @@
+ {
+ 	struct format_tree *ft;
+ 	char *expanded;
++	int remote = wp->border_remote, training = wp->border_training;
+ 
+ 	if (now < wp->border_role_check)
+ 		return;
+@@ -563,6 +564,8 @@
+ 	wp->border_training = format_true(expanded);
+ 	free(expanded);
+ 	format_free(ft);
++	if (remote != wp->border_remote || training != wp->border_training)
++		server_redraw_window_borders(wp->window);
+ }
+ 
+ int
+@@ -727,6 +730,35 @@
+ 	return (window_pane_border_frame(wp, glow));
+ }
+ 
++/*
++ * Keep time-limited notices and their colour transitions native. Once a
++ * failure has finished flashing the remaining red pulse is periodic too.
++ */
++int
++window_pane_border_local_mode(const struct border_glow *g)
++{
++	if (!g->show_base || g->period == 0 ||
++	    g->notice == PANE_BORDER_NOTICE_DONE ||
++	    g->notice == PANE_BORDER_NOTICE_WARNING ||
++	    (g->notice == PANE_BORDER_NOTICE_FAIL &&
++	    g->elapsed < PANE_BORDER_FAILED_MS))
++		return (0);
++	return (g->pulse_all ? 1 : 2);
++}
++
++/* A zero period preserves the resolved base colour without modulation. */
++int
++window_pane_border_client_glow(struct window_pane *wp, struct client *c,
++    struct border_glow *g)
++{
++	if (!window_pane_border_glow_init(wp, g))
++		return (0);
++	if (c->tabby_local && c->tabby_layout != NULL &&
++	    window_pane_border_local_mode(g))
++		g->period = 0;
++	return (1);
++}
++
+ void
+ window_pane_border_glow_cell(const struct border_glow *glow, int x, int y,
+     struct grid_cell *gc)
+@@ -965,7 +997,7 @@
+ 	if (border_type == PANE_BORDER_TYPE_SEPARATE_ACTIVE && wp != w->active)
+ 		pane_lines = PANE_LINES_SPACES;
+ 	progress = window_pane_border_progress_init(wp, &frame, &percent);
+-	glowing = !progress && window_pane_border_glow_init(wp, &frame);
++	glowing = !progress && window_pane_border_client_glow(wp, c, &frame);
+ 	border_y = pane_status == PANE_STATUS_TOP ?
+ 	    (int)wp->yoff - 1 : (int)(wp->yoff + wp->sy);
+ 	/* Status cells do not get the marked-border reverse toggle. */
+--- a/server.c
++++ b/server.c
+@@ -222,6 +222,15 @@
+     evtimer_add(&server_ev_tidy, &tv);
+ }
+ 
++/* Start a transient server effect promptly after a quiet interval. */
++void
++server_border_wake(void)
++{
++	struct timeval tv = { .tv_usec = 50000 };
++
++	evtimer_add(&server_ev_border_glow, &tv);
++}
++
+ /* Redraw animated borders and drop stale foreground transfer reports. */
+ static void
+ server_border_glow_event(__unused int fd, __unused short events,
+@@ -234,9 +243,9 @@
+ 	struct timeval	 tv = { .tv_sec = 1 };
+ 	static uint64_t	 last_check;
+ 	uint64_t	 now = get_timer();
+-	int		 percent;
++	int		 percent, check = now - last_check >= 250;
+ 
+-	if (now - last_check >= 250) {
++	if (check) {
+ 		RB_FOREACH(wp, window_pane_tree, &all_window_panes) {
+ 			if (wp->transfer.progress != 0 || wp->navigation.source != 0)
+ 				window_pane_transfer_refresh(wp);
+@@ -256,7 +265,20 @@
+ 		    (c->tty.flags & TTY_BLOCK))
+ 			continue;
+ 		w = c->session->curw->window;
+-		if (!window_pane_border_glow_init(w->active, &frame) ||
++		if (c->tabby_local && c->tabby_layout != NULL) {
++			if (!c->tabby_native) {
++				/* Still notice foreground jobs and stale transfers. */
++				if (tv.tv_sec != 0) {
++					tv.tv_sec = 0;
++					tv.tv_usec = 250000;
++				}
++				if (check) {
++					TAILQ_FOREACH(wp, &w->panes, entry)
++						window_pane_border_glow_init(wp, &frame);
++				}
++				continue;
++			}
++		} else if (!window_pane_border_glow_init(w->active, &frame) ||
+ 		    !border_glow_moves(&frame)) {
+ 			TAILQ_FOREACH(wp, &w->panes, entry) {
+ 				if ((window_pane_border_glow_init(wp, &frame) &&
+--- a/screen-redraw.c
++++ b/screen-redraw.c
+@@ -1964,7 +1964,7 @@
+ 	progress = !blank && window_pane_border_progress_init(wp, &frame,
+ 	    &percent);
+ 	glowing = !blank && !progress &&
+-	    window_pane_border_glow_init(wp, &frame);
++	    window_pane_border_client_glow(wp, c, &frame);
+ 	wx = (int)x - (int)dctx->side_left + scene->ox;
+ 	wy = y + scene->oy;
+ 	if (dctx->flags & REDRAW_STATUS_TOP)
+@@ -2201,8 +2201,8 @@
+ 		if (server_is_marked(wp))
+ 			gc.attr ^= GRID_ATTR_REVERSE;
+ 		progress = window_pane_border_progress_init(wp, &glow, &percent);
+-		glowing = !progress && window_pane_border_glow_init(wp, &glow);
+-		count = (progress || glowing) ? width : 1;
++		glowing = !progress && window_pane_border_client_glow(wp, c, &glow);
++		count = (progress || (glowing && glow.period != 0)) ? width : 1;
+ 		for (i = 0; i < count; i++) {
+ 			memcpy(&cell, &gc, sizeof cell);
+ 			if (progress)
+@@ -2665,6 +2665,10 @@
+ 		return;
+ 	}
+ 	tty_puts(tty, message);
++	if (c->tabby_local) {
++		free(c->tabby_effects);
++		c->tabby_effects = NULL;
++	}
+ 	free(c->tabby_layout);
+ 	c->tabby_layout = message;
+ 	return;
+@@ -2677,6 +2681,84 @@
+ 	}
+ }
+ 
++/*
++ * Keep the negotiated animation state on the client, never on a pane:
++ * the same pane can be attached to a regular terminal at the same time.
++ * The comparison key deliberately omits phase. An unchanged effect must
++ * neither write to the tty nor restart the renderer clock.
++ */
++static void
++redraw_send_effects(struct redraw_draw_ctx *dctx, int changed)
++{
++	struct client		*c = dctx->scene->c;
++	struct window		*w = dctx->scene->w;
++	struct window_pane	*wp;
++	struct border_glow	 g;
++	u_int			 phase, count;
++	int			 native = 0, mode, percent;
++	char			*message, *key, *p, *q;
++
++	if (c->tabby_effects != NULL &&
++	    (!c->tabby_local || c->tabby_layout == NULL)) {
++		tty_puts(&c->tty, "\033]7760;0\033\\");
++		free(c->tabby_effects);
++		c->tabby_effects = NULL;
++		c->tabby_native = 0;
++		if (!c->tabby_local)
++			c->tabby_queried = 0;
++		server_border_wake();
++	}
++	if (c->tabby_layout == NULL)
++		return;
++	if (!c->tabby_queried) {
++		c->tabby_queried = 1;
++		tty_puts(&c->tty, "\033]7760;?\033\\");
++	}
++	if (!c->tabby_local)
++		return;
++	if (c->tabby_effects != NULL && !changed)
++		return;
++	count = window_count_panes(w, 1);
++	message = xreallocarray(NULL, count + 1, 32);
++	key = q = xreallocarray(NULL, count + 1, 32);
++	p = message + xsnprintf(message, 32, "\033]7760;1");
++	TAILQ_FOREACH(wp, &w->panes, entry) {
++		if (!window_pane_is_visible(wp))
++			continue;
++		if (window_pane_border_progress_init(wp, &g, &percent)) {
++			if (g.period != 0 && g.colour == -1 && percent > 0)
++				native = 1;
++			continue;
++		}
++		if (!window_pane_border_glow_init(wp, &g))
++			continue;
++		mode = window_pane_border_local_mode(&g);
++		if (mode == 0) {
++			if (border_glow_moves(&g))
++				native = 1;
++			continue;
++		}
++		if (g.notice == PANE_BORDER_NOTICE_FAIL)
++			phase = (g.period / 2 + g.elapsed - PANE_BORDER_FAILED_MS) % g.period;
++		else
++			phase = g.now % g.period;
++		p += xsnprintf(p, 32, ";%u,%d,%u,%u", wp->id, mode, g.period, phase);
++		q += xsnprintf(q, 32, ";%u,%d,%u", wp->id, mode, g.period);
++	}
++	memcpy(p, "\033\\", 3);
++	*q = '\0';
++	if (!c->tabby_native && native)
++		server_border_wake();
++	c->tabby_native = native;
++	if (c->tabby_effects == NULL || strcmp(c->tabby_effects, key) != 0) {
++		tty_puts(&c->tty, message);
++		free(c->tabby_effects);
++		c->tabby_effects = key;
++	} else
++		free(key);
++	free(message);
++}
++
+ /* Draw scene to client. */
+ static void
+ redraw_draw(struct client *c, struct window_pane *wp, int flags)
+@@ -2783,6 +2865,7 @@
+ 	}
+ 	tty_sync_start(tty); /* end in server_client_reset_state */
+ 	redraw_send_layout(&dctx, REDRAW_IS_ALL(flags));
++	redraw_send_effects(&dctx, flags & REDRAW_PANE_BORDER);
+ #ifdef ENABLE_IMAGES
+ 	if (wp == NULL && (flags & REDRAW_PANE)) {
+ 		y = 0;
+@@ -3110,6 +3193,7 @@
+ 
+ 	tty_sync_start(tty);
+ 	redraw_send_layout(&dctx, 0);
++	redraw_send_effects(&dctx, 0);
+ 	tty_update_mode(tty, tty->mode & ~CURSOR_MODES, NULL);
+ 
+ 	TAILQ_FOREACH(rd, &w->damage, entry) {
+--- a/tty.c
++++ b/tty.c
+@@ -502,6 +502,12 @@
+ 	if (tcsetattr(c->fd, TCSANOW, &tty->tio) == -1)
+ 		return;
+ 
++	if (c->tabby_effects != NULL) {
++		tty_raw(tty, "\033]7760;0\033\\");
++		free(c->tabby_effects);
++		c->tabby_effects = NULL;
++	}
++	c->tabby_queried = c->tabby_local = c->tabby_native = 0;
+ 	if (c->tabby_layout != NULL) {
+ 		tty_raw(tty, "\033]7759;0\033\\");
+ 		free(c->tabby_layout);
+--- a/server-client.c
++++ b/server-client.c
+@@ -559,6 +559,7 @@
+ 	free(c->title);
+ 	free(c->path);
+ 	free(c->tabby_layout);
++	free(c->tabby_effects);
+ 	free((void *)c->cwd);
+ 	free(c->exit_session);
+ 	free(c->exit_message);
+--- a/tmux.h
++++ b/tmux.h
+@@ -2351,6 +2351,8 @@
+ 	u_int			 title_drag; /* Source pane ID plus one. */
+ 	u_int			 drop_id;
+ 	enum pane_drop		 drop;
++	enum pane_drop		 tabby_drop; /* Outside the tmux scene. */
++	u_int			 tabby_drop_id;
+ 
+ 	struct event		 exit_timer;
+ 	u_int			 click_button;
+@@ -3752,6 +3754,9 @@
+ 
+ /* screen-redraw.c */
+ void	 redraw_screen(struct client *);
++int	 redraw_client_drop(struct client *, struct window_pane *,
++	     struct window_pane *, enum pane_drop);
++void	 redraw_clear_drop(struct client *);
+ void	 redraw_pane(struct client *, struct window_pane *);
+ void	 redraw_pane_scrollbar(struct client *, struct window_pane *);
+ void	 redraw_free_scene(struct redraw_scene *);
+--- a/screen-redraw.c
++++ b/screen-redraw.c
+@@ -1129,6 +1129,88 @@
+ 	data->m.accent = accent;
+ }
+ 
++/* Both the native hint and Tabby must predict the same final rectangle.
++ * On failure the destination itself gets the insufficient-space marker. */
++static int
++redraw_drop_geometry(struct window_pane *src, struct window_pane *dst,
++    enum pane_drop drop, struct layout_geometry *g)
++{
++	struct window *w = dst->window;
++
++	*g = dst->layout_cell->g;
++	layout_apply_pane_border_type(w, w->layout_root, dst->layout_cell,
++	    &g->xoff, &g->yoff, &g->sx, &g->sy);
++	return (drop > DROP_SWAP && !layout_preview_move(src, dst, drop, g));
++}
++
++/* Only use the complete, unobscured window from the last OSC 7759. */
++static int
++redraw_drop_supported(struct client *c)
++{
++	struct redraw_scene *scene = c->redraw_scene;
++	struct window *w = c->session->curw->window;
++	struct window_pane *wp;
++
++	if (!c->tabby_local || c->tabby_layout == NULL || scene == NULL ||
++	    scene->w != w || scene->generation != w->redraw_scene_generation ||
++	    scene->ox != 0 || scene->oy != 0 || scene->sx != w->sx ||
++	    scene->sy != w->sy || c->tty.sx != w->sx || c->tty.sy != w->sy + 1 ||
++	    (c->tty.flags & (TTY_BLOCK|TTY_FREEZE)) || w->modal != NULL ||
++	    w->menu != NULL || (w->flags & WINDOW_ZOOMED) ||
++	    c->prefix_hint_visible || c->preview_visible || scene->hint != NULL)
++		return (0);
++	TAILQ_FOREACH(wp, &w->panes, entry) {
++		if (window_pane_is_floating(wp))
++			return (0);
++	}
++	return (1);
++}
++
++/* A Canvas preview is local to one tty. It never owns a tmux grid cell
++ * and never invalidates the cached scene or the other clients' images. */
++int
++redraw_client_drop(struct client *c, struct window_pane *src,
++    struct window_pane *dst, enum pane_drop drop)
++{
++	struct layout_geometry g;
++	struct window *w = src->window;
++	u_int a, b;
++	int small, left, top, right, bottom;
++	char buf[160];
++
++	if (!redraw_drop_supported(c) || src->layout_cell == NULL ||
++	    dst->layout_cell == NULL || window_pane_index(src, &a) != 0 ||
++	    window_pane_index(dst, &b) != 0)
++		return (0);
++	if (drop == c->tabby_drop && dst->id == c->tabby_drop_id)
++		return (1);
++
++	small = redraw_drop_geometry(src, dst, drop, &g);
++	left = g.xoff - 1;
++	top = g.yoff - 1;
++	right = g.xoff + (int)g.sx;
++	bottom = g.yoff + (int)g.sy;
++	if (left < 0 || top < 0 || g.sx == 0 || g.sy == 0 ||
++	    right >= (int)w->sx || bottom >= (int)w->sy)
++		return (0);
++	xsnprintf(buf, sizeof buf,
++	    "\033]7761;1;%u;%u;%u;%u;%u;%d;%d;%d;%d;%d;%d\033\\",
++	    w->id, src->id, dst->id, a, b, drop, small, left, top, right, bottom);
++	tty_puts(&c->tty, buf);
++	c->tabby_drop = drop;
++	c->tabby_drop_id = dst->id;
++	return (1);
++}
++
++void
++redraw_clear_drop(struct client *c)
++{
++	if (c->tabby_drop == DROP_NONE)
++		return;
++	tty_puts(&c->tty, "\033]7761;0\033\\");
++	c->tabby_drop = DROP_NONE;
++}
++
+ /* Paint only the outline and label over the live pane spans. */
+ static void
+ redraw_drop_hint(struct redraw_build_ctx *bctx, struct redraw_scene *scene)
+@@ -1170,11 +1252,7 @@
+ 
+ 	window_pane_index(src, &a);
+ 	window_pane_index(dst, &b);
+-	g = dst->layout_cell->g;
+-	layout_apply_pane_border_type(bctx->w, bctx->w->layout_root,
+-	    dst->layout_cell, &g.xoff, &g.yoff, &g.sx, &g.sy);
+-	if (drop > DROP_SWAP && !layout_preview_move(src, dst, drop, &g))
+-		small = 1;
++	small = redraw_drop_geometry(src, dst, drop, &g);
+ 	/* Match redraw_mark_pane_borders, including the separator above
+ 	 * a lower pane in compact mode and the right and bottom dividers. */
+ 	left = g.xoff - 1 - (int)bctx->ox;
+@@ -1731,6 +1809,17 @@
+ 	u_int			 ox, oy, sx, sy;
+ 
+ 	redraw_get_window_offset(c, &ox, &oy, &sx, &sy);
++	if (c->tabby_drop != DROP_NONE && !redraw_drop_supported(c)) {
++		/* A changed window, layout or modal invalidates the gesture.
++		 * If only the renderer was replaced, resume the native hint. */
++		if (!c->tabby_local && scene != NULL && scene->w == w &&
++		    scene->generation == w->redraw_scene_generation) {
++			c->drop = c->tabby_drop;
++			c->drop_id = c->tabby_drop_id;
++		} else
++			c->drop = DROP_CANCEL;
++		redraw_clear_drop(c);
++	}
+ 	if (scene == NULL)
+ 		reason = "missing";
+ 	else if (scene->resource_generation != c->resource_generation)
+@@ -2674,6 +2763,7 @@
+ 	return;
+ 
+ clear:
++	redraw_clear_drop(c);
+ 	if (c->tabby_layout != NULL) {
+ 		tty_puts(tty, "\033]7759;0\033\\");
+ 		free(c->tabby_layout);
+--- a/server-client.c
++++ b/server-client.c
+@@ -1065,6 +1065,20 @@
+ 	free(line);
+ }
+ 
++/* A native preview needs a repaint. A local preview needs only its clear
++ * packet. Keep the cancelled gesture captured until button-up. */
++static void
++server_client_end_title_drag(struct client *c, int cancel)
++{
++	redraw_clear_drop(c);
++	if (c->drop >= DROP_GUIDE)
++		server_redraw_client(c);
++	c->drop = cancel ? DROP_CANCEL : DROP_NONE;
++	c->drop_id = 0;
++	if (!cancel)
++		c->title_drag = 0;
++}
++
+ /* Recheck both panes at release. Other clients can change the layout. */
+ static void
+ server_client_title_drag(struct client *c, struct mouse_event *m, int release)
+@@ -1082,12 +1096,18 @@
+ 	u_int			 x = m->x, y = m->y, ox, oy, sx, sy;
+ 	double			 left, top, horizontal, vertical;
+ 	enum pane_drop		 drop = DROP_NONE;
++	struct layout_geometry	 g;
+ 	char			 buf[128];
+ 
+ 	src = window_pane_find_by_id(c->title_drag - 1);
+ 	if (c->drop == DROP_CANCEL || src == NULL || src->window != w ||
+-	    w->modal != NULL || (w->flags & WINDOW_ZOOMED) ||
+-	    window_pane_is_floating(src) || !window_pane_is_visible(src))
++	    src->layout_cell == NULL ||
++	    w->modal != NULL || w->menu != NULL || (w->flags & WINDOW_ZOOMED) ||
++	    window_pane_is_floating(src) || !window_pane_is_visible(src) ||
++	    (m->statusat >= 0 && y >= (u_int)m->statusat &&
++	    y < m->statusat + m->statuslines) ||
++	    (m->sideat >= 0 && x >= (u_int)m->sideat &&
++	    x < m->sideat + m->sidewidth))
+ 		goto finish;
+ 
+ 	tty_window_offset(&c->tty, &ox, &oy, &sx, &sy);
+@@ -1100,7 +1120,7 @@
+ 	x += ox;
+ 	y += oy;
+ 	dst = window_get_active_at(w, x, y);
+-	if (dst == NULL || window_pane_is_floating(dst))
++	if (dst == NULL || dst->layout_cell == NULL || window_pane_is_floating(dst))
+ 		goto finish;
+ 	if (dst == src) {
+ 		drop = DROP_GUIDE;
+@@ -1121,17 +1141,20 @@
+ 
+ finish:
+ 	if (release && drop >= DROP_SWAP &&
+-	    (drop == DROP_SWAP || layout_split_check_space(dst, dst->layout_cell,
+-	    drop == DROP_LEFT || drop == DROP_RIGHT ?
+-	    LAYOUT_LEFTRIGHT : LAYOUT_TOPBOTTOM))) {
++	    (drop == DROP_SWAP || layout_preview_move(src, dst, drop, &g))) {
+ 		snprintf(buf, sizeof buf, commands[drop], src->id, dst->id);
+ 		cmd_parse_and_append(buf, NULL, c, NULL, NULL);
+ 	}
+ 	if (release) {
+-		c->title_drag = 0;
+-		drop = DROP_NONE;
+-	} else if (c->drop == DROP_CANCEL)
++		server_client_end_title_drag(c, 0);
+ 		return;
++	}
++	if (c->drop == DROP_CANCEL)
++		return;
++	if (drop >= DROP_GUIDE && c->drop == DROP_NONE &&
++	    redraw_client_drop(c, src, dst, drop))
++		return;
++	redraw_clear_drop(c);
+ 	if (drop == c->drop && (drop == DROP_NONE || dst->id == c->drop_id))
+ 		return;
+ 	c->drop = drop;
+@@ -1150,8 +1173,9 @@
+ 	u_int				 x, y, sx, sy, px, py, n, sl_mpos = 0;
+ 	u_int				 b, bn;
+ 	int				 ignore = 0;
+-	int				 modal_drag = 0;
+-	int				 path_click = m->sgr_b == MOUSE_MASK_MODIFIERS &&
++	int				 modal_drag = 0, status_error;
++	int				 path_click = c->title_drag == 0 &&
++	    m->sgr_b == MOUSE_MASK_MODIFIERS &&
+ 	    (m->sgr_type == 'M' || m->sgr_type == 'm') &&
+ 	    options_get(s->options, "@kael-codex-path-helper") != NULL;
+ 	key_code			 key;
+@@ -1252,17 +1276,17 @@
+ 	m->wp = -1;
+ 	m->ignore = ignore;
+ 
+-	if (server_client_check_mouse_status(c, m, type, x, y, &loc) != 0)
+-		return (KEYC_UNKNOWN);
++	/* A release must end the gesture even over a stale status range. */
++	status_error = server_client_check_mouse_status(c, m, type, x, y, &loc);
+ 	if (c->title_drag != 0) {
+ 		if (type == KEYC_TYPE_MOUSEDRAG || type == KEYC_TYPE_MOUSEUP) {
+ 			server_client_title_drag(c, m, type == KEYC_TYPE_MOUSEUP);
+ 			return (KEYC_UNKNOWN);
+ 		}
+-		c->title_drag = 0;
+-		c->drop = DROP_NONE;
+-		server_redraw_client(c);
++		server_client_end_title_drag(c, 0);
+ 	}
++	if (status_error)
++		return (KEYC_UNKNOWN);
+ 	if (type == KEYC_TYPE_MOUSEMOVE && w->modal == NULL &&
+ 	    server_client_previews_enabled(s->options) && m->statusat >= 0 &&
+ 	    y == (u_int)m->statusat && loc >= KEYC_MOUSE_LOCATION_CONTROL0 &&
+@@ -2091,8 +2115,7 @@
+ 	if (~c->flags & CLIENT_READONLY) {
+ 		if (c->title_drag != 0 && event->key == '\033') {
+ 			/* Swallow the rest of this gesture until button-up. */
+-			c->drop = DROP_CANCEL;
+-			server_redraw_client(c);
++			server_client_end_title_drag(c, 1);
+ 			return (0);
+ 		}
+ 		if (c->message_string != NULL) {
+@@ -2638,7 +2661,8 @@
+ 	if (prompt)
+ 		mode &= ~MODE_BRACKETPASTE;
+ 
+-	if (c->prefix_hint_visible || c->drop >= DROP_GUIDE)
++	if (c->prefix_hint_visible || c->preview_visible || c->drop >= DROP_GUIDE ||
++	    c->tabby_drop >= DROP_GUIDE)
+ 		mode &= ~MODE_CURSOR;
+ 
+ 	/* Set the terminal mode and reset attributes. */
+--- a/tty.c
++++ b/tty.c
+@@ -215,6 +215,9 @@
+ 	if (tty->discarded < TTY_BLOCK_STOP(tty)) {
+ 		tty->flags &= ~TTY_BLOCK;
+ 		tty_invalidate(tty);
++		/* A discarded frame can contain the only preview clear. */
++		if (c->tabby_local && c->tabby_drop == DROP_NONE)
++			tty_puts(tty, "\033]7761;0\033\\");
+ 		return;
+ 	}
+ 	tty->discarded = 0;
+@@ -502,6 +505,11 @@
+ 	if (tcsetattr(c->fd, TCSANOW, &tty->tio) == -1)
+ 		return;
+ 
++	if (c->tabby_drop != DROP_NONE) {
++		tty_raw(tty, "\033]7761;0\033\\");
++		c->tabby_drop = DROP_NONE;
++		c->title_drag = 0;
++	}
+ 	if (c->tabby_effects != NULL) {
+ 		tty_raw(tty, "\033]7760;0\033\\");
+ 		free(c->tabby_effects);
+--- a/menu.c
++++ b/menu.c
+@@ -409,8 +409,11 @@
+ 			if (!move && MOUSE_RELEASE(m->b))
+ 				goto chosen;
+ 		} else {
+-			if (!MOUSE_WHEEL(m->b) && !MOUSE_DRAG(m->b))
++			/* A direct click need not be preceded by a hover. */
++			if (!MOUSE_DRAG(m->b) && MOUSE_BUTTONS(m->b) == MOUSE_BUTTON_1) {
++				md->choice = m->y - (md->py + border);
+ 				goto chosen;
++			}
+ 		}
+ 		md->choice = m->y - (md->py + border);
+ 		if (md->choice != old)

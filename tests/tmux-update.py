@@ -1,4 +1,4 @@
-"""Run with python3 tests/tmux-update.py /path/to/built/tmux [pre-Control5-tmux]."""
+"""Run with python3 tests/tmux-update.py /path/to/built/tmux [pre-layout-tmux]."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -51,7 +51,8 @@ with tempfile.TemporaryDirectory() as directory:
         assert not tm(sockets[1], 'show', '-gqv', '@kael-clock-preview')
         result = update()
         assert result.count('已补齐') == 2, result
-        if legacy != binary:
+        assert '独立窗格布局' not in result and '重启 Tabby' not in result, result
+        if b'@kael-memory-preview' not in legacy.read_bytes():
             assert '仍在运行旧版' in result, result
         for socket in sockets:
             assert tm(socket, 'display', '-p', '#{pid}:#{pane_id}') == started[socket]
@@ -70,6 +71,17 @@ with tempfile.TemporaryDirectory() as directory:
                     assert '--hover ' + kind in value
         assert 'custom' in tm(sockets[0], 'list-keys', '-T', 'root', 'MouseDown1Control5')
         assert '已补齐' not in update()
+        desktop = update('--terminal=tabby')
+        assert '重启 Tabby' in desktop and '重建' not in desktop, desktop
+        if b'\033]7759;1;' not in legacy.read_bytes():
+            assert '仍在运行旧版 tmux' in desktop and '独立窗格布局' in desktop, desktop
+        elif b'\033]7761;1;' not in legacy.read_bytes() or b'\033]7760;?' not in legacy.read_bytes():
+            assert '仍在运行旧版 tmux' in desktop and '本地边框动画与拖动预览' in desktop, desktop
+        else:
+            assert '仍在运行旧版 tmux' not in desktop, desktop
+        assert '重启 Tabby' not in update()
+        for socket in sockets:
+            assert tm(socket, 'display', '-p', '#{pid}:#{pane_id}') == started[socket]
         tm(sockets[1], 'unbind-key', '-n', 'MouseDown1Control6')
         status.write_text(status.read_text() + '# user modification\n')
         assert '未热加载' in update()

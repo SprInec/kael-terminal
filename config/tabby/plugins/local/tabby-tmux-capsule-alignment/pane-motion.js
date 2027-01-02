@@ -101,9 +101,10 @@ function pixels(p, { cw, ch, head }) {
 
 // Use the same device-pixel insets as canvas-pane-borders, including the
 // raised outer title and the two strokes on a shared horizontal border.
-function rail(p, { cw, ch, head, shift, stroke, gap }) {
+function rail(p, style) {
+    const { cw, ch, head, shift, stroke, gap } = style;
     const x = p.x * cw + cw - gap - stroke / 2;
-    const y = head + (p.y + 1) * ch - Math.floor((ch - stroke) / 2) - stroke / 2 - (p.y ? 0 : shift);
+    const y = head + (p.y + 1) * ch - Math.floor((ch - stroke) / 2) - stroke / 2 - (p.y && !style.layout ? 0 : shift);
     return { x, y, w: (p.x + p.w - 1) * cw + gap + stroke / 2 - x,
         h: head + (p.y + p.h - 1) * ch + gap + stroke / 2 - y };
 }
@@ -284,6 +285,8 @@ function maskSnapshotLayers(term, live, title, bottom, glass) {
         const edge = 100 * clamp(bottom / live.height);
         set(live, 'maskImage', `linear-gradient(to bottom, transparent ${edge}%, black ${edge}%)`);
         set(title, 'visibility', 'hidden');
+        if (live.parentElement?.classList?.contains('kael-pane-layout'))
+            set(live.parentElement.querySelector('.kael-pane-viewports'), 'visibility', 'hidden');
         const cursors = term.element.querySelectorAll?.('.kael-liquid-cursor, .xterm-cursor-layer') ?? [];
         for (const cursor of cursors) set(cursor, 'visibility', 'hidden');
     }
@@ -701,7 +704,7 @@ function entryMask(host, live, overlay, head, win) {
         const radius = Math.hypot(live.width, height) / 2 * host.clientWidth / live.width;
         for (const layer of host.children) {
             if (layer === overlay || !layer.style ||
-                !(layer === live || layer.tagName === 'CANVAS' || layer.className === 'kael-liquid-cursor')) continue;
+                !(layer === live || layer.tagName === 'CANVAS' || layer.className === 'kael-liquid-cursor' || layer.className === 'kael-pane-viewports')) continue;
             if (!masks.has(layer)) masks.set(layer, layer.style.maskImage);
             // Title and status canvases cover only a strip of the viewport.
             const title = layer.className === 'kael-pane-title-layer';
@@ -807,9 +810,9 @@ const duration = { attach: 800, focus: sweepMs + flashMs, split: openingMs, clos
 
 // The sweep masks only the unswept part of a full-brightness border.
 // Start the breathing cycle from the peak after the brief dimming overlay.
-function pulseBrightness(elapsed) {
+function pulseBrightness(elapsed, period = 4000) {
     const delta = Math.max(0, elapsed - duration.focus);
-    const phase = (delta % 4000) / 2000;
+    const phase = 2 * (delta % period) / period;
     return 1 - 0.48 * smooth(phase <= 1 ? phase : 2 - phase);
 }
 
@@ -855,10 +858,10 @@ function attachPaneMotion(term, settings = {}) {
         if (missingTimer !== undefined) win.clearTimeout(missingTimer);
         missingTimer = undefined;
     }
-    function focusPulse() {
+    function focusPulse(period) {
         if (!pulse) return;
         const elapsed = win.performance.now() - pulse.start;
-        return { ...pulse, brightness: pulseBrightness(elapsed) };
+        return { ...pulse, brightness: pulseBrightness(elapsed, period) };
     }
     function stop() {
         entering = false;
@@ -1004,7 +1007,7 @@ function attachPaneMotion(term, settings = {}) {
         const edge = frames.get(next.active.y + 1)?.get(next.active.x)?.edges[2];
         const rgb = edge?.colors?.slice(0, 8);
         const accent = rgb?.startsWith('02') ? '#' + rgb.slice(2) : '#b1e969';
-        const style = { cw, ch, accent, stroke, scale: live.width / host.clientWidth, gap, head, shift: title.shift ?? 0, titleGaps,
+        const style = { cw, ch, accent, stroke, layout: title.layout, scale: live.width / host.clientWidth, gap, head, shift: title.shift ?? 0, titleGaps,
             background, glass, footer, light, tip: light ? '#284d34' : '#f7fff1' };
         overlay = doc.createElement('canvas');
         let sourceHeight = live.height;

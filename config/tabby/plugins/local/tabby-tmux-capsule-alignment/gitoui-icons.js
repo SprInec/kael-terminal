@@ -99,7 +99,11 @@ function drawSelectionEnds(layer, line, col, row, width, height, scale, rgb, col
     }
     const last = line.getCell(end - 1);
     const background = layer._themeService?.colors?.background?.css;
-    if (end > col + 2 && last?.getBgColor() === rgb && !last.getChars().trim() &&
+    // When the menu interrupts a selected row the fill continues above
+    // or below its border. Rounding here would leave a dark notch.
+    const edge = end < cols && line.getCell(end);
+    const interrupted = edge?.isBgRGB?.() && edge.getBgColor() === 0x18212a;
+    if (!interrupted && end > col + 2 && last?.getBgColor() === rgb && !last.getChars().trim() &&
         (layer._alpha || background)) {
         const right = (end - 1) * width;
         ctx.beginPath();
@@ -719,4 +723,4 @@ function withGitouiIcons(term, layer, dimensions, draw) {
     }
 }
 
-module.exports = { withGitouiIcons };
+module.exports = { withGitouiIcons, drawReferenceIcon };

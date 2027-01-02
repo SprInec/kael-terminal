@@ -41,3 +41,43 @@ Starship 的提示符因命令失败变红时，分屏边框以珊瑚红整圈�
 平铺窗格的 `pane-border-format` 用 `#{pane_title_drag}` 和 `#[norange,default]` 标出可拖动的标题。拖动状态按客户端保存。目标中央一半宽、一半高的区域用于交换，外围按相对距离选择最近的边。拖动时在布局副本上模拟分割和移除，预览框包含源窗格释放的空间。绿框表示移动，蓝框表示交换，橙框表示目标空间不足。预览只绘制在当前客户端，按 `Esc` 取消。松开时重新确认源窗格和目标窗格，再调用 `swap-pane` 或 `move-pane`。升级时需重新构建并部署配置，重启 tmux 服务后生效。
 
 带边框的 `display-popup` 弹窗复用浮动窗格的鼠标操作。左键拖动上边框中部移动，拖动侧边、下边或角落调整大小。弹窗内的鼠标事件仍交给应用。状态栏 Gitoui 使用 `display-popup -E -e KAEL_POPUP_ESC=1`，程序退出或用户按 Esc 时关闭弹窗。其他 `-E` 弹窗仍由应用处理 Esc。重建后需启动新的 tmux 服务才能使用这些功能。
+
+### Tabby 窗格布局
+
+定制 tmux 在客户端的同步绘制区间内发送 `OSC 7759`，再通过 `OSC 7757` 标注边框笔画。插件只在备用屏幕、尺寸吻合且平铺窗格完整覆盖工作区时启用。正文沿用同一条终端连接和 xterm 解析器，Tabby 负责每个窗格的画布、像素边界和底栏位置。保留原字符尺寸，FitAddon 在正常计算的行数上加一，tmux 通过常规 PTY resize 收到新尺寸。
+
+```text
+ESC ] 7759 ; 1;cols;rows;windowId;activePaneId;flags;id,x,y,w,h,f;... ESC \
+ESC ] 7759 ; 0 ESC \
+```
+
+消息格式中的空格仅用于说明。第一种消息的参数均为十进制整数，行数包含底栏。每条窗格记录给出正文的零起始列、行、宽、高和浮动标志，记录按从底到顶排列。`flags` 的第 0、1、2 位依次表示最大化、存在覆盖层、存在浮动窗格。消息只携带几何信息和标识，不含窗格标题、命令或正文。第二种消息取消当前布局。普通终端仍接收标准字符输出。
+
+在仓库根目录运行 `python3 tests/tmux-pane-layout.py /path/to/built/tmux` 验证真实 PTY 传输与回退，运行 `node --test tests/tabby-pane-layout.test.js tests/tabby-popup-edges.test.js` 验证画布、坐标和菜单边缘。
+
+### 本地边框动画与拖拽预览
+
+开启独立画布的客户端可接管边框动画和标题拖动预览。协商按客户端进行，同一服务中可混合使用旧终端和新版 Tabby。下面使用转义形式表示协议字节。
+
+```text
+\033]7760;?\033\\
+\033]7760;1\033\\
+\033]7760;1;paneId,mode,periodMs,phaseMs;...\033\\
+\033]7760;0\033\\
+\033]7761;1;windowId;sourceId;targetId;sourceIndex;targetIndex;drop;small;left;top;right;bottom\033\\
+\033]7761;0\033\\
+```
+
+tmux 只在可用的 7759 布局中查询能力。Tabby 确认备用屏幕、鼠标协议和画布边框后应答 1，卸载时应答 0。无应答时仍由 tmux 绘制。启用后，7757 携带未调光的颜色，7760 描述周期和相位。模式 1 是整圈呼吸，2 是沿边框的流光。空列表取消所有本地时钟。进度和短闪继续使用原生更新。
+
+7761 的坐标为包含边框的闭区间，单位为字符格。动作 2 到 7 依次表示引导、交换、左、右、上、下，`small=1` 表示空间不足。tmux 在布局副本上计算落点，Tabby 根据真实像素边界绘制提示。拖动结束、布局失效或取消时发送 0。旧服务仍可使用字符格提示。
+
+可用以下测试检查协商、混合客户端、拖动、菜单鼠标命中和图像重绘。
+
+```sh
+python3 tests/tmux-local-borders.py /path/to/built/tmux
+python3 tests/tmux-drop-layout.py /path/to/built/tmux
+python3 tests/tmux-menu-input.py /path/to/built/tmux
+python3 tests/tmux-sixel-redraw.py /path/to/built/tmux
+node --test tests/tabby-*.test.js
+```

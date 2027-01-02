@@ -87,7 +87,7 @@ function rollDigits(ctx, state, now) {
     if (t === 1) state.from = null;
 }
 
-function attachCodexMeters(term, settings = {}) {
+function attachCodexMeters(term, settings = {}, present) {
     const doc = term.element?.ownerDocument, win = doc?.defaultView;
     if (!win || settings.enabled === false) return;
     const reduced = win.matchMedia('(prefers-reduced-motion: reduce)');
@@ -104,6 +104,7 @@ function attachCodexMeters(term, settings = {}) {
         for (const state of states.values()) {
             if (!state.from) continue;
             rollDigits(context, state, doc.hidden || reduced.matches || term.hasSelection() ? Infinity : now);
+            present?.(state.row, state.row);
             if (state.from) active = true;
         }
         if (active) frame = win.requestAnimationFrame(tick);
@@ -122,7 +123,10 @@ function attachCodexMeters(term, settings = {}) {
             // A selection in another pane may leave this row outside the
             // dirty rectangle. Finish it before dropping the animation.
             for (const state of states.values()) {
-                if (state.from && (state.row < first || state.row > last)) rollDigits(ctx, state, Infinity);
+                if (state.from && (state.row < first || state.row > last)) {
+                    rollDigits(ctx, state, Infinity);
+                    present?.(state.row, state.row);
+                }
             }
             reset();
             return;
@@ -135,7 +139,8 @@ function attachCodexMeters(term, settings = {}) {
         ctx.save();
         for (let row = first; row <= last; row++) {
             const line = buf.getLine(buf.viewportY + row);
-            for (const meter of meters(line, term.cols, cell, rowText?.[row])) {
+            const bars = meters(line, term.cols, cell, rowText?.[row]);
+            for (const meter of bars) {
                 const y = row * h;
                 drawBar(ctx, meter, y, w, h, h / dimensions.css.cell.height);
                 // A shorter field belongs to the old provider. Do not roll
@@ -161,6 +166,7 @@ function attachCodexMeters(term, settings = {}) {
                     if (frame === undefined) frame = win.requestAnimationFrame(tick);
                 }
             }
+            if (bars.length) present?.(row, row);
         }
         ctx.restore();
         for (const id of dirty) states.delete(id);

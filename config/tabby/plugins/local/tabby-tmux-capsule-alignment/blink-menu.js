@@ -74,6 +74,7 @@ function withBlinkMenu(term, layer, dimensions, draw) {
     }
     // ZLE uses the normal buffer directly and the alternate one inside tmux.
     if (chars) layer._drawChars = function (cell, x, y) {
+        const ctx = this._ctx;
         const fitted = listingCell(buffer, cell, x, y);
         if (fitted !== cell) return chars.call(this, fitted, x, y);
         if ((cell.fg & underlineFlag || cell.isBgRGB?.()) && !cell.isInverse() && !cell.isInvisible()) {

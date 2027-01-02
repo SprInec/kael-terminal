@@ -294,6 +294,30 @@ test('GitHub and GitLab leave the same divider gap as CPU across display scales'
     }
 });
 
+test('detached tmux bar leaves a small bottom margin without moving its top or shrinking Yazi', () => {
+    const { withCanvasStatuses } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/canvas-status');
+    for (const [height, scale, gap] of [[25, 1, 3], [32, 1.25, 4], [50, 2, 6]]) {
+        const renderer = { dimensions: { device: { cell: { width: 8, height } },
+            css: { cell: { height: height / scale } } } };
+        const clears = [];
+        const ctx = { canvas: { width: 800, height: 2 * height }, save() {}, restore() {},
+            clearRect(...args) { clears.push(args); },
+            measureText: () => ({ actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 2 }) };
+        const layer = { _ctx: ctx, _alpha: true, _getFont: () => '14px mono', _deviceCharTop: 3, _deviceCharHeight: 16 };
+        const yazi = {}, bar = { sessionEnd: 8, nativeBackground: true };
+        const statuses = new Map([[0, yazi], [1, bar]]);
+        withCanvasStatuses(renderer, layer, statuses, () => {}, {});
+        assert.equal(yazi.geometry.height, height);
+        assert.equal(bar.geometry.top, height);
+        assert.equal(bar.geometry.height, height - gap);
+        assert.equal(bar.geometry.centerY, height + (height - gap) / 2);
+        assert.deepEqual(clears, [[0, 2 * height - gap, 800, gap]]);
+        withCanvasStatuses(renderer, layer, statuses, () => {});
+        assert.equal(bar.geometry.height, height);
+        assert.equal(clears.length, 1);
+    }
+});
+
 test('tmux icon pairs and triples have equal gaps and stay centered', () => {
     const { withCanvasStatuses } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/canvas-status');
     const stack = [], positions = [];
