@@ -97,18 +97,7 @@ function drawDrop(ctx, drop, metrics, family, titleGaps) {
     ctx.font = sub;
     if (!title || h < 84 * scale || ctx.measureText(tip).width + 3 * pad > w) tip = '';
     const line = tip ? Math.round(23 * scale) : 0;
-    const width = Math.max(titleWidth, Math.ceil(ctx.measureText(tip).width)) + 2 * pad;
-    const height = icon + line + 2 * pad;
     const ix = Math.round((w - titleWidth) / 2), iy = Math.round((h - icon - line) / 2);
-    if (width + 4 * stroke <= w && height + 4 * stroke <= h) {
-        ctx.fillStyle = '#101811f2';
-        ctx.beginPath();
-        ctx.roundRect(Math.round((w - width) / 2), iy - pad, width, height, 9 * scale);
-        ctx.fill();
-        ctx.lineWidth = stroke;
-        ctx.strokeStyle = accent + '66';
-        ctx.stroke();
-    }
     drawBadge(ctx, action, small, accent, ix, iy, icon);
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';

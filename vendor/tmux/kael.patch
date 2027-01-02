@@ -5372,3 +5372,108 @@ index 0333894..b266e6d 100644
  		}
  		md->choice = m->y - (md->py + border);
  		if (md->choice != old)
+--- a/cmd-resize-pane.c
++++ b/cmd-resize-pane.c
+@@ -224,4 +224,48 @@
+ }
+ 
++/* Keep the original grab point even while the frame is pinned to an edge. */
++void
++cmd_resize_pane_move_floating(struct client *c, struct mouse_event *m)
++{
++	struct window_pane	*wp;
++	struct window		*w;
++	struct layout_geometry	*g;
++	int			 x, y, xmax, ymax, old_x, old_y;
++
++	wp = cmd_mouse_pane(m, NULL, NULL);
++	if (wp == NULL || !window_pane_is_floating(wp))
++		return;
++	w = wp->window;
++	g = &wp->layout_cell->g;
++	x = (int)m->x + (int)m->ox - (int)c->tty.mouse_drag_x;
++	y = (int)m->y + (int)m->oy + 1;
++	if (m->sideat == 0)
++		x -= m->sidewidth;
++	if (m->statusat == 0)
++		y -= m->statuslines;
++
++	/* Reserve one cell for each border. Never resize during a move. */
++	xmax = (int)w->sx - (int)g->sx - 1;
++	ymax = (int)w->sy - (int)g->sy - 1;
++	if (x > xmax)
++		x = xmax;
++	if (y > ymax)
++		y = ymax;
++	if (x < 1)
++		x = 1;
++	if (y < 1)
++		y = 1;
++	if (x == g->xoff && y == g->yoff)
++		return;
++
++	old_x = wp->xoff;
++	old_y = wp->yoff;
++	g->xoff = x;
++	g->yoff = y;
++	layout_fix_panes(w, NULL);
++	window_redraw_floating_pane(wp, old_x, old_y, wp->sx, wp->sy);
++	server_redraw_window_borders(w);
++}
++
+ /*
+  * Resizes or moves the pane by dragging. Resize a floating pane by dragging
+@@ -244,5 +288,5 @@
+ 
+ 	wp = cmd_mouse_pane(m, NULL, &wl);
+-	if (wp == NULL) {
++	if (wp == NULL || !window_pane_is_floating(wp)) {
+ 		c->tty.mouse_drag_update = NULL;
+ 		return;
+@@ -353,9 +397,10 @@
+ 		resizes++;
+ 	} else if (ly == wp->yoff - 1) {
+-		/* Top border (move instead of resize). */
+-		new_xoff = lc->g.xoff + (x - lx);
+-		new_yoff = y + 1;
+-		layout_set_size(lc, lc->g.sx, lc->g.sy, new_xoff, new_yoff);
+-		resizes++;
++		evtimer_del(&c->click_timer);
++		c->flags &= ~(CLIENT_DOUBLECLICK|CLIENT_TRIPLECLICK);
++		/* Store the grab offset instead of the absolute start column. */
++		c->tty.mouse_drag_x = lx - lc->g.xoff;
++		c->tty.mouse_drag_update = cmd_resize_pane_move_floating;
++		cmd_resize_pane_move_floating(c, m);
+ 	}
+ 	if (resizes != 0) {
+--- a/server-client.c
++++ b/server-client.c
+@@ -1286,4 +1286,14 @@
+ 		server_client_end_title_drag(c, 0);
+ 	}
++	/* Keep moves and releases with the grabbed frame, even over status. */
++	if (c->tty.mouse_drag_update == cmd_resize_pane_move_floating &&
++	    lwp != NULL && lwp->window == w &&
++	    (type == KEYC_TYPE_MOUSEDRAG || type == KEYC_TYPE_MOUSEUP)) {
++		m->wp = lwp->id;
++		m->w = w->id;
++		tty_window_offset(&c->tty, &m->ox, &m->oy, &sx, &sy);
++		loc = KEYC_MOUSE_LOCATION_BORDER;
++		goto handle_drag;
++	}
+ 	if (status_error)
+ 		return (KEYC_UNKNOWN);
+@@ -1456,4 +1466,5 @@
+ 	}
+ 
++handle_drag:
+ 	key = KEYC_UNKNOWN;
+ 
+--- a/tmux.h
++++ b/tmux.h
+@@ -3321,4 +3321,5 @@
+ 
+ /* cmd-resize-pane.c */
++void cmd_resize_pane_move_floating(struct client *, struct mouse_event *);
+ void cmd_resize_pane_drag_floating(struct client *, struct mouse_event *);
+ 

@@ -183,3 +183,25 @@ test('a separate canvas maps hits to native rows and releases animations and mou
     menu.dispose();
     assert.equal(mouse.getMouseReportCoords, report);
 });
+
+test('right clicks anchor the canvas in CSS pixels and flip near the lower right', () => {
+    for (const [x, y] of [[41, 69], [310, 385]]) {
+        const { term, box, layer, mouse, screen, children, dimensions, metrics, put } = fixture();
+        const menu = attachGraphicalMenus(term);
+        const scaled = { ...metrics, w: 16, h: 50, scale: 2 };
+        const show = () => menu.show(layer, box, dimensions, scaled, { tmuxOverlay: true });
+        mouse.getMouseReportCoords({ type: 'mousedown', button: 2, x, y }, screen);
+        assert.ok(show());
+        const [{ style }] = children;
+        const left = parseFloat(style.left), top = parseFloat(style.top);
+        assert.equal(left, x === 41 ? x : x - parseFloat(style.width));
+        assert.equal(top, y === 69 ? y : y - parseFloat(style.height));
+        const last = { x: left + 20, y: top + parseFloat(style.height) - 12 };
+        assert.equal(mouse.getMouseReportCoords(last, screen).row, 5);
+        put(5, 5, 'Move', 0xb1e969, true);
+        show();
+        assert.equal(parseFloat(style.left), left);
+        assert.equal(parseFloat(style.top), top);
+        menu.dispose();
+    }
+});

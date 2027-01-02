@@ -69,6 +69,44 @@ with tempfile.TemporaryDirectory() as tmp:
         if flags & 4:
             assert packet[-1].endswith(",1"), packet
 
+    def check_drag_edges():
+        def geometry():
+            return tuple(map(int, run("display", "-p",
+                "#{pane_left} #{pane_top} #{pane_width} #{pane_height}").split()))
+
+        def mouse(button, x, y, end="M"):
+            os.write(master, f"\033[<{button};{x};{y}{end}".encode())
+
+        def expect(x, y):
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                actual = geometry()
+                if actual == (x, y, width, height):
+                    return
+                if select.select([master], [], [], .02)[0]:
+                    os.read(master, 65536)
+            raise AssertionError((actual, (x, y, width, height)))
+
+        # SGR is one-based. The last row belongs to the status line.
+        left, top, width, height = geometry()
+        grab = left + width // 2
+        mouse(0, grab, top)
+        mouse(32, 1, 1)
+        expect(1, 1)
+        mouse(32, 2, 1)  # Crossing the corner must not start a resize.
+        mouse(32, 100, 29)
+        expect(99 - width, 28 - height)
+        mouse(32, grab, top)
+        expect(left, top)
+        mouse(32, 1, 30)
+        expect(1, 28 - height)
+        mouse(0, 1, 30, "m")
+        # A fresh drag after releasing over status must use its own anchor.
+        mouse(0, 6, 28 - height)
+        mouse(32, 6 + left - 1, top)
+        mouse(0, 6 + left - 1, top, "m")
+        expect(left, top)
+
     clear = b"\033]7759;0\033\\"
     run("new-session", "-d", "-s", "layout", "-x", "100", "-y", "29", "sleep 60")
     for option, value in [("pane-border-type", "separate"), ("pane-border-compact", "on"),
@@ -92,6 +130,8 @@ with tempfile.TemporaryDirectory() as tmp:
         expect_layout(4)
         run("move-pane", "-P", "centre")
         expect_layout(4)
+        run("set", "-g", "mouse", "on")
+        check_drag_edges()
         run("join-pane")
         expect_layout()
         run("new-window", "sleep 60")
@@ -107,6 +147,7 @@ with tempfile.TemporaryDirectory() as tmp:
         popup = subprocess.Popen(cmd + ["display-popup", "-E", "sleep 20"], env=env)
         try:
             read_until(master, re.compile(rb"\033]7759;1;100;30;\d+;\d+;6;"))
+            check_drag_edges()
         finally:
             run("display-popup", "-C")
             popup.wait(timeout=4)

@@ -113,9 +113,13 @@ function attachPathLinks(tab, visibleFrames, openImage = openBitmap) {
     screen.appendChild(rule);
     let press, previousCursor, hovered, suppressClick = false;
 
+    // Graphical menus remap mouse coordinates to hidden tmux cells. Paths
+    // in the title and Paste preview belong to the menu, not the pane.
+    const menuOpen = () => screen.querySelector?.('.kael-graphical-menu');
+
     function lookup(event) {
         if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey ||
-            term.modes.mouseTrackingMode === 'none') return;
+            term.modes.mouseTrackingMode === 'none' || menuOpen()) return;
         const pos = core._mouseService.getMouseReportCoords(event, screen);
         if (pos) return hitTest(term, visibleFrames(pos.row, pos.row), pos);
     }
@@ -148,6 +152,7 @@ function attachPathLinks(tab, visibleFrames, openImage = openBitmap) {
     }
     function down(event) {
         suppressClick = false;
+        if (event.button === 2) return clear();
         if (event.button !== 0 || press) return;
         const link = lookup(event);
         if (!link) return;
@@ -214,6 +219,7 @@ function attachPathLinks(tab, visibleFrames, openImage = openBitmap) {
     // Output may scroll underneath a stationary pointer.
     const redraw = term.onRender(({ start, end }) => {
         if (!hovered) return;
+        if (menuOpen()) return clear();
         const pos = core._mouseService.getMouseReportCoords(hovered, screen);
         if (!pos) clear();
         else if (start <= pos.row && pos.row <= end) hover(hovered);

@@ -61,6 +61,34 @@ class Mouse extends Event {
     }
 }
 
+test('graphical menus own hover and clicks even when mapped onto path text', () => {
+    const { tab, frames, input, element, doc, rule, screen, xterm } = fixture();
+    let menu, redraw;
+    screen.querySelector = selector => selector === '.kael-graphical-menu' && menu;
+    xterm.onRender = fn => { redraw = fn; return { dispose() {} }; };
+    const adapter = attachPathLinks(tab, () => frames);
+    element.dispatchEvent(new Mouse('mousemove'));
+    assert.equal(rule.style.display, 'block');
+    // A keyboard-opened menu can repaint away from a stationary pointer.
+    menu = {};
+    redraw({ start: 4, end: 10 });
+    assert.equal(rule.style.display, 'none');
+    assert.equal(screen.style.cursor, 'text');
+    // The mouse service still reports a path under the menu title or Paste.
+    element.dispatchEvent(new Mouse('mousemove'));
+    assert.equal(rule.style.display, 'none');
+    assert.ok(element.dispatchEvent(new Mouse('mousedown')));
+    assert.ok(doc.dispatchEvent(new Mouse('mouseup')));
+    assert.deepEqual(input, []);
+    menu = undefined;
+    element.dispatchEvent(new Mouse('mousemove'));
+    assert.equal(rule.style.display, 'block');
+    assert.ok(element.dispatchEvent(new Mouse('mousedown', { button: 2 })));
+    assert.equal(rule.style.display, 'none');
+    assert.equal(screen.style.cursor, 'text');
+    adapter.dispose();
+});
+
 test('hover and release send coordinates once, drag restores ordinary selection, dispose cleans up', t => {
     const { tab, frames, input, element, doc, rule, screen } = fixture();
     global.MouseEvent = Mouse;

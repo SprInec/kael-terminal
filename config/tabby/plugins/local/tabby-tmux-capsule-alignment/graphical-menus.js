@@ -83,7 +83,7 @@ function menuModel(term, box, layout) {
     return { title, rows, selected, fromGit, above: titleText === '▲', below: box.marker !== undefined };
 }
 
-function menuGeometry(box, model, metrics, limits, parent) {
+function menuGeometry(box, model, metrics, limits, parent, anchor) {
     const { w, h, scale } = metrics;
     const px = v => Math.max(1, Math.round(v * scale));
     const pad = px(5), compact = Math.min(h, Math.max(px(20), Math.round(1.48 * metrics.font)));
@@ -114,7 +114,11 @@ function menuGeometry(box, model, metrics, limits, parent) {
         (!box.selected && gridBottom + h >= limits.bottom);
     let x = model.fromGit ? gridLeft : Math.round((gridLeft + gridRight - width) / 2);
     let y = openAbove ? gridBottom - height : gridTop;
-    if (parent) {
+    if (anchor) {
+        // Use the pointer in canvas pixels, independent of tmux's cell-sized frame.
+        x = anchor.x + width <= limits.width ? anchor.x : anchor.x - width;
+        y = anchor.y + height <= limits.bottom ? anchor.y : anchor.y - height;
+    } else if (parent) {
         const start = parent.x + parent.width + px(4);
         x = start + width <= limits.width ? start : parent.x - width - px(4);
         y = parent.y + parent.item - pad;
@@ -308,10 +312,15 @@ function attachGraphicalMenus(term, settings) {
     const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)');
     const panels = new Map();
     const key = box => [box.left, box.top, box.right, box.bottom].join('/');
-    let parent;
+    let parent, pendingClick;
     const mapMouse = function (event, element, ...args) {
         const pos = report.call(this, event, element, ...args);
-        if (!pos || element !== screen || !panels.size) return pos;
+        if (!pos || element !== screen) return pos;
+        if (event.type === 'mousedown') {
+            pendingClick = event.button === 2 && (!panels.size || [...panels.values()].some(p => p.model.fromGit))
+                ? { x: pos.x, y: pos.y, time: win.performance.now() } : undefined;
+        }
+        if (!panels.size) return pos;
         let hit;
         for (const panel of panels.values()) {
             const { box, css } = panel;
@@ -344,7 +353,7 @@ function attachGraphicalMenus(term, settings) {
     }
     function reset() {
         for (const id of panels.keys()) remove(id);
-        parent = undefined;
+        parent = pendingClick = undefined;
     }
     function retain(boxes) {
         for (const id of panels.keys()) {
@@ -360,8 +369,18 @@ function attachGraphicalMenus(term, settings) {
         const css = dimensions.css.cell;
         const limits = { width: w * term.cols, top: layout?.bottom ?? 0,
             bottom: layout?.footer ?? h * term.rows };
-        const signature = JSON.stringify([model, limits, layer._getFont(false, false), css.width, css.height]);
         let panel = panels.get(id);
+        const now = win.performance.now();
+        let anchor = panel?.anchor;
+        if (pendingClick && (!panel || model.fromGit)) {
+            if (now - pendingClick.time < 1250) {
+                anchor = { x: Math.round(pendingClick.x * w / css.width),
+                    y: Math.round(pendingClick.y * h / css.height) };
+                parent = undefined;
+            }
+            pendingClick = undefined;
+        }
+        const signature = JSON.stringify([model, limits, anchor, layer._getFont(false, false), css.width, css.height]);
         if (signature === panel?.signature) return true;
         const canvas = panel?.canvas ?? screen.ownerDocument.createElement('canvas');
         const ctx = canvas.getContext('2d');
@@ -369,9 +388,8 @@ function attachGraphicalMenus(term, settings) {
         const size = Number.parseFloat(layer._getFont(false, false).match(/[\d.]+(?=px)/)?.[0]);
         const font = size > 0 ? size : 0.6 * h;
         const measured = measure(ctx, model, layer, { ...metrics, font });
-        const now = win.performance.now();
         const adjacent = panel?.adjacent ?? (parent?.title === model.title && now - parent.time < 1250 ? parent : null);
-        const geometry = menuGeometry(box, model, measured, limits, adjacent);
+        const geometry = menuGeometry(box, model, measured, limits, adjacent, anchor);
         if (!geometry) { remove(id); return false; }
         const { width, height, x, y, rows } = geometry;
         ctx.font = measured.regular;
@@ -387,7 +405,7 @@ function attachGraphicalMenus(term, settings) {
             'backdrop-filter:blur(7px);box-shadow:0 6px 19px rgba(0,0,0,.32),0 1px 4px rgba(0,0,0,.2)';
         Object.assign(canvas.style, { left: x * css.width / w + 'px', top: y * css.height / h + 'px',
             width: width * css.width / w + 'px', height: height * css.height / h + 'px' });
-        panel = { ...geometry, box, ctx, canvas, css, metrics: measured, signature, adjacent, model,
+        panel = { ...geometry, box, ctx, canvas, css, metrics: measured, signature, adjacent, anchor, model,
             Path: win.Path2D, opacity };
         panels.set(id, panel);
         const paint = time => {
