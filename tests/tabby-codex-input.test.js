@@ -473,6 +473,52 @@ test('tmux context menu splits history and composer without exposing solid fragm
     }
 });
 
+test('a menu from another pane can hide the entire Codex prompt and its left border', () => {
+    for (const color of [input, 0x323232, 0x212121]) {
+        const right = 70, menuEnd = 29;
+        let last = 3, gap = false;
+        const buffer = { viewportY: 0, getNullCell: () => ({}), getLine: y => ({
+            translateToString: () => '',
+            getCell(x, cell) {
+                const menu = y <= last && x >= 4 && x < menuEnd;
+                const blank = gap && x === menuEnd && y === 2;
+                const bg = menu ? 0x18212a : !blank && y >= 1 && y <= 3 && x >= 12 && x < right ? color : null;
+                const glyph = menu ? '│' : x === 12 && y === 2 ? '›' : x === 32 && y === 2 ? '文' : ' ';
+                return Object.assign(cell, { isInverse: () => false, isBgRGB: () => !!bg,
+                    isBgDefault: () => !bg, getBgColor: () => bg, getChars: () => glyph,
+                    isBold: () => glyph === '›', isFgRGB: () => true, getFgColor: () => 0xcacaca });
+            },
+        }) };
+        const term = { cols: 90, rows: 6, buffer: { active: buffer } };
+        const edge = { edges: [null, null, { mask: 13 }], codexLeft: true };
+        const dims = { device: { cell: { width: 8, height: 25 } } };
+        function paint(y, x = menuEnd) {
+            const result = [];
+            const ctx = { fillStyle: '#' + color.toString(16), save() {}, restore() {},
+                createLinearGradient: () => ({ addColorStop() {} }),
+                fillRect(...args) { result.push(args); } };
+            const layer = { _ctx: ctx, _fillCells() { result.push('native'); } };
+            const frames = new Map([[y, new Map([[right, edge]])]]);
+            withCodexInput(term, layer, dims, () => layer._fillCells(x, y, right - x, 1), undefined, frames);
+            return result;
+        }
+        assert.deepEqual(paint(2), []);
+        assert.deepEqual(paint(1), []);
+        assert.deepEqual(paint(3), [[236, 84, 320, 1]]);
+        gap = true;
+        assert.deepEqual(paint(2, menuEnd + 1), []);
+        assert.deepEqual(paint(3), [[236, 84, 320, 1]]);
+        gap = false;
+        edge.codexLeft = false;
+        assert.deepEqual(paint(2), ['native']);
+        edge.codexLeft = true;
+        last = 2;
+        assert.deepEqual(paint(3, 12), [[100, 84, 456, 1]]);
+        last = -1;
+        assert.deepEqual(paint(2, 12), []);
+    }
+});
+
 test('a pane menu over clipped history keeps both sides tinted on independent repaints', () => {
     for (const [past, composer] of [[history, input], [0x3c3c3c, 0x323232]]) {
         const colors = [past, past, past, past, null, composer, composer, composer];

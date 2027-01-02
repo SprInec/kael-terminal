@@ -549,10 +549,28 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames, frameAt)
     // rule still use the visible fragment's coordinates.
     function composerColumn(x, y, count, surface) {
         const menu = x > 0 && matches(x - 1, y, menuBase);
+        const row = frames?.get(y);
+        // A menu opened in a neighbouring pane can cover both the left
+        // divider and the prompt. The opposite divider still identifies
+        // the Codex pane, including on a one-row repaint.
+        const end = x + count;
+        if (surface.color === surface.composer &&
+            (row?.get(end) ?? frameAt?.(end, y))?.codexLeft) {
+            if (menu) return end - 1;
+            // A wide glyph cut by tmux leaves one blank beside the menu.
+            if (x >= 2 && matches(x - 2, y, menuBase) && !row?.has(x - 1) &&
+                !frameAt?.(x - 1, y) && buffer.getLine(buffer.viewportY + y)?.getCell(x - 1, cell) &&
+                cell.isBgDefault?.() && !cell.getChars().trim()) return end - 1;
+            // The menu may stop at the prompt row. Follow the unobscured
+            // right margin to keep the rule on the full-width padding row.
+            for (const adjacent of [y - 1, y + 1]) {
+                if (matches(x, adjacent, menuBase) && matches(end - 1, adjacent, surface.color))
+                    return end - 1;
+            }
+        }
         // Both halves need the same pane bounds, even when only the left
         // half is dirty. Never extend the actual paint across the menu.
         if (surface.color !== surface.composer) {
-            const end = x + count;
             const right = historyAcrossMenu(end, y, 1, surface.color);
             if (right !== null && inputRow(x, y, right - x, surface)) return x;
             const before = historyAcrossMenu(x - 1, y, -1, surface.color);
@@ -570,7 +588,6 @@ function withCodexInput(term, layer, dimensions, draw, ripples, frames, frameAt)
         // left. Recognize only the exposed suffix up to the tiled right edge.
         // Use this row's frame metadata so partial paints work during a drag.
         if (besideDrop(x, y, count) || besidePreview(x, y)) return x;
-        const row = frames?.get(y);
         if (row?.get(x - 1)?.floating && !row.has(x) &&
             (x + count === term.cols || row.get(x + count)?.edges[2])) return x;
         return count >= 2 && inputRow(x, y, count, surface) ? x : null;
