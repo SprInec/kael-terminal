@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { attachPopupEdges } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/popup-edges');
+const { attachPopupEdges, refreshCommitInk } = require('../config/tabby/plugins/local/tabby-tmux-capsule-alignment/popup-edges');
 
 function setup(scale = 1, frameAt) {
     const cols = 40, rows = 16;
@@ -146,13 +146,66 @@ test('Gitoui keeps the selection when the previous arrow vanishes before the men
     render();
     select(3, 2, 24, 8, 18);
     menu(8, 3, '┌─────────┐');
-    assert.ok(render().some(op => op[0] === 'background' && op[1] === '#293322'));
+    const ops = render();
+    const fill = ops.findIndex(op => op[0] === 'background' && op[1] === '#293322');
+    assert.ok(fill > 0);
+    assert.deepEqual(ops[fill - 1], ['edge', 3*8, 3*25, 21*8, 25, 3]);
     assert.ok(edges.active && edges.covers(8, 3) && edges.covers(18, 7));
     assert.equal(edges.covers(7, 3), false);
     select(3, 2, 24);
     render();
     assert.equal(edges.active, false);
     assert.equal(edges.covers(8, 3), false);
+});
+
+test('a branch switch updates both bright and muted text under the displaced Gitoui menu', () => {
+    const full = 0xdce5d3, muted = 0x6e736a, adjusted = 0x7d8179;
+    const rgba = (rgb, alpha = 255) => [rgb >> 16, rgb >> 8 & 255, rgb & 255, alpha];
+    const contrastCache = { getColor(bg, fg) {
+        if (fg === (0x03000000 | muted)) return { rgba: adjusted * 256 + 255 };
+    } };
+    const layer = { _themeService: { colors: { contrastCache } } };
+    for (const above of [true, false]) {
+        const row = above ? 7 : 3;
+        const cells = new Uint8ClampedArray(5 * 4 * 4);
+        const line = (i, rgb, badge) => cells.set([
+            ...rgba(rgb, 170), ...rgba(badge), ...rgba(0x293322), ...rgba(0, 0),
+        ], i * 16);
+        line(0, adjusted, 0x43735f);
+        line(1, full, 0x85e6bd);
+        line(2, adjusted, 0x43735f);
+        line(3, full, 0x85e6bd);
+        line(4, adjusted, 0x43735f);
+        const ctx = {
+            getImageData(x, y, w, h) {
+                assert.deepEqual([x, y, w, h], [0, 0, 4, 5]);
+                return { data: cells.slice() };
+            },
+            putImageData(image) { cells.set(image.data); },
+        };
+        const canvas = { width: 4, height: 5, getContext: () => ctx };
+        const box = { top: 3, bottom: 7, left: 8, right: 11, selected: { start: 2, end: 20, row },
+            behind: { slices: [{ canvas, x: 8, y: 3 }] } };
+        const buffer = { viewportY: 0, getLine(y) {
+            return { _line: {
+                getCodePoint: x => (y === 6 || (y === 5 && x > 7)) ? 32 : 65,
+                getFg: x => {
+                    assert.ok(x >= 2 && x < 20 && (x < 8 || x > 11));
+                    return 0x03000000 | (y === 4 ? 0x616c45 : 0xc1d88a);
+                },
+                getBg: () => 0,
+            } };
+        } };
+        refreshCommitInk(layer, buffer, box, 1, 1);
+        const actual = cells.slice();
+        // The SHA outside the menu supplies the lane state for the hidden
+        // subject. No visible ink on row 6 means keep the original pixels.
+        line(0, full, 0x85e6bd);
+        line(1, adjusted, 0x43735f);
+        line(2, full, 0x85e6bd);
+        line(4, full, 0x85e6bd);
+        assert.deepEqual(actual, cells);
+    }
 });
 
 test('Gitoui repaints the selected commit behind the exposed edge before restoring its glyphs', () => {
@@ -295,19 +348,24 @@ test('status hover blurs one saved frame through updates and stays above the foo
     assert.equal(layout.backdrop.children.length, 0);
 });
 
-test('monitor popups use the saved background and release it on reset', () => {
-    for (const title of ['CPU', 'GPU ·', 'MEM ·', 'DSK ·', 'Gitoui']) {
+test('monitor, Codex session and Gitoui repository popups reuse the saved background until reset', () => {
+    for (const [title, enabled] of [
+        ['CPU', true], ['GPU ·', true], ['MEM ·', true], ['DSK ·', true],
+        ['Codex · 项目与会话', true], ['Codex · 其他', false],
+        ['Gitoui · 仓库', true], ['Gitoui · 其他', false],
+    ]) {
         const { render, put, edges, captures, h } = setup(1, () => ({ floating: true, edges: [] }));
         const layout = panelLayout(h);
-        layout.modal = { x: 5, y: 4, w: 9, h: 3 };
+        layout.modal = { x: 5, y: 4, w: 26, h: 3 };
         render();
         put(6, 3, title);
         render(3, 7, layout);
         const [node] = layout.backdrop.children;
-        if (title === 'Gitoui') assert.equal(node, undefined);
+        if (!enabled) assert.equal(node, undefined);
         else {
             assert.equal(node.children[0], captures[0]);
             assert.equal(node.children[1].style.backdropFilter, 'blur(7px)');
+            assert.equal(node.children[1].style.backgroundColor, 'rgba(26,30,29,0.65)');
             render(4, 4, layout);
             assert.equal(layout.backdrop.children[0], node);
         }

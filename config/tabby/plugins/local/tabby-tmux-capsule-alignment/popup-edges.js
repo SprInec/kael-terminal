@@ -7,6 +7,7 @@ const { attachGraphicalMenus } = require('./graphical-menus');
 // popup from box drawing characters alone (they are common in pane contents).
 const menuEdge = 0x48533e, menuFill = 0x18212a;
 const accents = new Set([0xb1e969, 0x85e6bd, 0xff746c, 0x7ccbff]);
+const backdropTitle = /\b(?:(?:CPU|GPU|MEM|DSK)\b|Codex\s*·\s*项目与会话|Gitoui\s*·\s*仓库)/u;
 const panelTitle = /^(?:Prefix|◈\s+Kael|操作|删除会话|删除项目|回收站|CPU|GPU|MEM|DSK|Git|Gitoui|Codex|路径|系统|主机|时间|\d+\s+.+·\s+窗格|Kael\s+\/\s+Gitoui|Commit inspector|Checkout · branches|Confirm Git operation|Author history|Timeline|Repository Insights|Source|Smart Search|Branch Focus|File Tree|Branch Manager|Stash Manager|Worktree Manager|Reflog)(?:\s|$)/u;
 
 function boxAt(term, left, top) {
@@ -105,8 +106,84 @@ function menuSelection(buffer, box, spans) {
         }
         // The previous arrow may disappear a write before any menu cells
         // arrive. Two matching sides still determine the entire covered run.
-        if (before && after) return { start: box.left - 2, end: box.right + 3, row, prior: row };
+        if (before && after) {
+            let start = Math.max(0, box.left - 2), end = box.right + 3;
+            // Keep the visible columns as colour references, even when
+            // the previous selection was already erased by a partial write.
+            while (start > 0 && selectedCell(line, start - 1)) start--;
+            while (selectedCell(line, end)) end++;
+            return { start, end, row, prior: row };
+        }
     }
+}
+
+// Gitoui's panels.rs halves each RGB channel (rounding up) outside the
+// focused lane. A right click can switch lanes in the same write that hides
+// part of the list. The saved pixels then belong to the previous focus.
+const commitInk = [0xdce5d3, 0xa5bb8b, 0xc1d88a, 0x929e85];
+// Vector markers and badge fills bypass the glyph atlas.
+const branchInk = [0xb1e969, 0xf3b849, 0x85e6bd, 0xff746c, 0xb69cff, 0xff9f43, 0x7ccbff];
+const mutedInk = rgb => ((rgb >>> 1) & 0x7f7f7f) + (rgb & 0x010101);
+const inkState = new Map(commitInk.flatMap(rgb => [[rgb, false], [mutedInk(rgb), true]]));
+
+function rowMuted(line, box, span) {
+    // Read only visible commit columns, never the graph or inspector.
+    // Ignore styled badges and require a run, not an isolated separator.
+    const raw = line?._line;
+    if (!raw?.getFg) return;
+    let previous;
+    for (let col = span.end - 1; col >= span.start; col--) {
+        if (col >= box.left && col <= box.right) { col = box.left; previous = undefined; continue; }
+        const ink = raw.getFg(col) & 0x03ffffff;
+        if ((ink >>> 24) !== 3 || (raw.getBg(col) & 0x03000000) || raw.getCodePoint(col) <= 32) continue;
+        const muted = inkState.get(ink & 0xffffff);
+        if (muted !== undefined && muted === previous) return muted;
+        previous = muted;
+    }
+}
+
+function refreshCommitInk(layer, buffer, box, w, h) {
+    const span = box.selected;
+    const saved = box.behind.slices[0];
+    const left = Math.max(0, span.start * w - saved.x);
+    const right = Math.min(saved.canvas.width, span.end * w - saved.x);
+    if (right <= left) return;
+    // Use xterm's contrast-adjusted atlas colours, which can differ from
+    // the terminal RGB values. Preserve coverage on antialiased glyphs.
+    const cache = layer._themeService.colors.contrastCache;
+    const ink = rgb => {
+        const adjusted = cache?.getColor?.(0, 0x03000000 | rgb);
+        return adjusted ? adjusted.rgba >>> 8 : rgb;
+    };
+    const pairs = commitInk.map(rgb => [ink(rgb), ink(mutedInk(rgb))]);
+    for (const rgb of branchInk) pairs.push([rgb, mutedInk(rgb)]);
+    const ctx = saved.canvas.getContext('2d');
+    let image, changed = false;
+    for (let row = box.top; row <= box.bottom; row++) {
+        const muted = row !== span.row && rowMuted(buffer.getLine(buffer.viewportY + row), box, span);
+        if (muted === undefined) continue;
+        image ??= ctx.getImageData(left, 0, right - left, saved.canvas.height);
+        const data = image.data, length = (right - left) * h * 4;
+        const start = (row - box.top) * length;
+        for (let i = start; i < start + length; i += 4) {
+            const alpha = data[i + 3];
+            if (alpha < 16) continue;
+            const tolerance = Math.ceil(255 / alpha);
+            for (const pair of pairs) {
+                const from = pair[muted ? 0 : 1];
+                if (Math.abs(data[i] - (from >> 16)) > tolerance ||
+                    Math.abs(data[i + 1] - (from >> 8 & 255)) > tolerance ||
+                    Math.abs(data[i + 2] - (from & 255)) > tolerance) continue;
+                const to = pair[muted ? 1 : 0];
+                data[i] = to >> 16;
+                data[i + 1] = to >> 8 & 255;
+                data[i + 2] = to & 255;
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (changed) ctx.putImageData(image, left, 0);
 }
 
 // Keep the saved underlay independent of the current highlight, including
@@ -545,7 +622,7 @@ function attachPopupEdges(term, frameAt, settings) {
         if (floating && layout?.backdrop) {
             const title = buffer.getLine(buffer.viewportY + floating.top)
                 ?.translateToString(true, floating.left, floating.right + 1);
-            if (/\b(?:CPU|GPU|MEM|DSK)\b/u.test(title)) target = floating;
+            if (backdropTitle.test(title)) target = floating;
         }
         panel.update(layout, target, w, h, term.rows);
         source = canvas;
@@ -571,6 +648,10 @@ function attachPopupEdges(term, frameAt, settings) {
             const limit = box.bottom === term.rows - 2 ? layout?.bottom : undefined;
             const metrics = { w, h, stroke, scale };
             const graphical = menus?.show(layer, box, dimensions, metrics, layout);
+            if (graphical && box.selected && !box.behind.inkReady) {
+                refreshCommitInk(layer, term.buffer.active, box, w, h);
+                box.behind.inkReady = true;
+            }
             paint(layer, box, metrics, first, last, top, Math.max(stroke, limit ?? h), term, graphical);
             changed = true;
         }
@@ -591,4 +672,4 @@ function attachPopupEdges(term, frameAt, settings) {
     };
 }
 
-module.exports = { attachPopupEdges };
+module.exports = { attachPopupEdges, refreshCommitInk };
