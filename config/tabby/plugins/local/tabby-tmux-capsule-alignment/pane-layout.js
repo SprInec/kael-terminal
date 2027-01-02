@@ -1,5 +1,7 @@
 'use strict';
 
+const { backdropColor, backdropFilter } = require('./backdrop');
+const { borderMetrics, titleInset } = require('./canvas-pane-borders');
 const { attachPaneDamage } = require('./pane-damage');
 
 // OSC 7759 describes pane bodies, in the same grid as OSC 7757. The layout
@@ -165,7 +167,60 @@ function renderPaneText(layer, boxes, views, rows, first, last, ch, foreground, 
     }
 }
 
-function attachPaneLayout(frontend, renderer, settings, resetEdges) {
+// Keep the exposed margins of floating panes clear, just as paintViewport
+// removes their footprint from the underlying text canvases.
+function subtractFloat(rects, box) {
+    const result = [];
+    for (const r of rects) {
+        const l = Math.max(r.l, box.x), t = Math.max(r.t, box.y);
+        const b = Math.min(r.b, box.y + box.h), right = Math.min(r.r, box.x + box.w);
+        if (l >= right || t >= b) { result.push(r); continue; }
+        if (r.t < t) result.push({ ...r, b: t });
+        if (r.b > b) result.push({ ...r, t: b });
+        if (r.l < l) result.push({ l: r.l, t, r: l, b });
+        if (r.r > right) result.push({ l: right, t, r: r.r, b });
+    }
+    return result;
+}
+
+// Clip the tint and the blur together. Use device pixels until the final
+// CSS conversion so fractional scale factors match the canvas strokes.
+function clipBackdrop(layout, dimensions, borders, style) {
+    if (layout.clipReady && layout.clipRevision === borders?.revision) return;
+    const { sx, sy, bottom, views } = layout;
+    const { width, height, gap, stroke } = borderMetrics(dimensions);
+    let changed = !layout.clipReady;
+    for (const box of views) {
+        let titled = false, complete = true;
+        const row = box.first - 1;
+        for (let x = box.x / width; x < (box.x + box.w) / width; x++) {
+            const frame = borders?.frameAt(x, row);
+            if (!frame?.edges[1] || frame.floating !== box.floating) complete = false;
+            else if (frame.mode === 1) { titled = true; break; }
+        }
+        // A menu may temporarily replace the title cells.
+        if (!complete && !titled && box.titled !== undefined) continue;
+        if (box.titled !== titled) changed = true;
+        box.titled = titled;
+    }
+    layout.clipReady = true;
+    layout.clipRevision = borders?.revision;
+    if (!changed) return;
+    let rects = [];
+    for (const box of views) {
+        if (box.floating) rects = subtractFloat(rects, box);
+        const inset = titleInset(box.titled, box.first - 1, box.floating, height,
+            gap, stroke, -Math.floor(bottom / 2), layout);
+        rects.push({ l: box.x + width - gap, r: box.x + box.w - width + gap,
+            t: Math.max(box.y, box.first * height - inset),
+            b: Math.min(box.y + box.h, (box.last + 1) * height + gap) });
+    }
+    const path = rects.map(({ l, t, r, b }) =>
+        `M${l * sx} ${(t - bottom) * sy}H${r * sx}V${(b - bottom) * sy}H${l * sx}Z`).join('');
+    style.clipPath = `path("${path}")`;
+}
+
+function attachPaneLayout(frontend, renderer, settings, resetEdges, borders) {
     const term = frontend.xterm, core = term._core;
     const fit = frontend.fitAddon, propose = fit?.proposeDimensions;
     const screen = core.screenElement, root = term.element, win = root?.ownerDocument.defaultView;
@@ -173,7 +228,7 @@ function attachPaneLayout(frontend, renderer, settings, resetEdges) {
     if (settings?.paneLayout === false || !win || !screen || !propose || !mouse?.getCoords ||
         !mouse.getMouseReportCoords || !term.parser?.registerOscHandler || !renderer._renderLayers?.[0]?._drawChars) return;
 
-    let layout, key, baseKey, current, source, host, bar, refit, timeout, enabled = false, disposed = false;
+    let layout, key, baseKey, current, source, host, backdrop, tint, bar, refit, timeout, enabled = false, disposed = false;
     let blockedSize, saved, repaint = false, local = false, measure = false;
     const damage = settings?.partialRedraw === false ? null : attachPaneDamage(term, renderer);
     const views = new Map();
@@ -247,11 +302,12 @@ function attachPaneLayout(frontend, renderer, settings, resetEdges) {
             screen.style.removeProperty('--kael-footer-offset');
             screen.style.removeProperty('--kael-footer-top');
             screen.classList.remove('kael-pane-layout');
+            backdrop.remove();
             host.remove();
             bar.canvas.remove();
         }
         views.clear();
-        current = saved = host = bar = source = undefined;
+        current = saved = host = backdrop = tint = bar = source = undefined;
         syncCursor();
     }
     function disable() {
@@ -335,6 +391,19 @@ function attachPaneLayout(frontend, renderer, settings, resetEdges) {
         source = canvas;
         saved = { visibility: source.style.visibility, height: root.style.height, marginTop: root.style.marginTop,
             overflow: root.style.overflow, top: screen.style.top };
+        // Status previews can cross pane gaps. Only clip the pane tint,
+        // leaving the panel backdrop free to use its own outline.
+        backdrop = screen.ownerDocument.createElement('div');
+        backdrop.className = 'kael-pane-backdrop';
+        backdrop.setAttribute('aria-hidden', 'true');
+        Object.assign(backdrop.style, { position: 'absolute', left: '0', pointerEvents: 'none',
+            zIndex: '0' });
+        tint = screen.ownerDocument.createElement('div');
+        tint.className = 'kael-pane-tint';
+        Object.assign(tint.style, { position: 'absolute', inset: '0',
+            backgroundColor: backdropColor(settings), backdropFilter });
+        backdrop.appendChild(tint);
+        screen.insertBefore(backdrop, source);
         screen.insertBefore(host, source);
         screen.classList.add('kael-pane-layout');
         source.style.visibility = 'hidden';
@@ -380,7 +449,7 @@ function attachPaneLayout(frontend, renderer, settings, resetEdges) {
             const leading = Math.max(0, (layer._deviceCharTop ?? 0) - 1) * sy;
             const headroom = space ? space.height - height + Math.min(2, leading) : undefined;
             const metrics = geometry(layout, dimensions, left, headroom, win.devicePixelRatio);
-            current = { ...metrics, modal: layout.modal, sx, sy, key, cw, widthCSS, heightCSS, spans: [], surfaces: views };
+            current = { ...metrics, backdrop, modal: layout.modal, sx, sy, key, cw, widthCSS, heightCSS, spans: [], surfaces: views };
             // Grow upwards into Tabby's padding and whole-row rounding
             // remainder. Keep the same footprint for FitAddon and the bar.
             root.style.marginTop = -metrics.extra * sy + 'px';
@@ -388,6 +457,8 @@ function attachPaneLayout(frontend, renderer, settings, resetEdges) {
             screen.style.top = -metrics.bottom * sy + 'px';
             screen.style.setProperty('--kael-footer-offset', -metrics.footerShift * sy + 'px');
             screen.style.setProperty('--kael-footer-top', metrics.footer * sy + 'px');
+            Object.assign(backdrop.style, { top: metrics.bottom * sy + 'px',
+                width: metrics.width * sx + 'px', height: (metrics.footer - metrics.bottom) * sy + 'px' });
             const ids = new Set();
             for (const box of metrics.views) {
                 const view = views.get(box.id) ?? createViewport(host, box.id);
@@ -408,6 +479,7 @@ function attachPaneLayout(frontend, renderer, settings, resetEdges) {
             place(bar, { x: 0, y: metrics.footer, w: metrics.width, h: ch }, sx, sy);
             repaint = true;
         }
+        clipBackdrop(current, dimensions, borders, tint.style);
         for (const [id, view] of views) {
             const active = id === layout.active ? 'true' : 'false';
             if (view.canvas.dataset.active !== active) view.canvas.dataset.active = active;

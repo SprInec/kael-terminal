@@ -94,12 +94,13 @@ test('menu spacing adds 4px per item and adapts to short screens without shrinki
 });
 
 test('only the backdrop is translucent, even over Sixel', () => {
-    for (const opacity of [undefined, 0.72, 1]) {
+    for (const opacity of [undefined, 0.8, 1]) {
         const { box, term, layer, dimensions, metrics, screen, children, fills } = fixture();
         screen.querySelector = () => ({ className: 'xterm-image-layer' });
         const menu = attachGraphicalMenus(term, { menuOpacity: opacity });
         assert.ok(menu.show(layer, box, dimensions, metrics));
-        assert.equal(fills[0], 'rgba(26,30,29,' + (opacity ?? 0.8) + ')');
+        assert.equal(fills[0], 'rgba(26,30,29,' + (opacity ?? 0.65) + ')');
+        assert.match([...children][0].style.cssText, /backdrop-filter:blur\(7px\)/);
         assert.equal([...children][0].style.opacity, undefined);
         menu.dispose();
     }

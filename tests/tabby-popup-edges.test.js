@@ -20,7 +20,7 @@ function setup(scale = 1, frameAt) {
     const ownerDocument = {
         createElement() {
             const draws = [];
-            const result = { getContext: () => ({
+            const result = { style: {}, getContext: () => ({
                 clearRect() {}, drawImage(...args) { draws.push(args); },
                 getImageData(...area) {
                     result.reads.push(area);
@@ -265,7 +265,58 @@ test('successive right clicks preserve both halves of a previously hidden wide g
     assert.ok(blit[1].draws.some(([old, dx, dy]) => old.width === 12*w && dx === w && dy === -3*h));
 });
 
-test('rounded Kael preview stores just four strips and fits its stroke inside the compact rail', () => {
+function panelLayout(h) {
+    const ownerDocument = { createElement() {
+        return { style: {}, children: [], ownerDocument,
+            appendChild(node) { node.parent = this; this.children.push(node); },
+            remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); } };
+    } };
+    return { tmuxOverlay: true, backdrop: ownerDocument.createElement(),
+        sx: 1, sy: 1, bottom: 5, footer: 14 * h + 5 };
+}
+
+test('status hover blurs one saved frame through updates and stays above the footer', () => {
+    const { render, panel, captures, clear, h, w } = setup();
+    const layout = panelLayout(h);
+    render();
+    panel(4, 12);
+    render(12, 14, layout);
+    const [node] = layout.backdrop.children;
+    assert.equal(node.children[0], captures[0]);
+    assert.deepEqual([captures[0].width, captures[0].height], [11*w, 3*h]);
+    assert.equal(node.children[1].style.backdropFilter, 'blur(7px)');
+    assert.equal(node.children[1].style.backgroundColor, 'rgba(26,30,29,0.65)');
+    assert.ok(parseFloat(node.style.top) + parseFloat(node.style.height) <= layout.footer - layout.bottom);
+    render(13, 13, layout);
+    assert.equal(layout.backdrop.children[0], node);
+    assert.equal(captures.length, 1);
+    clear();
+    render(12, 14, layout);
+    assert.equal(layout.backdrop.children.length, 0);
+});
+
+test('monitor popups use the saved background and release it on reset', () => {
+    for (const title of ['CPU', 'GPU ·', 'MEM ·', 'DSK ·', 'Gitoui']) {
+        const { render, put, edges, captures, h } = setup(1, () => ({ floating: true, edges: [] }));
+        const layout = panelLayout(h);
+        layout.modal = { x: 5, y: 4, w: 9, h: 3 };
+        render();
+        put(6, 3, title);
+        render(3, 7, layout);
+        const [node] = layout.backdrop.children;
+        if (title === 'Gitoui') assert.equal(node, undefined);
+        else {
+            assert.equal(node.children[0], captures[0]);
+            assert.equal(node.children[1].style.backdropFilter, 'blur(7px)');
+            render(4, 4, layout);
+            assert.equal(layout.backdrop.children[0], node);
+        }
+        edges.reset();
+        assert.equal(layout.backdrop.children.length, 0);
+    }
+});
+
+test('legacy rounded preview stores just four strips and fits its stroke inside the compact rail', () => {
     const { render, panel, captures, h, w } = setup();
     render();
     panel(4, 12);

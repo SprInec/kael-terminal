@@ -319,7 +319,7 @@ function attachCapsuleAlignment(frontend, settings) {
             () => paneBorders?.visibleFrames(0, terminal.rows - 1));
         const liquid = attachLiquidCursor(terminal, renderer, settings);
         const popupEdges = attachPopupEdges(terminal, paneBorders?.frameAt, settings);
-        const panes = attachPaneLayout(frontend, renderer, settings, popupEdges.reset);
+        const panes = attachPaneLayout(frontend, renderer, settings, popupEdges.reset, paneBorders);
         const hideCursor = cursorOcclusion(terminal._core.screenElement);
         const updateCursor = () => {
             const buf = terminal.buffer.active;

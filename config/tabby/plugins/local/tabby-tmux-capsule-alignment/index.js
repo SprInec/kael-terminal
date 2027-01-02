@@ -45,7 +45,7 @@ class EffectsConfig extends ConfigProvider {
         kaelEffects: {
             enabled: true, idleSeconds: 120, liquidCursor: true, typingGlow: true,
             enterFeedback: true, deleteFall: true, paneLayout: true, partialRedraw: true, paneMotion: true,
-            graphicalMenus: true, menuOpacity: 0.8,
+            graphicalMenus: true, menuOpacity: 0.65,
             statusMotion: true, attachReveal: true, codexRipples: true,
         },
     };

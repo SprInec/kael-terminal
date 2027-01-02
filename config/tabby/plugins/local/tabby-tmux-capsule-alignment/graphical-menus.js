@@ -1,5 +1,6 @@
 'use strict';
 
+const { backdropColor, backdropFilter } = require('./backdrop');
 const { drawReferenceIcon } = require('./gitoui-icons');
 
 const gitIcons = new Set('↶⇄↩↑↓✓⎇');
@@ -225,7 +226,7 @@ function drawMenu(panel, previous, t) {
     }
     ctx.clearRect(0, 0, width, height);
     shape(stroke / 2, stroke / 2, width - stroke, height - stroke, px(7));
-    ctx.fillStyle = 'rgba(26,30,29,' + panel.opacity + ')';
+    ctx.fillStyle = panel.background;
     ctx.fill();
     ctx.lineWidth = stroke;
     ctx.strokeStyle = '#4a5448';
@@ -308,7 +309,7 @@ function attachGraphicalMenus(term, settings) {
     if (settings?.graphicalMenus === false || !win || !report || !screen.appendChild) return;
     // Only the backdrop is translucent. Keep text, icons and shortcuts
     // at full contrast, even when xterm has a separate Sixel layer.
-    const opacity = Number.isFinite(settings?.menuOpacity) ? clamp(settings.menuOpacity, 0, 1) : 0.8;
+    const background = backdropColor(settings);
     const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)');
     const panels = new Map();
     const key = box => [box.left, box.top, box.right, box.bottom].join('/');
@@ -402,11 +403,11 @@ function attachGraphicalMenus(term, settings) {
         canvas.className = 'kael-graphical-menu';
         canvas.setAttribute('aria-hidden', 'true');
         canvas.style.cssText = 'position:absolute;pointer-events:none;z-index:14;border-radius:7px;' +
-            'backdrop-filter:blur(7px);box-shadow:0 6px 19px rgba(0,0,0,.32),0 1px 4px rgba(0,0,0,.2)';
+            'backdrop-filter:' + backdropFilter + ';box-shadow:0 6px 19px rgba(0,0,0,.32),0 1px 4px rgba(0,0,0,.2)';
         Object.assign(canvas.style, { left: x * css.width / w + 'px', top: y * css.height / h + 'px',
             width: width * css.width / w + 'px', height: height * css.height / h + 'px' });
         panel = { ...geometry, box, ctx, canvas, css, metrics: measured, signature, adjacent, anchor, model,
-            Path: win.Path2D, opacity };
+            Path: win.Path2D, background };
         panels.set(id, panel);
         const paint = time => {
             const t = animate ? clamp((time - now) / 95, 0, 1) : 1;

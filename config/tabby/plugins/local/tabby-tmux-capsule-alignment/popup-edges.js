@@ -1,5 +1,6 @@
 'use strict';
 
+const { panelBackdrop } = require('./backdrop');
 const { attachGraphicalMenus } = require('./graphical-menus');
 
 // tmux menu-border-style and Gitoui's EDGE / MENU_BG. Do not infer a
@@ -126,7 +127,7 @@ function removeSelection(ctx, x, y, width, height, span, w, h) {
 }
 
 // Read the last painted pixels, before xterm erases the changed rows. Keep
-// just the four narrow strips for large panels. A second right click can move
+// just the four narrow strips for ordinary dialogs. A second right click can move
 // a menu directly across its previous interior, so keep that rectangle too.
 function capture(term, live, box, w, h, removed, wide, images) {
     const { left, top, right, bottom } = box;
@@ -184,14 +185,15 @@ function capture(term, live, box, w, h, removed, wide, images) {
     const extraLeft = (left - min) * w;
     const extraRight = (max - right) * w;
     const span = width + extraLeft + extraRight;
-    if (box.menu) slice(x - extraLeft, y, span, height);
+    const full = box.menu || box.preview;
+    if (full) slice(x - extraLeft, y, span, height);
     else {
         slice(x - extraLeft, y, span, h);
         slice(x - extraLeft, bottom * h, span, h);
         slice(x - extraLeft, y + h, w + extraLeft, height - 2 * h);
         slice(right * w, y + h, w + extraRight, height - 2 * h);
     }
-    if (slices.length === (box.menu ? 1 : 4)) return { sides, slices, duplicate };
+    if (slices.length === (full ? 1 : 4)) return { sides, slices, duplicate };
 }
 
 function duplicateRule(buffer, { left, top, bottom }) {
@@ -380,6 +382,7 @@ function revealFloating(layer, box, frameAt, w, h, stroke, first, last, buffer) 
 
 function attachPopupEdges(term, frameAt, settings) {
     const menus = attachGraphicalMenus(term, settings);
+    const panel = panelBackdrop(settings);
     // A drag preview can be a complete lime rectangle. Its OSC 7757 fill
     // belongs to the pane border renderer, never to a popup underlay.
     function popupAt(x, y) {
@@ -389,6 +392,7 @@ function attachPopupEdges(term, frameAt, settings) {
     let boxes, source, wide, images, geometry, floating, selections;
     let pending, expired;
     function reset() {
+        panel.reset();
         menus?.reset();
         pending = undefined;
         expired = false;
@@ -458,8 +462,13 @@ function attachPopupEdges(term, frameAt, settings) {
                 if (box) next.push(box);
             }
         }
+        // Status previews end immediately above the compact footer. Ordinary
+        // dialogs and the prefix hint do not need a full snapshot.
+        const preview = layout?.backdrop && layout.tmuxOverlay && !layout.modal &&
+            next.find(b => !b.menu && b.bottom === term.rows - 2);
+        if (preview) preview.preview = true;
         const same = (a, b) => a.left === b.left && a.right === b.right &&
-            a.top === b.top && a.bottom === b.bottom && a.menu === b.menu;
+            a.top === b.top && a.bottom === b.bottom && a.menu === b.menu && !!a.preview === !!b.preview;
         const removed = boxes.filter(a => !next.some(b => same(a, b)));
         // Save the clean raster *before* an incomplete menu can overwrite
         // it. Continue painting other panes. A later batch may only dirty
@@ -483,7 +492,7 @@ function attachPopupEdges(term, frameAt, settings) {
             const bounds = { menu: true, left: Math.max(0, fragment.x - 57),
                 right: Math.min(term.cols - 1, fragment.x + 57), top: Math.max(0, fragment.row - 24),
                 bottom: Math.min(term.rows - 1, fragment.row + 24) };
-            const old = removed.filter(a => intersects(a, bounds) && a.menu && a.behind);
+            const old = removed.filter(a => intersects(a, bounds) && (a.menu || a.preview) && a.behind);
             const behind = capture(term, canvas, bounds, w, h, old.map(a => a.behind), wide, images);
             if (behind) pending = { ...fragment, start: performance.now(), behind, wide, images,
                 selections: [...selections, ...old.map(a => a.selected).filter(Boolean)] };
@@ -496,7 +505,7 @@ function attachPopupEdges(term, frameAt, settings) {
                 // During a drag, reuse the initial underlay in the overlap.
                 const covered = removed.filter(old => intersects(old, box));
                 if (floating && intersects(floating, box)) covered.push(floating);
-                if (source && covered.every(old => old.menu && old.behind))
+                if (source && covered.every(old => (old.menu || old.preview) && old.behind))
                     box.behind = capture(term, canvas, box, w, h, covered.map(old => old.behind), wide, images);
                 floating = box;
             }
@@ -511,7 +520,7 @@ function attachPopupEdges(term, frameAt, settings) {
                 box.behind = capture(term, canvas, box, w, h, [pending.behind], pending.wide, pending.images);
             } else if (source) {
                 const covered = removed.filter(a => intersects(a, box));
-                if (covered.every(a => a.menu && a.behind)) {
+                if (covered.every(a => (a.menu || a.preview) && a.behind)) {
                     const spans = [...selections, ...removed.map(a => a.selected).filter(Boolean)];
                     box.selected = menuSelection(buffer, box, spans);
                     box.behind = capture(term, canvas, box, w, h, covered.map(a => a.behind), wide, images);
@@ -532,6 +541,13 @@ function attachPopupEdges(term, frameAt, settings) {
         if (complete) pending = undefined;
         boxes = next;
         menus?.retain(boxes);
+        let target = preview;
+        if (floating && layout?.backdrop) {
+            const title = buffer.getLine(buffer.viewportY + floating.top)
+                ?.translateToString(true, floating.left, floating.right + 1);
+            if (/\b(?:CPU|GPU|MEM|DSK)\b/u.test(title)) target = floating;
+        }
+        panel.update(layout, target, w, h, term.rows);
         source = canvas;
         geometry = key;
         wide = nextWide;

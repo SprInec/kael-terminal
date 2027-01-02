@@ -85,7 +85,7 @@ function fakeCanvas() {
     return canvas;
 }
 
-function setup(resetEdges = () => {}) {
+function setup(resetEdges = () => {}, settings = {}, borders) {
     const frames = new Set(), timers = new Set(), nodes = [];
     const win = {
         requestAnimationFrame(fn) { frames.add(fn); return fn; },
@@ -95,8 +95,8 @@ function setup(resetEdges = () => {}) {
     const ownerDocument = { defaultView: win, createElement(tag) {
         if (tag !== 'div') return fakeCanvas();
         const children = [];
-        return { ownerDocument, style: {}, setAttribute() {},
-            appendChild(view) { nodes.push(view); children.push(view); },
+        return { ownerDocument, children, style: {}, setAttribute() {},
+            appendChild(view) { if (view.dataset) nodes.push(view); children.push(view); },
             remove() { for (const view of children) view.remove(); } };
     } };
     const root = { ownerDocument, isConnected: true, parentElement: { clientHeight: 725 },
@@ -125,9 +125,68 @@ function setup(resetEdges = () => {}) {
             this._drawChars('右', 52, y);
         }
     } };
-    const panes = attachPaneLayout({ xterm: term, fitAddon: fit }, { _renderLayers: [layer] }, {}, resetEdges);
+    const panes = attachPaneLayout({ xterm: term, fitAddon: fit }, { _renderLayers: [layer] }, settings, resetEdges, borders);
     return { handlers, nodes, layer, panes, term, screen, root, fit, mouse, original, live, frames, timers };
 }
+
+test('pane tint is clipped independently of status popups and the footer across resizes', () => {
+    for (const menuOpacity of [undefined, 0.4, 0]) {
+        const { handlers, panes, layer, screen } = setup(undefined, { menuOpacity });
+        const layers = [];
+        screen.insertBefore = node => {
+            layers.push(node);
+            node.remove = () => layers.splice(layers.indexOf(node), 1);
+        };
+        handlers[7759](split);
+        panes.prepare(layer, dims());
+        const [backdrop, host] = layers;
+        assert.equal(backdrop.className, 'kael-pane-backdrop');
+        assert.equal(host.className, 'kael-pane-viewports');
+        const [tint] = backdrop.children;
+        assert.equal(backdrop.style.backgroundColor, undefined);
+        assert.equal(backdrop.style.backdropFilter, undefined);
+        assert.equal(tint.style.backgroundColor, 'rgba(26,30,29,' + (menuOpacity ?? 0.65) + ')');
+        assert.equal(tint.style.backdropFilter, 'blur(7px)');
+        const initial = tint.style.clipPath;
+        assert.equal(initial, 'path("M413 19H795V347H413ZM413 366H795V697H413ZM5 19H403V697H5Z")');
+        assert.equal(backdrop.style.pointerEvents, 'none');
+        handlers[7759](split.replace(';0;', ';4;') + ';8,13,3,45,20,1');
+        const g = panes.prepare(layer, dims(11, 32, 1.25));
+        assert.equal(layers.length, 2);
+        assert.notEqual(tint.style.clipPath, initial);
+        assert.match(tint.style.clipPath, /M110\.4 .*H514\.4V585\.6H110\.4Z/);
+        assert.equal(backdrop.style.width, g.width * g.sx + 'px');
+        assert.equal(backdrop.style.top, g.bottom * g.sy + 'px');
+        assert.equal(backdrop.style.height, (g.footer - g.bottom) * g.sy + 'px');
+        panes.dispose();
+        assert.equal(layers.length, 0);
+    }
+});
+
+test('pane tint follows title strokes, survives occlusion and cuts a gap around floats', () => {
+    let mode = 1;
+    const borders = { revision: 1, frameAt: (x, y) => mode == null ? undefined :
+        { mode, edges: [null, {}], floating: y === 2 } };
+    const { handlers, panes, layer } = setup(undefined, {}, borders);
+    handlers[7759](split);
+    const clip = () => panes.prepare(layer, dims()).backdrop.children[0].style.clipPath;
+    const titled = clip();
+    assert.match(titled, /M413 10H795V347H413ZM413 360H795V697H413Z/);
+    mode = undefined;
+    borders.revision++;
+    assert.equal(clip(), titled);
+    mode = 0;
+    borders.revision++;
+    assert.match(clip(), /M413 19H795/);
+    handlers[7759](split.replace(';0;', ';4;') + ';8,13,3,45,20,1');
+    const floating = clip();
+    // The tile stops at x=96, the float starts at x=101. Its right edge
+    // ends at x=467 and the tile behind resumes at x=472.
+    assert.match(floating, /M5 44H96V594H5Z/);
+    assert.match(floating, /M472 44H795/);
+    assert.match(floating, /M101 66H467V572H101Z/);
+    panes.dispose();
+});
 
 test('opening menus over an existing float keeps the underlay and tracks actual popup panes separately', () => {
     let resets = 0;
